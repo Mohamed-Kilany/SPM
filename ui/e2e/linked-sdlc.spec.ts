@@ -222,6 +222,7 @@ async function createArgoApplication(
   appName: string,
   repoName: string,
   namespace: string,
+  revision: string,
 ): Promise<void> {
   const argoUrl = envValue('E2E_ARGOCD_URL', 'http://localhost:9090')
   const org = envValue('GITEA_ORG', 'spm')
@@ -237,7 +238,7 @@ async function createArgoApplication(
       project: 'default',
       source: {
         repoURL: `http://gitea:3000/${encodeURIComponent(org)}/${encodeURIComponent(repoName)}.git`,
-        targetRevision: 'main',
+        targetRevision: revision,
         path: 'deploy',
       },
       destination: {
@@ -765,7 +766,7 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   // delivery reconciler consume it.
   // -----------------------------------------------------------------------
   await openTab(page, 'delivery')
-  await createArgoApplication(request, appName, repoName, `spm-${RUN}`)
+  await createArgoApplication(request, appName, repoName, `spm-${RUN}`, mergeSHA)
   await waitForArgoHealthy(request, appName)
   await waitForDeployment(request, project.id, appName)
 
@@ -900,6 +901,7 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   await releaseRow.getByRole('button', { name: 'Mark released', exact: true }).click()
   await expect(releaseRow).toContainText('Released')
 
+  await openTab(page, 'reports')
   const downloadPromise = page.waitForEvent('download')
   await page.getByRole('button', { name: /Coverage CSV/ }).click()
   const download = await downloadPromise

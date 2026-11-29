@@ -5,7 +5,8 @@
 // gate does not need a cluster: it needs SPM's real Argo CD client, delivery
 // reconciler and delivery console to observe an Application whose sync and
 // health status are stable. This server stores the Applications posted to it and
-// reports every one as Synced/Healthy with a deterministic revision derived
+// reports every one as Synced/Healthy. A pinned spec.source.targetRevision is
+// echoed as the sync revision; otherwise a deterministic revision is derived
 // from the application name.
 //
 // It deliberately implements only the endpoints SPM uses:
@@ -131,8 +132,10 @@ func (s *store) list() []application {
 }
 
 // enrich makes a posted application look like a successfully synced, healthy
-// Argo CD Application. The revision is a stable function of the name, so two
-// reconciliations of the same app never disagree.
+// Argo CD Application. A pinned commit in spec.source.targetRevision is
+// resolved to that commit, mirroring real Argo CD; otherwise the revision is a
+// stable function of the name, so two reconciliations of the same app never
+// disagree.
 func enrich(app application) application {
 	if strings.TrimSpace(app.APIVersion) == "" {
 		app.APIVersion = "argoproj.io/v1alpha1"
@@ -146,7 +149,10 @@ func enrich(app application) application {
 	if app.Metadata.Labels == nil {
 		app.Metadata.Labels = map[string]string{}
 	}
-	revision := revisionFor(app.Metadata.Name)
+	revision := revisionFromSpec(app.Spec)
+	if revision == "" {
+		revision = revisionFor(app.Metadata.Name)
+	}
 	app.Status.Sync.Status = "Synced"
 	app.Status.Sync.Revision = revision
 	app.Status.Health.Status = "Healthy"
@@ -168,6 +174,32 @@ func enrich(app application) application {
 func revisionFor(name string) string {
 	sum := sha1.Sum([]byte("spm-argo-stub:" + name))
 	return hex.EncodeToString(sum[:])
+}
+
+// revisionFromSpec returns the pinned commit SHA from spec.source.targetRevision
+// when the Application tracks a specific commit, as Argo CD resolves it.
+func revisionFromSpec(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var spec struct {
+		Source struct {
+			TargetRevision string `json:"targetRevision"`
+		} `json:"source"`
+	}
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		return ""
+	}
+	revision := strings.TrimSpace(spec.Source.TargetRevision)
+	if len(revision) != 40 && len(revision) != 64 {
+		return ""
+	}
+	for _, r := range revision {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+			return ""
+		}
+	}
+	return strings.ToLower(revision)
 }
 
 // newHandler builds the HTTP surface. It is separated from main so tests can

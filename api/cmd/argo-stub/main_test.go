@@ -112,6 +112,18 @@ func TestUpsertEnrichesApplication(t *testing.T) {
 	}
 }
 
+func TestUpsertResolvesPinnedRevision(t *testing.T) {
+	const pinned = "e8a01e1ec7392185770a668e231a6b3dcbc07f2b"
+	body := strings.Replace(testApplication, `"targetRevision": "main"`, `"targetRevision": "`+pinned+`"`, 1)
+	app := decodeApplication(t, do(t, newHandler(), http.MethodPost, "/api/v1/applications?upsert=true", body))
+	if app.Status.Sync.Revision != pinned {
+		t.Fatalf("revision = %q, want the pinned commit %q", app.Status.Sync.Revision, pinned)
+	}
+	if app.Status.OperationState.SyncResult.Revision != pinned {
+		t.Fatalf("syncResult revision = %q, want %q", app.Status.OperationState.SyncResult.Revision, pinned)
+	}
+}
+
 func TestUpsertIsIdempotentAndDeterministic(t *testing.T) {
 	handler := newHandler()
 	first := decodeApplication(t, do(t, handler, http.MethodPost, "/api/v1/applications?upsert=true", testApplication))
