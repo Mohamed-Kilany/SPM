@@ -495,6 +495,10 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   await page.keyboard.press('Alt+ArrowRight')
   await expect(boardColumn('ready')).toContainText(STORY_TITLE)
   await expect(page.getByTestId('board-announcer')).toContainText('position')
+  // The card is rendered optimistically before the PATCH resolves. Wait for
+  // the completion toast, which is emitted after the workspace refresh, before
+  // asking for the reverse move; a still-pending card ignores the keypress.
+  await expect(page.getByText(/moved to Ready\./)).toBeVisible()
   await page.keyboard.press('Alt+ArrowLeft')
   await expect(boardColumn('backlog')).toContainText(STORY_TITLE)
 

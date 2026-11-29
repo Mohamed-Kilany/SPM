@@ -376,6 +376,9 @@ async function requestMove(
     await api.changeWorkItemStatus(store.projectId, item.id, target.status, item.revision)
     await store.refresh()
     delete pendingMoves[item.id]
+    // The refreshed workspace re-renders the board; keep keyboard focus on the
+    // moved card so Alt+Left / Alt+Right can be used again without tabbing.
+    if (source === 'keyboard') await focusItem(item.id)
     if (source !== 'bulk') {
       toast.success(`${item.key} moved to ${target.column.label}.`, 'Board updated')
     }
@@ -383,6 +386,7 @@ async function requestMove(
   } catch (error) {
     delete pendingMoves[item.id]
     await store.refresh()
+    if (source === 'keyboard') await focusItem(item.id)
     const message = isRevisionConflict(error)
       ? revisionConflictMessage('work item')
       : error instanceof Error
