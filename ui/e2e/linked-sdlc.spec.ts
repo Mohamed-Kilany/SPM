@@ -581,7 +581,11 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   // The focused runner opens from the run detail, records a step from the
   // keyboard and keeps the snapshot context visible.
   await detail.getByRole('button', { name: 'Open runner' }).click()
-  const runner = page.getByRole('dialog', { name: RUN_NAME })
+  const runner = page
+    .getByRole('dialog', { name: RUN_NAME })
+    // The read-only detail closes while the runner opens, so both dialogs
+    // briefly share the run name. The runner is the one with the step panel.
+    .filter({ has: page.getByTestId('runner-step') })
   await expect(runner).toBeVisible()
   await expect(runner.getByTestId('runner-step')).toContainText('Open checkout with a saved card selected.')
   const savedStep = page.waitForResponse(
