@@ -807,7 +807,10 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
 
   await openTab(page, 'board')
   await page.getByText(TASK_TITLE, { exact: true }).first().click()
-  const taskEditDialog = page.getByRole('dialog', { name: /New work item|Edit work item|.*Task/ })
+  const taskDrawer = page.getByRole('dialog', { name: TASK_TITLE })
+  await expect(taskDrawer).toBeVisible()
+  await taskDrawer.getByRole('button', { name: 'Edit', exact: true }).click()
+  const taskEditDialog = page.getByRole('dialog', { name: /· Task$/ })
   await taskEditDialog.locator('#item-sprint').selectOption({ label: SPRINT_NAME })
   await taskEditDialog.getByRole('button', { name: 'Save work item' }).click()
   await expect(taskEditDialog).toBeHidden()
@@ -863,7 +866,10 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
 
   await openTab(page, 'board')
   await page.getByText(BUG_TITLE, { exact: true }).first().click()
-  const bugEditDialog = page.getByRole('dialog', { name: /· Bug/ })
+  const bugDrawer = page.getByRole('dialog', { name: BUG_TITLE })
+  await expect(bugDrawer).toBeVisible()
+  await bugDrawer.getByRole('button', { name: 'Edit', exact: true }).click()
+  const bugEditDialog = page.getByRole('dialog', { name: /· Bug$/ })
   await expect(bugEditDialog).toBeVisible()
   for (const status of ['Triaged', 'In progress', 'Fixed', 'Verified', 'Closed']) {
     await bugEditDialog.getByRole('button', { name: new RegExp(`→ ${status}$`) }).click()
