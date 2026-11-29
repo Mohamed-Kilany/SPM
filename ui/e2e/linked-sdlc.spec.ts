@@ -508,7 +508,7 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   await expect(bulkDialog).toBeVisible()
   await expect(bulkDialog).toContainText('2 moved')
   await expect(bulkDialog.getByTestId('bulk-move-results')).toContainText(STORY_TITLE)
-  await bulkDialog.getByRole('button', { name: 'Close' }).click()
+  await bulkDialog.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(bulkDialog).toBeHidden()
 
   await expectAccessible(page, 'board')
