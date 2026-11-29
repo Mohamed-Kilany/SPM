@@ -78,10 +78,11 @@ test('search finds a project and saves a reusable filter', async ({ page, reques
   await page.getByLabel('Search query').fill(PROJECT_NAME)
   await page.getByRole('button', { name: 'Search', exact: true }).click()
 
-  // The project section is rendered from the live search endpoint.
-  await expect(page.getByText(PROJECT_NAME, { exact: true })).toBeVisible({
-    timeout: 30_000,
-  })
+  // The project section is rendered from the live search endpoint. Scope to the
+  // result link: the query summary above the results also contains the name.
+  await expect(
+    page.getByRole('link').filter({ hasText: PROJECT_NAME }).first(),
+  ).toBeVisible({ timeout: 30_000 })
 
   await page.getByLabel('Saved filter name').fill(SAVED_FILTER)
   await page.getByRole('button', { name: 'Save', exact: true }).click()
@@ -101,9 +102,15 @@ test('project settings persist a description change', async ({ page, request }) 
   })
   await page.getByTestId('workspace-tab-settings').click()
   await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible()
-  await expect(page.getByText('Project details', { exact: true })).toBeVisible()
 
-  await page.getByLabel('Description').fill(description)
+  // Custom fields can also define a "Description" input. Scope the edit to the
+  // project details card so the test edits the project row, not a field.
+  const projectDetails = page.locator('section').filter({
+    has: page.getByRole('heading', { name: 'Project details', exact: true }),
+  })
+  await expect(projectDetails).toBeVisible()
+
+  await projectDetails.getByLabel('Description').fill(description)
   await page.getByRole('button', { name: 'Save project', exact: true }).click()
   await expect(page.getByText('Project settings saved.')).toBeVisible()
 
@@ -113,7 +120,7 @@ test('project settings persist a description change', async ({ page, request }) 
     timeout: 120_000,
   })
   await page.getByTestId('workspace-tab-settings').click()
-  await expect(page.getByLabel('Description')).toHaveValue(description)
+  await expect(projectDetails.getByLabel('Description')).toHaveValue(description)
 
   await expectPageAccessible(page, 'project settings', test.info())
 })

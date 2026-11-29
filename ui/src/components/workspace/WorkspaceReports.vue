@@ -927,7 +927,7 @@ const burnPoints = computed(() => {
             <span>{{ closePreview.incomplete_points }} pts carried</span>
             <span>{{ closePreview.completed_count }} completed ({{ closePreview.completed_points }} pts)</span>
           </div>
-          <ul v-if="closePreview.incomplete_items.length" class="mt-3 max-h-40 space-y-1 overflow-y-auto text-xs text-slate-600">
+          <ul v-if="closePreview.incomplete_items.length" class="mt-3 max-h-40 space-y-1 overflow-y-auto text-xs text-slate-600" tabindex="0">
             <li v-for="item in closePreview.incomplete_items" :key="item.id" class="flex justify-between gap-2">
               <span class="truncate">{{ item.key }} · {{ item.title }}</span>
               <span class="flex-none">{{ item.status }}</span>

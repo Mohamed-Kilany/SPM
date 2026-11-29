@@ -1928,7 +1928,7 @@ function openDelivery(): void {
             <p class="mt-1 text-[10px] font-medium text-slate-700">Skipped</p>
           </div>
         </div>
-        <ul class="max-h-72 space-y-1.5 overflow-y-auto" data-testid="bulk-move-results">
+        <ul class="max-h-72 space-y-1.5 overflow-y-auto" data-testid="bulk-move-results" tabindex="0">
           <li
             v-for="entry in bulkResult.entries"
             :key="entry.itemId"
@@ -2068,7 +2068,7 @@ function openDelivery(): void {
           <div>
             <label class="field-label" for="item-feature">
               Feature
-              <span v-if="featureRequired || itemForm.type === 'bug'" class="text-red-500">*</span>
+              <span v-if="featureRequired || itemForm.type === 'bug'" class="text-red-600">*</span>
             </label>
             <select id="item-feature" v-model="itemForm.feature_id" class="field-input">
               <option value="">No feature</option>
@@ -2078,7 +2078,7 @@ function openDelivery(): void {
           <div v-if="itemForm.type !== 'story'">
             <label class="field-label" for="item-parent">
               Parent
-              <span v-if="parentRequired" class="text-red-500">*</span>
+              <span v-if="parentRequired" class="text-red-600">*</span>
             </label>
             <select id="item-parent" v-model="itemForm.parent_id" class="field-input">
               <option value="">No parent</option>
@@ -2132,7 +2132,7 @@ function openDelivery(): void {
             <label v-for="field in store.customFields" :key="field.id" class="block">
               <span class="field-label">
                 {{ field.name }}
-                <span v-if="field.required" class="text-red-500">*</span>
+                <span v-if="field.required" class="text-red-600">*</span>
               </span>
               <select v-if="field.type === 'select'" v-model="customDraft[field.id]" class="field-input" :disabled="formDisabled">
                 <option value="">Not set</option>

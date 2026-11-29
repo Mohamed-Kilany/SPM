@@ -741,7 +741,7 @@ function artifactIcon(type: string): string {
                       <p class="text-sm font-semibold text-slate-800">
                         {{ comment.author_name || 'Unknown author' }}
                         <span class="ml-1 text-[11px] font-normal text-slate-500">{{ timeAgo(comment.created_at) }}</span>
-                        <span v-if="comment.edited_at" class="ml-1 text-[11px] font-normal italic text-slate-400">edited</span>
+                        <span v-if="comment.edited_at" class="ml-1 text-[11px] font-normal italic text-slate-500">edited</span>
                       </p>
                     </div>
                     <div v-if="canEditComment(comment)" class="flex shrink-0 items-center gap-1">
