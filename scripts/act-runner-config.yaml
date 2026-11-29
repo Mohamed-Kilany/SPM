@@ -1,0 +1,17 @@
+# act_runner configuration for the isolated E2E stack.
+#
+# The runner starts sibling job containers. They must join the Compose network
+# so the repository clone URL (http://test_gitea:3000/...) resolves from inside
+# a job container. The network name is derived from the Compose project name
+# declared in docker-compose.test.yml (`spm-test`) and the network key
+# (`spm_test_net`).
+log:
+  level: info
+
+runner:
+  capacity: 1
+  timeout: 10m
+
+container:
+  network: spm-test_spm_test_net
+  privileged: false

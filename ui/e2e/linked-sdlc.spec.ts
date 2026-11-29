@@ -1,7 +1,7 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test'
-import AxeBuilder from '@axe-core/playwright'
 import fs from 'node:fs'
 import path from 'node:path'
+import { expectPageAccessible } from './support/axe'
 
 const RUN = Date.now().toString(36)
 const PROJECT_NAME = `E2E SDLC ${RUN}`
@@ -284,26 +284,7 @@ async function waitForDeployment(
 }
 
 async function expectAccessible(page: Page, label: string): Promise<void> {
-  // Toasts fade with opacity; scanning mid-transition produces false contrast
-  // failures. Wait until every toast has auto-dismissed.
-  await expect(page.getByRole('button', { name: 'Dismiss notification' })).toHaveCount(0, {
-    timeout: 9_000,
-  })
-  await page.waitForTimeout(100)
-  const results = await new AxeBuilder({ page })
-    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-    .analyze()
-  const summary = results.violations.map((violation) => ({
-    id: violation.id,
-    impact: violation.impact,
-    help: violation.help,
-    nodes: violation.nodes.map((node) => ({
-      target: node.target,
-      html: node.html,
-      failureSummary: node.failureSummary,
-    })),
-  }))
-  expect(summary, `${label} accessibility violations`).toEqual([])
+  await expectPageAccessible(page, label, test.info())
 }
 
 test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, request }) => {
@@ -745,7 +726,9 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   await expect(editFeatureDialog).toBeHidden()
 
   // -----------------------------------------------------------------------
-  // Deployment: real Argo CD Application -> read-only SPM projection.
+  // Deployment: Argo CD Application -> read-only SPM projection. The E2E stack
+  // serves the Argo CD API from a deterministic double; SPM's real client and
+  // delivery reconciler consume it.
   // -----------------------------------------------------------------------
   await openTab(page, 'delivery')
   await createArgoApplication(request, appName, repoName, `spm-${RUN}`)
