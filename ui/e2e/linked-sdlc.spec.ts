@@ -107,17 +107,21 @@ async function openTab(page: Page, tab: string): Promise<void> {
 
 async function dragCardToColumn(page: Page, card: Locator, columnKey: string): Promise<void> {
   const column = page.locator(`[data-board-column$=":${columnKey}"]`).first()
-  const source = await card.boundingBox()
+  // Start on the title paragraph. The card header holds a checkbox and the
+  // parent link is a button; pointer-down on either is intentionally not a drag
+  // handle, and a card whose centre lands on one would never start a move.
+  const handle = card.locator('p').first()
+  const source = await handle.boundingBox()
   const target = await column.boundingBox()
   if (!source || !target) throw new Error(`Cannot drag to column ${columnKey}`)
   const startX = source.x + source.width / 2
   const startY = source.y + source.height / 2
   await page.mouse.move(startX, startY)
   await page.mouse.down()
-  // Cross the 6 px pointer threshold, then move to the column header area so
-  // the drop target is unambiguous even when the column is tall.
+  // Cross the 6 px pointer threshold, then drop on the column header. The
+  // header is not interactive; the empty-column "Add item" button below it is.
   await page.mouse.move(startX + 12, startY + 6, { steps: 3 })
-  await page.mouse.move(target.x + target.width / 2, target.y + 80, { steps: 12 })
+  await page.mouse.move(target.x + target.width / 2, target.y + 20, { steps: 12 })
   await page.mouse.up()
 }
 
@@ -422,8 +426,13 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   // announce the new position; bulk moves report a per-item result.
   const boardColumn = (key: string) =>
     page.locator(`[data-board-column$=":${key}"]`).first()
+  // Match the card's title paragraph, not any descendant text: a child card's
+  // parent link contains the parent title, so hasText alone would match both.
   const cardByTitle = (title: string) =>
-    page.locator('[data-board-card]').filter({ hasText: title }).first()
+    page
+      .locator('[data-board-card]')
+      .filter({ has: page.locator('p').filter({ hasText: title }) })
+      .first()
   const statusMutations: string[] = []
   page.on('request', (request) => {
     if (
