@@ -111,6 +111,9 @@ async function dragCardToColumn(page: Page, card: Locator, columnKey: string): P
   // parent link is a button; pointer-down on either is intentionally not a drag
   // handle, and a card whose centre lands on one would never start a move.
   const handle = card.locator('p').first()
+  // Hover first so actionability waits for any closing dialog overlay to stop
+  // covering the board before the pointer sequence begins.
+  await handle.hover()
   const source = await handle.boundingBox()
   const target = await column.boundingBox()
   if (!source || !target) throw new Error(`Cannot drag to column ${columnKey}`)
@@ -294,10 +297,21 @@ async function expectAccessible(page: Page, label: string): Promise<void> {
 test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, request }) => {
   test.setTimeout(600_000)
   const browserErrors: string[] = []
+  const expectedConsoleErrors: string[] = []
   const externalRequests: string[] = []
+  let expectSimulatedMoveFailure = false
   page.on('pageerror', (error) => browserErrors.push(error.message))
   page.on('console', (message) => {
-    if (message.type() === 'error') browserErrors.push(message.text())
+    if (message.type() !== 'error') return
+    const text = message.text()
+    // Chromium logs every non-2xx response as a console error. The board-move
+    // rollback below intentionally simulates one 500; account for exactly that
+    // log instead of weakening the zero-error assertion for everything else.
+    if (expectSimulatedMoveFailure && text.includes('500 (Internal Server Error)')) {
+      expectedConsoleErrors.push(text)
+      return
+    }
+    browserErrors.push(text)
   })
   page.on('request', (request) => {
     const url = new URL(request.url())
@@ -461,9 +475,12 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
 
   const taskCard = cardByTitle(TASK_TITLE)
   await expect(taskCard).toBeVisible()
+  expectSimulatedMoveFailure = true
   await dragCardToColumn(page, taskCard, 'in_progress')
   const failureBanner = page.getByTestId('board-move-failure')
   await expect(failureBanner).toContainText('Simulated board move failure')
+  await expect.poll(() => expectedConsoleErrors.length).toBe(1)
+  expectSimulatedMoveFailure = false
   await expect(boardColumn('backlog')).toContainText(TASK_TITLE)
   await failureBanner.getByRole('button', { name: 'Retry' }).click()
   await expect(boardColumn('in_progress')).toContainText(TASK_TITLE)
@@ -907,6 +924,7 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   await expect(page.getByText('0 gaps', { exact: true })).toBeVisible()
   await expectAccessible(page, 'traceability')
 
+  expect(expectedConsoleErrors, 'simulated 500 console logs').toHaveLength(1)
   expect(browserErrors, `browser errors: ${browserErrors.join('\n')}`).toEqual([])
   expect(externalRequests, `external browser requests: ${externalRequests.join('\n')}`).toEqual([])
 })

@@ -196,6 +196,9 @@ async function dragCardToColumn(page: Page, card: Locator, columnKey: string): P
   // Start on the title paragraph; the card chrome contains interactive
   // controls that deliberately do not begin a drag.
   const handle = card.locator('p').first()
+  // Wait until the title is the hit target; a closing dialog overlay must not
+  // swallow the pointer sequence.
+  await handle.hover()
   const source = await handle.boundingBox()
   const target = await column.boundingBox()
   if (!source || !target) throw new Error(`Cannot drag to column ${columnKey}`)
