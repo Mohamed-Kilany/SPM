@@ -18,6 +18,7 @@ import type {
 import type { AuditEvent, AuditFilters, AuditPage, AuditVerification } from '../types/audit'
 import type { AiAskResponse, AiInsightResponse, AiSearchResponse } from '../types/ai'
 import type { SearchResponse } from '../types/search'
+import { noteMutation } from '../lib/mutations'
 import type {
   AuthUser,
   CreateProjectResponse,
@@ -261,6 +262,7 @@ async function requestRaw<T>(path: string, options: RequestOptions = {}): Promis
       throw new ApiError(message, response.status, data?.error?.code ?? 'REQUEST_FAILED', data)
     }
 
+    if (method !== 'GET' && method !== 'HEAD') noteMutation()
     return { data: data as T, response }
   } catch (error) {
     if (error instanceof ApiError) throw error
