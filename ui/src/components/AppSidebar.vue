@@ -251,7 +251,7 @@ function tabLink(tab: string) {
         </button>
       </div>
       <p
-        class="mt-2 text-center text-[10px] font-medium uppercase tracking-[0.16em] text-slate-400"
+        class="mt-2 text-center text-[10px] font-medium uppercase tracking-[0.16em] text-slate-500"
         data-testid="app-version"
       >
         Version {{ appVersion }}

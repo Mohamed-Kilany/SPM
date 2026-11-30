@@ -1618,7 +1618,7 @@ function bulkResultCaseTitle(resultId: string): string {
             <div class="mt-3 flex gap-2">
               <div class="relative flex-1">
                 <AppIcon name="search" :size="14" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-600" />
-                <input v-model="caseSearch" class="field-input py-2 pl-8 text-xs" placeholder="Search test cases…" />
+                <input v-model="caseSearch" class="field-input py-2 pl-8 text-xs" placeholder="Search test cases…" aria-label="Search test cases" />
               </div>
               <select v-model="caseFeatureFilter" class="field-input w-auto max-w-[160px] py-2 text-xs" aria-label="Filter test cases by feature">
                 <option value="">All features</option>
@@ -1910,10 +1910,10 @@ function bulkResultCaseTitle(resultId: string): string {
                 </div>
               </div>
               <div class="mt-2 grid gap-2 sm:grid-cols-2">
-                <textarea v-model="step.action" rows="2" class="field-input text-xs" placeholder="Action: what does the tester do?" />
-                <textarea v-model="step.expected_result" rows="2" class="field-input text-xs" placeholder="Expected: what should happen?" />
+                <textarea v-model="step.action" rows="2" class="field-input text-xs" placeholder="Action: what does the tester do?" aria-label="Step action" />
+                <textarea v-model="step.expected_result" rows="2" class="field-input text-xs" placeholder="Expected: what should happen?" aria-label="Expected result" />
               </div>
-              <input v-model="step.test_data" class="field-input mt-2 py-1.5 text-xs" placeholder="Test data (optional)" />
+              <input v-model="step.test_data" class="field-input mt-2 py-1.5 text-xs" placeholder="Test data (optional)" aria-label="Test data" />
               <p class="mt-1 text-[10px] text-slate-500">Select this step and press Alt+↑ or Alt+↓ to reorder without leaving the keyboard.</p>
             </div>
           </div>
@@ -2502,6 +2502,7 @@ function bulkResultCaseTitle(resultId: string): string {
               rows="2"
               class="field-input text-xs"
               placeholder="Actual result or execution notes for this case…"
+              aria-label="Case result notes"
             />
 
             <div v-for="stepResult in result.step_results ?? []" :key="stepResult.id" data-testid="test-step-result" class="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
@@ -2547,8 +2548,8 @@ function bulkResultCaseTitle(resultId: string): string {
                 </button>
               </div>
               <div v-if="canTest" class="mt-2 grid gap-2 sm:grid-cols-2">
-                <input v-model="stepNotes[stepResult.id]" class="field-input py-1.5 text-[11px]" placeholder="Actual result" />
-                <input v-model="stepEvidence[stepResult.id]" class="field-input py-1.5 text-[11px]" placeholder="Evidence URL (screenshot, log, recording)" />
+                <input v-model="stepNotes[stepResult.id]" class="field-input py-1.5 text-[11px]" placeholder="Actual result" aria-label="Step actual result" />
+                <input v-model="stepEvidence[stepResult.id]" class="field-input py-1.5 text-[11px]" placeholder="Evidence URL (screenshot, log, recording)" aria-label="Step evidence URL" />
               </div>
             </div>
           </div>
@@ -2655,7 +2656,7 @@ function bulkResultCaseTitle(resultId: string): string {
           <ul class="mt-1 space-y-1 text-[11px] text-amber-800">
             <li v-for="duplicate in bugDuplicates" :key="duplicate.id">
               <span class="font-semibold">{{ duplicate.key }}</span> · {{ duplicate.title }}
-              <span class="text-amber-600">({{ duplicateMatchLabel(duplicate) }})</span>
+              <span class="text-amber-700">({{ duplicateMatchLabel(duplicate) }})</span>
             </li>
           </ul>
           <p class="mt-1 text-[10px] text-amber-700">

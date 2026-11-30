@@ -496,7 +496,7 @@ function close(): void {
                 }"
               />
               <span class="min-w-0 flex-1 truncate">{{ step.caseTitle }}</span>
-              <span class="flex-none text-[10px] text-slate-400">#{{ step.position }}</span>
+              <span class="flex-none text-[10px] text-slate-500">#{{ step.position }}</span>
             </button>
           </li>
         </ol>

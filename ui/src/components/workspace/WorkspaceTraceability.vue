@@ -152,7 +152,7 @@ watch(
         <div class="flex flex-wrap items-center gap-2">
           <div class="relative">
             <AppIcon name="search" :size="14" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-600" />
-            <input v-model="search" class="field-input w-56 py-2 pl-8 text-xs" placeholder="Search features…" />
+            <input v-model="search" class="field-input w-56 py-2 pl-8 text-xs" placeholder="Search features…" aria-label="Search features" />
           </div>
           <label class="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600">
             <input v-model="onlyGaps" type="checkbox" class="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
@@ -193,7 +193,7 @@ watch(
                 <p class="max-w-[240px] truncate text-xs font-semibold text-slate-800">{{ feature.feature_title }}</p>
                 <p class="mt-1 flex flex-wrap items-center gap-1 text-[10px] text-slate-600">
                   <span class="inline-flex items-center gap-1"><AppIcon name="flag" :size="10" /> {{ epicTitle(feature.epic_id) }}</span>
-                  <span class="text-slate-300">·</span>
+                  <span class="text-slate-500">·</span>
                   <span class="inline-flex items-center gap-1" :class="feature.prd_id ? 'text-indigo-600' : 'text-amber-700'">
                     <AppIcon name="folder" :size="10" /> {{ prdTitle(feature.prd_id) }}
                   </span>
