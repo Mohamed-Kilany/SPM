@@ -115,7 +115,7 @@ export function useProjectStream(
     try {
       // JWT stays in the Authorization header. Only the opaque, single-use,
       // 30-second ticket is allowed in the EventSource URL.
-      const { ticket } = await api.streamTicket()
+      const { ticket } = await api.streamTicket(projectId.value)
       if (destroyed) return false
 
       const url = new URL(

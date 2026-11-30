@@ -155,7 +155,13 @@ func (h *Handler) accessibleProjects(c *gin.Context, claims *models.AuthClaims) 
 		defer rows.Close()
 		return scanIDs(rows)
 	}
-	rows, err := h.db.Query(c, `SELECT project_id::text FROM project_members WHERE user_id = $1::uuid`, claims.CanonicalUserID())
+	// Archived projects deny access through RequireProjectCapability, so they
+	// must not contribute results to the cross-project search either.
+	rows, err := h.db.Query(c, `
+		SELECT pm.project_id::text
+		FROM project_members pm
+		JOIN projects p ON p.id = pm.project_id
+		WHERE pm.user_id = $1::uuid AND p.status = 'active'`, claims.CanonicalUserID())
 	if err != nil {
 		return nil, err
 	}

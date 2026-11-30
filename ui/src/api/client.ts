@@ -465,9 +465,11 @@ export const api = {
     }
   },
 
-  /** Short-lived, single-use SSE credential; never put the JWT in the URL. */
-  async streamTicket(): Promise<StreamTicketResponse> {    return request<StreamTicketResponse>('/api/v1/auth/stream-ticket', {
+  /** Short-lived, single-use SSE credential bound to one project; never put the JWT in the URL. */
+  async streamTicket(projectId: string): Promise<StreamTicketResponse> {
+    return request<StreamTicketResponse>('/api/v1/auth/stream-ticket', {
       method: 'POST',
+      body: { project_id: projectId },
       timeoutMs: 10_000,
     })
   },

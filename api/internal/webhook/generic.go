@@ -37,9 +37,17 @@ func (h *GenericHandler) HandleGit(c *gin.Context) {
 	}
 	provider := strings.ToLower(strings.TrimSpace(c.Param("provider")))
 	token := genericWebhookToken(c)
+	if token == "" {
+		apiError(c, http.StatusUnauthorized, "UNAUTHORIZED", "A repository webhook token is required")
+		return
+	}
 	repo, err := resolveWorkspaceRepo(c.Request.Context(), h.db, provider, repoNames(payload), token)
 	if err != nil {
 		apiError(c, http.StatusUnauthorized, "UNAUTHORIZED", "Unknown repository or invalid webhook token")
+		return
+	}
+	if err := ensurePayloadScope(payload, repo, deliveryAppName(payload)); err != nil {
+		apiError(c, http.StatusForbidden, "PROJECT_MISMATCH", err.Error())
 		return
 	}
 	eventType := strings.ToLower(firstNonEmpty(
@@ -132,9 +140,18 @@ func (h *GenericHandler) HandleCI(c *gin.Context) {
 		return
 	}
 	provider := strings.ToLower(strings.TrimSpace(c.Param("provider")))
-	repo, err := resolveWorkspaceRepo(c.Request.Context(), h.db, provider, repoNames(payload), genericWebhookToken(c))
+	token := genericWebhookToken(c)
+	if token == "" {
+		apiError(c, http.StatusUnauthorized, "UNAUTHORIZED", "A repository webhook token is required")
+		return
+	}
+	repo, err := resolveWorkspaceRepo(c.Request.Context(), h.db, provider, repoNames(payload), token)
 	if err != nil {
 		apiError(c, http.StatusUnauthorized, "UNAUTHORIZED", "Unknown repository or invalid webhook token")
+		return
+	}
+	if err := ensurePayloadScope(payload, repo, deliveryAppName(payload)); err != nil {
+		apiError(c, http.StatusForbidden, "PROJECT_MISMATCH", err.Error())
 		return
 	}
 	run := firstMap(payload, "workflow_run", "build", "run", "pipeline")
@@ -169,22 +186,32 @@ func (h *GenericHandler) HandleCI(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "build_id": buildID, "project_id": repo.ProjectID})
 }
 
-// HandleCD handles POST /webhooks/cd/:provider.
+// HandleCD handles POST /webhooks/cd/:provider. The repository token is the
+// authority: it resolves the project, and a payload that names a different
+// project or application is rejected rather than redirecting the observation.
 func (h *GenericHandler) HandleCD(c *gin.Context) {
 	payload, _, ok := readGenericPayload(c)
 	if !ok {
 		return
 	}
 	provider := strings.ToLower(strings.TrimSpace(c.Param("provider")))
-	appName := firstNonEmpty(
-		getString(payload, "app"), getString(payload, "app_name"), getString(payload, "application"),
-		getString(payload, "application", "metadata", "name"), getString(payload, "app", "metadata", "name"),
-	)
-	projectID := uuid.Nil
-	if raw := firstNonEmpty(getString(payload, "project_id"), getString(payload, "project")); raw != "" {
-		if parsed, err := uuid.Parse(raw); err == nil {
-			projectID = parsed
-		}
+	token := genericWebhookToken(c)
+	if token == "" {
+		apiError(c, http.StatusUnauthorized, "UNAUTHORIZED", "A repository webhook token is required")
+		return
+	}
+	repo, err := resolveWorkspaceRepo(c.Request.Context(), h.db, provider, repoNames(payload), token)
+	if err != nil {
+		apiError(c, http.StatusUnauthorized, "UNAUTHORIZED", "Unknown repository or invalid webhook token")
+		return
+	}
+	appName := deliveryAppName(payload)
+	if err := ensurePayloadScope(payload, repo, appName); err != nil {
+		apiError(c, http.StatusForbidden, "PROJECT_MISMATCH", err.Error())
+		return
+	}
+	if appName == "" {
+		appName = repo.AppName
 	}
 	environment := firstNonEmpty(
 		getString(payload, "environment"), getString(payload, "env"),
@@ -208,7 +235,7 @@ func (h *GenericHandler) HandleCD(c *gin.Context) {
 		syncStatus = firstNonEmpty(getString(payload, "status"), getString(payload, "state"))
 	}
 	deploymentID, err := syncArgo(c.Request.Context(), h.db, h.events, argoSyncInput{
-		ProjectID: projectID, AppName: appName, Environment: environment, SyncStatus: syncStatus,
+		ProjectID: repo.ProjectID, AppName: appName, Environment: environment, SyncStatus: syncStatus,
 		HealthStatus: healthStatus, Revision: revision, CommitSHA: firstNonEmpty(getString(payload, "commit_sha"), revision),
 		Message: getString(payload, "message"), Details: map[string]interface{}{"source": provider},
 	})
@@ -265,6 +292,30 @@ func repoNames(payload map[string]interface{}) []string {
 	add(getString(payload, "repo", "full_name"))
 	add(getString(payload, "repository", "fullName"))
 	return names
+}
+
+// deliveryAppName extracts the deployment application name from a CD payload.
+func deliveryAppName(payload map[string]interface{}) string {
+	return firstNonEmpty(
+		getString(payload, "app"), getString(payload, "app_name"), getString(payload, "application"),
+		getString(payload, "application", "metadata", "name"), getString(payload, "app", "metadata", "name"),
+	)
+}
+
+// ensurePayloadScope rejects deliveries that name a project or application
+// other than the one the repository token authenticated. A non-UUID project
+// value (for example GitLab's numeric project ID) is ignored because it cannot
+// identify an SPM project.
+func ensurePayloadScope(payload map[string]interface{}, repo workspaceRepo, appName string) error {
+	if raw := firstNonEmpty(getString(payload, "project_id"), getString(payload, "project")); raw != "" {
+		if id, err := uuid.Parse(raw); err == nil && id != repo.ProjectID {
+			return ErrProjectMismatch
+		}
+	}
+	if appName != "" && repo.AppName != "" && !strings.EqualFold(appName, repo.AppName) {
+		return ErrProjectMismatch
+	}
+	return nil
 }
 
 func getValue(payload map[string]interface{}, path ...string) interface{} {

@@ -87,6 +87,11 @@ func (h *ArgoCDHandler) Handle(c *gin.Context) {
 			c.JSON(http.StatusOK, gin.H{"status": "ignored", "reason": "unknown application"})
 			return
 		}
+		if errors.Is(err, ErrProjectMismatch) {
+			_ = h.store.Complete(ctx, "argocd", deliveryID)
+			apiError(c, http.StatusForbidden, "PROJECT_MISMATCH", "Argo CD notification names a different project")
+			return
+		}
 		_ = h.store.Release(ctx, "argocd", deliveryID, err)
 		log.Printf("webhook: Argo CD notification failed for delivery %s: %v", deliveryID, err)
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to process Argo CD notification")
@@ -162,12 +167,8 @@ func (h *ArgoCDHandler) process(ctx context.Context, body []byte) error {
 		h.watchdog.Confirm(notification.CommitSHA)
 	}
 
-	normalizedProjectID := uuid.Nil
-	if parsed, parseErr := uuid.Parse(notification.ProjectID); parseErr == nil {
-		normalizedProjectID = parsed
-	}
 	if _, syncErr := syncArgo(ctx, h.db, h.events, argoSyncInput{
-		ProjectID: normalizedProjectID, AppName: appName, Environment: notification.Environment,
+		ProjectID: project.ID, AppName: appName, Environment: notification.Environment,
 		SyncStatus: syncStatus, HealthStatus: healthStatus, Revision: notification.Revision,
 		CommitSHA: notification.CommitSHA, Message: notification.Message,
 		Details: map[string]interface{}{"source": "argocd", "namespace": notification.App.Metadata.Namespace},
@@ -195,8 +196,50 @@ func (h *ArgoCDHandler) process(ctx context.Context, body []byte) error {
 	return nil
 }
 
+// resolveProject resolves the project an Argo CD notification belongs to. The
+// application name is the primary identity because it is what Argo CD owns. A
+// caller-supplied project ID is accepted only to confirm that identity, never
+// to redirect an application event to a different project. When the payload
+// carries no application name, the ID is used as a compatibility fallback.
 func (h *ArgoCDHandler) resolveProject(ctx context.Context, rawProjectID, appName string) (projectRef, error) {
 	var p projectRef
+	rawProjectID = strings.TrimSpace(rawProjectID)
+	appName = strings.TrimSpace(appName)
+
+	if appName != "" {
+		rows, err := h.db.Query(ctx, `
+			SELECT id, repo_name, app_name, default_branch
+			FROM projects WHERE app_name = $1 ORDER BY created_at ASC LIMIT 2`, appName)
+		if err != nil {
+			return projectRef{}, err
+		}
+		defer rows.Close()
+		var matches []projectRef
+		for rows.Next() {
+			var candidate projectRef
+			if err := rows.Scan(&candidate.ID, &candidate.RepoName, &candidate.AppName, &candidate.DefaultBranch); err != nil {
+				return projectRef{}, err
+			}
+			matches = append(matches, candidate)
+		}
+		if err := rows.Err(); err != nil {
+			return projectRef{}, err
+		}
+		if len(matches) != 1 {
+			// Unknown or ambiguous application names must never be mapped to an
+			// arbitrary project.
+			return projectRef{}, ErrProjectNotFound
+		}
+		p = matches[0]
+		if rawProjectID != "" {
+			id, err := uuid.Parse(rawProjectID)
+			if err != nil || id != p.ID {
+				return projectRef{}, ErrProjectMismatch
+			}
+		}
+		return p, nil
+	}
+
 	if rawProjectID != "" {
 		if id, err := uuid.Parse(rawProjectID); err == nil {
 			err = h.db.QueryRow(ctx, `
@@ -208,17 +251,6 @@ func (h *ArgoCDHandler) resolveProject(ctx context.Context, rawProjectID, appNam
 			if !errors.Is(err, pgx.ErrNoRows) {
 				return projectRef{}, err
 			}
-		}
-	}
-	if appName != "" {
-		err := h.db.QueryRow(ctx, `
-			SELECT id, repo_name, app_name, default_branch FROM projects WHERE app_name = $1 LIMIT 1`, appName,
-		).Scan(&p.ID, &p.RepoName, &p.AppName, &p.DefaultBranch)
-		if err == nil {
-			return p, nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return projectRef{}, err
 		}
 	}
 	return projectRef{}, ErrProjectNotFound

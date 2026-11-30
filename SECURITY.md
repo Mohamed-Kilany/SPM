@@ -48,6 +48,34 @@ Out of scope:
 - Dependency versions that are already documented in the exception register below, unless you can
   demonstrate a reachable impact that the compensating control does not cover.
 
+## Project isolation guarantees
+
+SPM is multi-tenant at project granularity. The following controls are enforced server-side and
+covered by `api/tests/integration/isolation_test.go`, which runs against PostgreSQL, NATS, Gitea,
+the AI service and the API in the required `Integration: real dependencies` context:
+
+- **Membership is resolved from the database on every project route.** The route's `:id` selects
+  the project, and `RequireProjectCapability` looks up the caller's role in PostgreSQL. Project
+  IDs in JSON bodies are never treated as an authorization grant. A member of project B who knows
+  a project A resource ID gets the same response as for a nonexistent resource.
+- **Cross-project relations are rejected before a write.** Features must belong to the route
+  project's epic, work items and test cases to the route project's feature, and owners,
+  environments, releases and repositories to the route project.
+- **Aggregates are scoped to accessible projects.** Lists, search, report and test-case exports,
+  and AI search/ask/insights documents are loaded per project. Non-admin search excludes archived
+  projects, and archiving revokes the affected members' sessions.
+- **Stream tickets are project-bound and single-use.** `POST /api/v1/auth/stream-ticket` requires
+  `project_id`, verifies `project.read` for non-admins, and issues a ticket valid only for that
+  project. Presenting it to another project returns `403 TICKET_PROJECT_MISMATCH`; replay returns
+  `401 TICKET_INVALID`. Legacy `?token=` JWTs in URLs remain rejected.
+- **Webhooks cannot mutate an unbound project.** Generic git/CI/CD deliveries require a repository
+  webhook token; the token selects the project. A payload naming a different SPM project or
+  application is rejected with `403 PROJECT_MISMATCH` instead of redirecting the observation.
+  Argo CD resolves by application name, rejects a conflicting `project_id`, and ignores unknown or
+  ambiguous application names.
+- **Administrative surfaces are role-gated.** Audit events, exports and user administration require
+  the global admin role; project membership never grants them.
+
 ## Supply-chain controls
 
 | Control | Where it runs | Current state |

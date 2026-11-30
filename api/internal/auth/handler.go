@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
@@ -715,14 +716,53 @@ func (h *Handler) userByID(ctx context.Context, userID string) (UserResponse, bo
 }
 
 // StreamTicket handles POST /api/v1/auth/stream-ticket. JWT middleware runs
-// upstream, so claims are already in the Gin context.
+// upstream, so claims are already in the Gin context. The request must name the
+// project the ticket will be valid for; a ticket is never project-agnostic.
 func (h *Handler) StreamTicket(c *gin.Context) {
 	claims, ok := ClaimsFrom(c)
 	if !ok {
 		abortUnauthorized(c, "UNAUTHORIZED", "Authentication required")
 		return
 	}
-	ticketID, err := h.ticketStore.IssueStreamTicket(*claims)
+	var req struct {
+		ProjectID string `json:"project_id"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.ProjectID) == "" {
+		c.JSON(http.StatusBadRequest, errorResponse{
+			Error: errorBody{Code: "VALIDATION_ERROR", Message: "project_id is required"},
+		})
+		return
+	}
+	projectID, err := uuid.Parse(strings.TrimSpace(req.ProjectID))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, errorResponse{
+			Error: errorBody{Code: "VALIDATION_ERROR", Message: "project_id must be a UUID"},
+		})
+		return
+	}
+	project := projectID.String()
+	if claims.Role != RoleAdmin {
+		if h.db == nil {
+			c.JSON(http.StatusInternalServerError, errorResponse{
+				Error: errorBody{Code: "INTERNAL_ERROR", Message: "Failed to resolve project access"},
+			})
+			return
+		}
+		role, member, active, lookupErr := MembershipLookup(c.Request.Context(), h.db, project, claims.CanonicalUserID())
+		if lookupErr != nil {
+			c.JSON(http.StatusInternalServerError, errorResponse{
+				Error: errorBody{Code: "INTERNAL_ERROR", Message: "Failed to resolve project access"},
+			})
+			return
+		}
+		if !member || !active || !RoleHasCapability(role, CapProjectRead) {
+			c.JSON(http.StatusForbidden, errorResponse{
+				Error: errorBody{Code: "FORBIDDEN", Message: "This action requires the project.read capability"},
+			})
+			return
+		}
+	}
+	ticketID, err := h.ticketStore.IssueStreamTicket(*claims, project)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, errorResponse{
 			Error: errorBody{Code: "INTERNAL_ERROR", Message: "Failed to issue stream ticket"},
@@ -731,9 +771,9 @@ func (h *Handler) StreamTicket(c *gin.Context) {
 	}
 	h.recordAuth(c, audit.Entry{
 		ActorID: claims.CanonicalUserID(), ActorRole: claims.Role, Action: "auth.stream_ticket.issue",
-		TargetType: "user", TargetID: claims.CanonicalUserID(), Result: "success",
+		TargetType: "user", TargetID: claims.CanonicalUserID(), ProjectID: project, Result: "success",
 	})
-	c.JSON(http.StatusOK, gin.H{"ticket": ticketID, "expires_in": 30})
+	c.JSON(http.StatusOK, gin.H{"ticket": ticketID, "expires_in": 30, "project_id": project})
 }
 
 // recordAuth writes an audit event without failing the request. The audit

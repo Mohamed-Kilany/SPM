@@ -3,8 +3,10 @@ package sse
 import (
 	"net/http"
 	"regexp"
+	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
 	"spm-platform/api/internal/auth"
@@ -45,9 +47,15 @@ func StreamAuthMiddleware(
 				return
 			}
 
-			claims, err := store.RedeemStreamTicket(ticket)
+			claims, projectID, err := store.RedeemStreamTicket(ticket)
 			switch err {
 			case nil:
+				requested := strings.TrimSpace(c.Param("id"))
+				project, parseErr := uuid.Parse(requested)
+				if parseErr != nil || project.String() != projectID {
+					abortForbidden(c, "TICKET_PROJECT_MISMATCH", "Stream ticket is not valid for this project")
+					return
+				}
 				c.Set(auth.ClaimsKey, claims)
 				c.Next()
 			case auth.ErrTicketExpired:
@@ -66,6 +74,16 @@ func StreamAuthMiddleware(
 // abortUnauthorized writes a canonical 401 error response and aborts the chain.
 func abortUnauthorized(c *gin.Context, code, message string) {
 	c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
+		"error": gin.H{
+			"code":    code,
+			"message": message,
+		},
+	})
+}
+
+// abortForbidden writes a canonical 403 error response and aborts the chain.
+func abortForbidden(c *gin.Context, code, message string) {
+	c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
 		"error": gin.H{
 			"code":    code,
 			"message": message,

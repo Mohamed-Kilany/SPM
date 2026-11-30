@@ -4283,7 +4283,7 @@ its loading, empty, error, partial, permission-denied and responsive states exis
 - **Docs/telemetry:** `docs/UPGRADING.md`.
 
 #### OPS-13 · Project and tenant isolation verification
-- **Status:** TODO · **Priority:** P0 · **Estimate:** M · **Branch:** `test/ops-isolation`
+- **Status:** IN PROGRESS · **Priority:** P0 · **Estimate:** M · **Branch:** `test/ops-isolation`
 - **Depends on:** GOV-01, GOV-02
 - **Scope:** Prove that project isolation holds across API, search, AI, SSE, exports, audit and
   webhooks. Add negative tests for IDOR, cross-project aggregation and cache leakage.
@@ -4293,7 +4293,14 @@ its loading, empty, error, partial, permission-denied and responsive states exis
   - [ ] SSE tickets are project-scoped and single-use.
   - [ ] Webhook payloads cannot mutate a project they are not bound to.
   - [ ] Tests run in CI against the real database.
-- **Tests/evidence:** Isolation test suite, adversarial cases, CI report.
+- **Tests/evidence:** `api/tests/integration/isolation_test.go` exercises cross-project
+  read/write/delete by ID, cross-project relations, exports, archived-search exclusion, the admin
+  audit boundary, project-bound single-use stream tickets, repository-token webhooks with payload
+  mismatch rejection, Argo application resolution and AI search/ask scoping. The AI service is now
+  started by `scripts/ci-integration.sh` and is a health dependency of the API in
+  `docker-compose.test.yml`. The suite compiles under `-tags integration`; CI execution in the
+  `Integration: real dependencies` context is pending, so the card stays IN PROGRESS until that
+  run is green.
 - **Docs/telemetry:** Isolation guarantees in `SECURITY.md`.
 
 #### OPS-14 · Resource quotas, storage growth and cost controls
@@ -5537,6 +5544,7 @@ labels must exist in the repository.
 | 2026-11-24 | Advanced OPS-01 (in progress): added the `backup` package and `backupctl` CLI (per-file SHA-256 manifest, safe pack/unpack, full verification, chunked AES-256-GCM with an 8-byte key ID, key generation, atomic status and count/age retention), encrypted bundle creation with off-host digest comparison and failure alerting, bundle-aware restore, a scratch-database drill with JSON/Markdown reports, 15 `spm_backup_*` metrics, and `docs/BACKUP-RESTORE.md` with release, migration and observability wiring. Verified with `gofmt`, `go build`, `go vet`, full `go test ./...` and `-race`, OpenAPI drift (149 operations), migrate-lint, both Compose configs, YAML parsing, PowerShell parser checks and `git diff --check`; no real backup, restore, drill or RPO/RTO measurement was executed locally because Docker/PostgreSQL are unavailable. Merged as PR #63 (`4beb8c6`) after all required checks passed; OPS-01 remains IN PROGRESS | Maintainer |
 | 2026-11-24 | Closed QAT-02: added the path-aware `Integration: real dependencies` PR job that starts the isolated PostgreSQL 18, NATS JetStream, Gitea and API stack, applies 24 migrations from zero, rehearses the same migrations from the pull request base commit with a sentinel row, and runs the 28-test tagged Go suite (27 passed, 1 skipped because the runner container has no Docker CLI). Added `scripts/ci-integration.sh`, the lean `integration_only` Docker target, loopback test ports, Compose logs/test output/upgrade API log artifacts on failure and `docs/TESTING.md`; the job runs on PRs touching API, NATS, test-stack files or the workflow and reports a fast green check otherwise. The new gate exposed and fixed an offboarding `INSERT … SELECT` that passed a text parameter into the `uuid` `project_members.user_id` column, and the ownership tests now model the one-second membership-invalidation boundary. Merged as PR #65 after all required checks passed | Maintainer |
 | 2026-11-30 | Closed QAT-03: added the path-aware `E2E: Playwright and axe` PR job, which builds the isolated Compose stack, bootstraps Gitea and its runner, provisions a clean project through the UI, and runs the linked SDLC/STLC flow plus four critical journeys against a deterministic Argo CD API double. Axe scans every workspace view and fails on serious/critical findings; failures upload Compose logs, Playwright traces/screenshots/videos and the axe report. The gate exposed and fixed a modal leave-transition pointer trap, animated button contrast, stale board-move revisions, drawer edit entry, Argo deployment/build linkage and hidden-element test assertions; the final head passed 5/5 tests in 2.9m (5m35s job). Merged as PR #66 after all required checks passed | Maintainer |
+| 2026-11-30 | Advanced OPS-13 (in progress): bound stream tickets to a required `project_id`, authorised them at issue time, made redemption single-use and project-checked, and rejected cross-project tickets with `403 TICKET_PROJECT_MISMATCH`. Generic git/CI/CD webhooks now require a repository token that selects the project, reject conflicting payload project/application names with `403 PROJECT_MISMATCH`, and Argo CD resolves applications by name, rejects conflicting IDs and ignores unknown/ambiguous names. Non-admin search excludes archived projects. Added `api/tests/integration/isolation_test.go` for the real-database isolation gate, started the AI service in `scripts/ci-integration.sh`, added the AI health dependency to Compose and documented the guarantees in `SECURITY.md`. Local `gofmt`, `go build`, targeted unit tests, OpenAPI drift and integration-suite compilation pass; the card stays IN PROGRESS until the PR's `Integration: real dependencies` run is green | Maintainer |
 
 > **Maintenance rule:** when a task moves to `DONE`, update its card status, the totals in
 > C.1, and (if a P0) mark it closed in C.3 in the same PR. `TASKS.md` is reviewed at every

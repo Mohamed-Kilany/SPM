@@ -3,6 +3,8 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,9 +18,11 @@ var (
 	ErrTicketExpired  = errors.New("auth: stream ticket has expired")
 )
 
-// ticketEntry holds the claims and expiry for a single stream ticket.
+// ticketEntry holds the claims, bound project and expiry for a single stream
+// ticket. A ticket may only be redeemed for the project it was issued for.
 type ticketEntry struct {
 	claims    models.AuthClaims
+	projectID string
 	expiresAt time.Time
 }
 
@@ -43,9 +47,13 @@ func NewTicketStore(ctx context.Context, interval time.Duration) *TicketStore {
 }
 
 // IssueStreamTicket generates a UUID v4 ticket, stores it alongside the
-// provided claims with a 30-second expiry, and returns the ticket ID string.
-// If UUID generation fails the method returns an error and nothing is stored.
-func (ts *TicketStore) IssueStreamTicket(claims models.AuthClaims) (string, error) {
+// provided claims and project with a 30-second expiry, and returns the ticket
+// ID string. If the project ID is missing or invalid, or UUID generation
+// fails, the method returns an error and nothing is stored.
+func (ts *TicketStore) IssueStreamTicket(claims models.AuthClaims, projectID string) (string, error) {
+	if _, err := uuid.Parse(strings.TrimSpace(projectID)); err != nil {
+		return "", fmt.Errorf("auth: stream ticket requires a valid project: %w", err)
+	}
 	id, err := uuid.NewRandom()
 	if err != nil {
 		return "", err
@@ -53,6 +61,7 @@ func (ts *TicketStore) IssueStreamTicket(claims models.AuthClaims) (string, erro
 	claims.Normalize()
 	ts.store.Store(id.String(), ticketEntry{
 		claims:    claims,
+		projectID: strings.TrimSpace(projectID),
 		expiresAt: time.Now().Add(30 * time.Second),
 	})
 	return id.String(), nil
@@ -60,24 +69,25 @@ func (ts *TicketStore) IssueStreamTicket(claims models.AuthClaims) (string, erro
 
 // RedeemStreamTicket atomically looks up and deletes the ticket identified by
 // ticketID. It returns:
-//   - the associated *AuthClaims and nil when the ticket is found and valid,
+//   - the associated *AuthClaims, bound project ID and nil when the ticket is
+//     found and valid,
 //   - ErrTicketExpired when the ticket exists but its TTL has elapsed (the
 //     ticket is deleted in this case too),
 //   - ErrTicketNotFound when the ticket is absent or has already been consumed.
 //
 // sync.Map.LoadAndDelete guarantees there is no window between the lookup and
 // the delete, preventing double-redemption under concurrent access.
-func (ts *TicketStore) RedeemStreamTicket(ticketID string) (*models.AuthClaims, error) {
+func (ts *TicketStore) RedeemStreamTicket(ticketID string) (*models.AuthClaims, string, error) {
 	raw, loaded := ts.store.LoadAndDelete(ticketID)
 	if !loaded {
-		return nil, ErrTicketNotFound
+		return nil, "", ErrTicketNotFound
 	}
 	entry := raw.(ticketEntry)
 	if time.Now().After(entry.expiresAt) {
-		return nil, ErrTicketExpired
+		return nil, "", ErrTicketExpired
 	}
 	c := entry.claims
-	return &c, nil
+	return &c, entry.projectID, nil
 }
 
 // cleanup is a background goroutine that periodically scans the store and
