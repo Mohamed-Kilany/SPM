@@ -279,7 +279,7 @@ func TestProjectIsolation_SecondaryArtifactAccess(t *testing.T) {
 	fieldA := isoCreatedID(t, http.MethodPost, "/api/v1/projects/"+projectA+"/custom-fields", admin,
 		map[string]string{"name": "Iso field " + marker, "type": "text"})
 	filterA := isoCreatedID(t, http.MethodPost, "/api/v1/projects/"+projectA+"/saved-filters", admin,
-		map[string]string{"name": "Iso view " + marker, "scope": "planning"})
+		map[string]string{"name": "Iso view " + marker, "scope": "planning", "visibility": "shared"})
 
 	linkPayload := isoCall(t, http.MethodPost,
 		"/api/v1/projects/"+projectA+"/work-items/"+itemA+"/links", admin, map[string]string{

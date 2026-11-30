@@ -218,7 +218,7 @@ describe('XSS regression', () => {
 
     const unsafe = Object.entries(sources)
       .filter(([, source]) => /v-html|innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(source))
-      .map(([path]) => path.replace('../', ''))
+      .map(([path]) => path.replace(/^\.\.\//, ''))
       .sort()
 
     expect(unsafe).toEqual(['components/AppIcon.vue'])
