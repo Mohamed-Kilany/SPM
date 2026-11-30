@@ -20,8 +20,7 @@ import (
 func TestE2E_CreateProject_CreateTicket_MoveToInProgress(t *testing.T) {
 	skipIfNoStack(t)
 
-	user, pass := adminCreds()
-	token := authToken(t, user, pass)
+	token := sharedAdminToken(t)
 
 	// Create project.
 	projectID := createProject(t, token, "E2E Test Project")
@@ -55,8 +54,7 @@ func TestE2E_CreateProject_CreateTicket_MoveToInProgress(t *testing.T) {
 func TestE2E_TicketCreate_EmptyTitle_Returns400(t *testing.T) {
 	skipIfNoStack(t)
 
-	user, pass := adminCreds()
-	token := authToken(t, user, pass)
+	token := sharedAdminToken(t)
 	projectID := createProject(t, token, "Validation Test Project")
 
 	resp := do(t, "POST", "/api/v1/projects/"+projectID+"/tickets", token, map[string]any{
@@ -69,8 +67,7 @@ func TestE2E_TicketCreate_EmptyTitle_Returns400(t *testing.T) {
 func TestE2E_TicketCreate_WhitespaceTitle_Returns400(t *testing.T) {
 	skipIfNoStack(t)
 
-	user, pass := adminCreds()
-	token := authToken(t, user, pass)
+	token := sharedAdminToken(t)
 	projectID := createProject(t, token, "Whitespace Validation Project")
 
 	resp := do(t, "POST", "/api/v1/projects/"+projectID+"/tickets", token, map[string]any{
@@ -88,8 +85,7 @@ func TestE2E_TicketCreate_WhitespaceTitle_Returns400(t *testing.T) {
 func TestE2E_TicketStateChange_InvalidState_Returns400(t *testing.T) {
 	skipIfNoStack(t)
 
-	user, pass := adminCreds()
-	token := authToken(t, user, pass)
+	token := sharedAdminToken(t)
 	projectID := createProject(t, token, "State Validation Project")
 
 	// Create ticket.
@@ -119,8 +115,7 @@ func TestE2E_TicketStateChange_InvalidState_Returns400(t *testing.T) {
 func TestE2E_ProjectGet_ReturnsSnapshot(t *testing.T) {
 	skipIfNoStack(t)
 
-	user, pass := adminCreds()
-	token := authToken(t, user, pass)
+	token := sharedAdminToken(t)
 	projectID := createProject(t, token, "Snapshot Read Test")
 
 	resp := do(t, "GET", "/api/v1/projects/"+projectID, token, nil)
@@ -148,8 +143,7 @@ func TestE2E_MissingJWT_Returns401(t *testing.T) {
 func TestE2E_TicketCRUD_Lifecycle(t *testing.T) {
 	skipIfNoStack(t)
 
-	user, pass := adminCreds()
-	token := authToken(t, user, pass)
+	token := sharedAdminToken(t)
 	projectID := createProject(t, token, "CRUD Lifecycle Project")
 
 	// Create

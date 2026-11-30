@@ -103,10 +103,10 @@ func isoProjectAppName(t *testing.T, token, projectID string) string {
 
 // isoLoginIsolationMember creates a developer account that belongs to exactly
 // the given projects and returns its first session token.
-func isoLoginIsolationMember(t *testing.T, adminToken, prefix string, projectIDs ...string) (username, password, token string) {
+func isoLoginIsolationMember(t *testing.T, adminToken, prefix string, projectIDs ...string) string {
 	t.Helper()
-	username = uniqueUsername(prefix)
-	password = testUserPassword
+	username := uniqueUsername(prefix)
+	password := testUserPassword
 	userID := createTestUser(t, adminToken, username, password)
 	for _, projectID := range projectIDs {
 		addProjectMember(t, adminToken, projectID, userID, "developer")
@@ -115,7 +115,7 @@ func isoLoginIsolationMember(t *testing.T, adminToken, prefix string, projectIDs
 	// second, so sign in only after that boundary or the fresh token is
 	// rejected with TOKEN_INVALIDATED.
 	waitPastInvalidation()
-	return username, password, loginSession(t, username, password).Token
+	return loginSession(t, username, password).Token
 }
 
 func isoWorkspaceRevision(t *testing.T, token, projectID, revision string) bool {
@@ -174,8 +174,7 @@ func isoSearchProjectFound(t *testing.T, token, query, projectID string) bool {
 // artifacts by ID, and that archiving removes a project from member search.
 func isoAdminToken(t *testing.T) string {
 	t.Helper()
-	user, pass := adminCreds()
-	return authToken(t, user, pass)
+	return sharedAdminToken(t)
 }
 
 func TestProjectIsolation_CrossProjectAccess(t *testing.T) {
@@ -198,7 +197,7 @@ func TestProjectIsolation_CrossProjectAccess(t *testing.T) {
 	epicB := isoCreateEpic(t, admin, projectB, "Epic Beta "+marker)
 	isoCreateFeature(t, admin, projectB, epicB, "Feature Beta "+marker)
 
-	username, password, member := isoLoginIsolationMember(t, admin, "iso-access", projectA, projectB)
+	member := isoLoginIsolationMember(t, admin, "iso-access", projectA, projectB)
 
 	// Reads and writes of a project-A work item through project B must behave
 	// as if the item does not exist, never as an authorization leak.
@@ -238,11 +237,9 @@ func TestProjectIsolation_CrossProjectAccess(t *testing.T) {
 	require.True(t, isoSearchProjectFound(t, member, marker, projectA),
 		"member search should find project A before archiving")
 
-	// Archiving revokes the member's sessions, so sign in again and prove that
-	// the archived project no longer contributes cross-project search results.
+	// Archiving removes the project from member search and denies further
+	// access through the membership resolver without revoking the session.
 	isoCall(t, http.MethodPatch, "/api/v1/projects/"+projectA, admin, map[string]string{"status": "archived"}, http.StatusOK)
-	waitPastInvalidation()
-	member = loginSession(t, username, password).Token
 
 	assert.False(t, isoSearchProjectFound(t, member, marker, projectA),
 		"archived project must not appear in member search")
@@ -260,7 +257,7 @@ func TestProjectIsolation_StreamTicketBinding(t *testing.T) {
 	projectA := createProject(t, admin, "OPS Stream Alpha "+marker)
 	projectB := createProject(t, admin, "OPS Stream Beta "+marker)
 
-	_, _, member := isoLoginIsolationMember(t, admin, "iso-stream", projectA)
+	member := isoLoginIsolationMember(t, admin, "iso-stream", projectA)
 
 	isoCall(t, http.MethodPost, "/api/v1/auth/stream-ticket", member, map[string]string{}, http.StatusBadRequest)
 	isoCall(t, http.MethodPost, "/api/v1/auth/stream-ticket", member,
