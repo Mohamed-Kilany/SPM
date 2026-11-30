@@ -111,8 +111,7 @@ func currentUserID(t *testing.T, token string) string {
 
 func TestOwnershipTransferRequiresTargetAcceptance(t *testing.T) {
 	skipIfNoStack(t)
-	adminUser, adminPass := adminCreds()
-	adminToken := authToken(t, adminUser, adminPass)
+	adminToken := sharedAdminToken(t)
 	projectID := createProject(t, adminToken, "Ownership acceptance")
 	username := uniqueUsername("transfer-target")
 	userID := createTestUser(t, adminToken, username, testUserPassword)
@@ -157,7 +156,8 @@ func TestOwnershipTransferRequiresTargetAcceptance(t *testing.T) {
 
 	waitPastInvalidation()
 	targetToken := authToken(t, username, testUserPassword)
-	adminToken = authToken(t, adminUser, adminPass)
+	invalidateSharedAdminToken()
+	adminToken = sharedAdminToken(t)
 
 	members := listProjectMembers(t, targetToken, projectID)
 	require.Equal(t, "owner", memberRole(members, userID), "the target becomes the owner")
@@ -167,8 +167,7 @@ func TestOwnershipTransferRequiresTargetAcceptance(t *testing.T) {
 
 func TestOwnershipTransferAdminCanConfirm(t *testing.T) {
 	skipIfNoStack(t)
-	adminUser, adminPass := adminCreds()
-	adminToken := authToken(t, adminUser, adminPass)
+	adminToken := sharedAdminToken(t)
 	projectID := createProject(t, adminToken, "Ownership confirmation")
 	username := uniqueUsername("confirm-target")
 	userID := createTestUser(t, adminToken, username, testUserPassword)
@@ -188,7 +187,8 @@ func TestOwnershipTransferAdminCanConfirm(t *testing.T) {
 
 	// Confirming invalidates the previous owner's tokens as well.
 	waitPastInvalidation()
-	adminToken = authToken(t, adminUser, adminPass)
+	invalidateSharedAdminToken()
+	adminToken = sharedAdminToken(t)
 
 	members := listProjectMembers(t, adminToken, projectID)
 	require.Equal(t, "owner", memberRole(members, userID))
@@ -196,8 +196,7 @@ func TestOwnershipTransferAdminCanConfirm(t *testing.T) {
 
 func TestOffboardingRequiresReassignmentAndRevokesAccess(t *testing.T) {
 	skipIfNoStack(t)
-	adminUser, adminPass := adminCreds()
-	adminToken := authToken(t, adminUser, adminPass)
+	adminToken := sharedAdminToken(t)
 	adminID := currentUserID(t, adminToken)
 	projectID := createProject(t, adminToken, "Offboarding reassignment")
 	username := uniqueUsername("departing-owner")
@@ -217,7 +216,8 @@ func TestOffboardingRequiresReassignmentAndRevokesAccess(t *testing.T) {
 	// Accepting invalidates both parties' tokens, so the admin signs in again
 	// before previewing the offboarding.
 	waitPastInvalidation()
-	adminToken = authToken(t, adminUser, adminPass)
+	invalidateSharedAdminToken()
+	adminToken = sharedAdminToken(t)
 
 	// The preview reports the project that must be reassigned.
 	resp = do(t, http.MethodGet, "/api/v1/admin/users/"+userID+"/offboarding", adminToken, nil)

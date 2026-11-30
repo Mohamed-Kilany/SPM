@@ -148,6 +148,8 @@ func TestRevokeOtherSessionsKeepsCurrent(t *testing.T) {
 
 	resp := do(t, http.MethodPost, "/api/v1/auth/sessions/revoke-others", current.Token, nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
+	// This revokes every other admin session, including the cached suite token.
+	invalidateSharedAdminToken()
 	var result struct {
 		Revoked int `json:"revoked"`
 	}

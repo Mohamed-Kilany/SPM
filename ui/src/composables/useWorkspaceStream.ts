@@ -65,7 +65,7 @@ export function useWorkspaceStream(projectId: Ref<string>): {
     if (destroyed || !projectId.value || connecting) return
     connecting = true
     try {
-      const { ticket } = await api.streamTicket()
+      const { ticket } = await api.streamTicket(projectId.value)
       if (destroyed) return
       const url = new URL(
         `/api/v1/projects/${encodeURIComponent(projectId.value)}/stream`,

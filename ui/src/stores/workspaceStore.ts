@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { api } from '../api/client'
+import { mutationSequence } from '../lib/mutations'
 import type {
   ActivityEvent,
   Build,
@@ -50,6 +51,11 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const error = ref('')
   const projectId = ref('')
   let refreshPromise: Promise<void> | null = null
+  // Set when a caller asks for a snapshot while a write completed after the
+  // in-flight request started. The loop then issues one trailing fetch so
+  // every waiter receives a post-write snapshot.
+  let refreshAgain = false
+  let refreshStartedAtMutation = 0
 
   const project = computed(() => workspace.value?.project ?? null)
   const metrics = computed(() => workspace.value?.metrics ?? null)
@@ -108,20 +114,27 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
   async function refresh(): Promise<void> {
     if (!projectId.value) return
-    // Concurrent callers share one request. Optimistic board moves rely on this:
-    // awaiting refresh must mean the latest snapshot is installed, not that a
-    // second caller returned immediately while the first request was in flight.
-    if (refreshPromise) return refreshPromise
+    // Concurrent callers share one request. A caller that arrives while a
+    // request is in flight may have just completed a write that the in-flight
+    // snapshot predates, so queue one trailing request instead of handing back
+    // a stale snapshot. Callers with no intervening write still coalesce.
+    if (refreshPromise) {
+      if (refreshStartedAtMutation < mutationSequence()) refreshAgain = true
+      return refreshPromise
+    }
     const id = projectId.value
     refreshing.value = true
     refreshPromise = (async () => {
       try {
-        const next = await api.getWorkspace(id)
-        if (projectId.value === id) {
+        do {
+          refreshAgain = false
+          refreshStartedAtMutation = mutationSequence()
+          const next = await api.getWorkspace(id)
+          if (projectId.value !== id) return
           workspace.value = next
           cacheSnapshot(id, next)
           error.value = ''
-        }
+        } while (refreshAgain)
       } catch (err) {
         if (projectId.value === id) {
           error.value = err instanceof Error ? err.message : 'Failed to refresh workspace'
@@ -129,6 +142,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       } finally {
         refreshing.value = false
         refreshPromise = null
+        refreshAgain = false
+        refreshStartedAtMutation = 0
       }
     })()
     return refreshPromise

@@ -29,6 +29,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -80,6 +81,39 @@ func authToken(t *testing.T, username, password string) string {
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
 	require.NotEmpty(t, result.Token)
 	return result.Token
+}
+
+var (
+	sharedAdminMu    sync.Mutex
+	sharedAdminValue string
+)
+
+// sharedAdminToken returns a process-wide admin session. The suite makes many
+// admin calls, and signing in once keeps it under the per-IP login limiter.
+// Tests that revoke the admin's sessions must call invalidateSharedAdminToken
+// so the next caller signs in again.
+func sharedAdminToken(t *testing.T) string {
+	t.Helper()
+	sharedAdminMu.Lock()
+	cached := sharedAdminValue
+	sharedAdminMu.Unlock()
+	if cached != "" {
+		return cached
+	}
+	user, pass := adminCreds()
+	token := authToken(t, user, pass)
+	sharedAdminMu.Lock()
+	sharedAdminValue = token
+	sharedAdminMu.Unlock()
+	return token
+}
+
+// invalidateSharedAdminToken drops the cached admin session after an operation
+// that revokes it, such as an ownership transfer or revoke-others.
+func invalidateSharedAdminToken() {
+	sharedAdminMu.Lock()
+	sharedAdminValue = ""
+	sharedAdminMu.Unlock()
 }
 
 // invalidationWait covers the server's second-precision token invalidation

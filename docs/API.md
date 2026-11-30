@@ -66,10 +66,13 @@ or a document that fails OpenAPI validation, fails the gate.
   `GET /api/v1/auth/sessions`, `DELETE /api/v1/auth/sessions/{sessionId}` and `POST
   /api/v1/auth/sessions/revoke-others` manage the caller's devices. The model, error codes
   and replay detection are documented in [`SESSIONS.md`](SESSIONS.md).
-- Server-sent events: `POST /api/v1/auth/stream-ticket` issues a single-use ticket; the stream
-  accepts it through the `ticket` query parameter. Legacy `?token=` URLs are rejected.
+- Server-sent events: `POST /api/v1/auth/stream-ticket` with `{"project_id": "<uuid>"}` issues a
+  single-use ticket bound to that project; the stream accepts it through the `ticket` query
+  parameter and rejects a ticket presented for any other project. Legacy `?token=` URLs are
+  rejected.
 - Webhooks: Gitea and Argo CD authenticate with their configured signature or token; generic
-  delivery webhooks use the repository webhook token.
+  delivery webhooks require the repository webhook token, and the token — not the payload —
+  decides which project the delivery may mutate.
 
 ## Ownership transfer and offboarding
 

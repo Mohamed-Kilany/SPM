@@ -329,6 +329,11 @@ required: [username, password]
 properties:
   username: { type: string }
   password: { type: string, format: password }`,
+	"StreamTicketInput": `type: object
+required: [project_id]
+properties:
+  project_id: { type: string, format: uuid }
+description: The ticket is single-use and valid only for this project's stream.`,
 	"WebhookPayload": `type: object
 additionalProperties: true
 description: Provider-specific webhook payload. Authentication uses the provider signature or token.`,
@@ -1761,11 +1766,12 @@ func requestSchema(method, path string) string {
 		return ""
 	}
 	switch {
-	case strings.HasSuffix(path, "/auth/stream-ticket"),
-		strings.HasSuffix(path, "/provision"),
+	case strings.HasSuffix(path, "/provision"),
 		strings.HasSuffix(path, "/auth/logout"),
 		strings.HasSuffix(path, "/auth/sessions/revoke-others"):
 		return ""
+	case strings.HasSuffix(path, "/auth/stream-ticket"):
+		return "StreamTicketInput"
 	case strings.HasSuffix(path, "/auth/login"):
 		return "LoginInput"
 	case strings.HasSuffix(path, "/auth/refresh"):

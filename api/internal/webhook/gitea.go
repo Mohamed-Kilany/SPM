@@ -31,6 +31,10 @@ var branchFeatureRe = regexp.MustCompile(`^feature/([0-9a-f]{8}-[0-9a-f]{4}-[0-9
 
 var ErrProjectNotFound = errors.New("webhook: project not found")
 
+// ErrProjectMismatch is returned when a delivery carries a project identity
+// that disagrees with the repository or application it authenticated as.
+var ErrProjectMismatch = errors.New("webhook: payload project does not match the authenticated target")
+
 type projectRef struct {
 	ID            uuid.UUID
 	RepoName      string

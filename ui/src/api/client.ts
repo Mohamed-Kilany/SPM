@@ -18,6 +18,7 @@ import type {
 import type { AuditEvent, AuditFilters, AuditPage, AuditVerification } from '../types/audit'
 import type { AiAskResponse, AiInsightResponse, AiSearchResponse } from '../types/ai'
 import type { SearchResponse } from '../types/search'
+import { noteMutation } from '../lib/mutations'
 import type {
   AuthUser,
   CreateProjectResponse,
@@ -261,6 +262,7 @@ async function requestRaw<T>(path: string, options: RequestOptions = {}): Promis
       throw new ApiError(message, response.status, data?.error?.code ?? 'REQUEST_FAILED', data)
     }
 
+    if (method !== 'GET' && method !== 'HEAD') noteMutation()
     return { data: data as T, response }
   } catch (error) {
     if (error instanceof ApiError) throw error
@@ -465,9 +467,11 @@ export const api = {
     }
   },
 
-  /** Short-lived, single-use SSE credential; never put the JWT in the URL. */
-  async streamTicket(): Promise<StreamTicketResponse> {    return request<StreamTicketResponse>('/api/v1/auth/stream-ticket', {
+  /** Short-lived, single-use SSE credential bound to one project; never put the JWT in the URL. */
+  async streamTicket(projectId: string): Promise<StreamTicketResponse> {
+    return request<StreamTicketResponse>('/api/v1/auth/stream-ticket', {
       method: 'POST',
+      body: { project_id: projectId },
       timeoutMs: 10_000,
     })
   },

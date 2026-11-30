@@ -487,8 +487,15 @@ paths:
           content:
             application/json:
               schema: {type: object, additionalProperties: true}
+        '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '500': {$ref: '#/components/responses/InternalError'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StreamTicketInput'
   /api/v1/projects:
     get:
       tags: ["Projects"]
@@ -5987,3 +5994,9 @@ components:
     OwnershipTransferList:
       type: array
       items: {$ref: '#/components/schemas/OwnershipTransfer'}
+    StreamTicketInput:
+      type: object
+      required: [project_id]
+      properties:
+        project_id: {type: string, format: uuid}
+      description: The ticket is single-use and valid only for this project's stream.

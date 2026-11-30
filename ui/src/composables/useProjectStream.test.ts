@@ -144,6 +144,7 @@ describe('useProjectStream', () => {
     await settle()
 
     expect(mocks.getProject).toHaveBeenCalledWith('0192f3a4-2222-7000-8000-000000000001')
+    expect(mocks.streamTicket).toHaveBeenCalledWith('0192f3a4-2222-7000-8000-000000000001')
     expect(mocks.streamTicket).toHaveBeenCalledTimes(1)
     expect(MockEventSource.instances).toHaveLength(1)
 

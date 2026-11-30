@@ -24,8 +24,7 @@ import (
 func TestSSE_PatchDelivery_Within500ms(t *testing.T) {
 	skipIfNoStack(t)
 
-	user, pass := adminCreds()
-	token := authToken(t, user, pass)
+	token := sharedAdminToken(t)
 
 	// Create a project to stream against.
 	projectID := createProject(t, token, "SSE Integration Test Project")
@@ -76,8 +75,7 @@ func TestSSE_PatchDelivery_Within500ms(t *testing.T) {
 func TestSSE_Reconnect_RecentCursor_ReplaysMissedEvent(t *testing.T) {
 	skipIfNoStack(t)
 
-	user, pass := adminCreds()
-	token := authToken(t, user, pass)
+	token := sharedAdminToken(t)
 	projectID := createProject(t, token, "SSE Cursor Replay Test Project")
 
 	base := do(t, "POST", "/api/v1/projects/"+projectID+"/tickets", token, map[string]any{
@@ -166,8 +164,7 @@ func TestSSE_Reconnect_RecentCursor_ReplaysMissedEvent(t *testing.T) {
 func TestSSE_ResyncSignal_WhenLastEventIDOutOfRange(t *testing.T) {
 	skipIfNoStack(t)
 
-	user, pass := adminCreds()
-	token := authToken(t, user, pass)
+	token := sharedAdminToken(t)
 	projectID := createProject(t, token, "SSE Resync Test Project")
 
 	// Connect with an artificially high Last-Event-ID that exceeds any buffer.
@@ -205,8 +202,7 @@ func TestSSE_ResyncSignal_WhenLastEventIDOutOfRange(t *testing.T) {
 func TestSSE_Unauthenticated_Returns401(t *testing.T) {
 	skipIfNoStack(t)
 
-	user, pass := adminCreds()
-	token := authToken(t, user, pass)
+	token := sharedAdminToken(t)
 	projectID := createProject(t, token, "SSE Auth Test Project")
 
 	// Connect without auth token.

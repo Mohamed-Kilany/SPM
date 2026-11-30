@@ -69,6 +69,10 @@ func (h *Handler) validateTestCaseRequest(c *gin.Context, projectID uuid.UUID, r
 		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", "Test case status must be draft, ready or deprecated")
 		return false
 	}
+	// test_cases.tags is NOT NULL, and both create and update pass the slice as
+	// a query parameter. A nil slice would be encoded as SQL NULL and abort the
+	// write, so normalize to a non-nil array here.
+	req.Tags = normalizeTags(req.Tags)
 	if req.FeatureID == nil {
 		apiError(c, http.StatusUnprocessableEntity, "TRACEABILITY_ERROR", "A test case must link to a feature")
 		return false
@@ -125,6 +129,23 @@ func (h *Handler) validateTestCaseRequest(c *gin.Context, projectID uuid.UUID, r
 		}
 	}
 	return true
+}
+
+// normalizeTags trims tags, drops blank ones and removes duplicates while
+// always returning a non-nil slice. The caller writes it into a NOT NULL array
+// column, and a nil slice would be sent as SQL NULL.
+func normalizeTags(values []string) []string {
+	tags := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, value := range values {
+		tag := strings.TrimSpace(value)
+		if tag == "" || seen[tag] {
+			continue
+		}
+		seen[tag] = true
+		tags = append(tags, tag)
+	}
+	return tags
 }
 
 func (h *Handler) CreateTestCase(c *gin.Context) {

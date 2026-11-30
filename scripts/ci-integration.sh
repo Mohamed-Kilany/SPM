@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Real-dependency integration gate.
 #
-# Starts the isolated PostgreSQL, NATS, Gitea and API services from
+# Starts the isolated PostgreSQL, NATS, Gitea, AI service and API services from
 # docker-compose.test.yml, proves that a fresh database received every
 # migration, rehearses an upgrade from the pull request base commit, and then
 # runs the tagged Go integration suite.
@@ -79,12 +79,12 @@ psql_value() {
 echo "Validating the isolated test stack..."
 "${COMPOSE[@]}" config --quiet
 
-echo "Building the API and integration runner images..."
-"${COMPOSE[@]}" build test_api_backend test_runner
+echo "Building the API, AI and integration runner images..."
+"${COMPOSE[@]}" build test_api_backend test_ai_service test_runner
 
-echo "Starting PostgreSQL, NATS, Gitea and the API..."
+echo "Starting PostgreSQL, NATS, Gitea, the AI service and the API..."
 "${COMPOSE[@]}" up -d --wait --wait-timeout 300 \
-    test_postgres test_nats test_gitea test_api_backend
+    test_postgres test_nats test_gitea test_ai_service test_api_backend
 
 expected_migrations="$(find api/internal/migrate/sql -maxdepth 1 -type f -name '*.sql' ! -name '000_*' | wc -l | tr -d '[:space:]')"
 actual_migrations="$(psql_value spm_test 'SELECT count(*) FROM schema_migrations')"

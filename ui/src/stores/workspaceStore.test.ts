@@ -8,6 +8,7 @@ vi.mock('../api/client', () => ({
 }))
 
 import { useWorkspaceStore } from './workspaceStore'
+import { noteMutation } from '../lib/mutations'
 import type { Workspace } from '../types/workspace'
 
 describe('workspace refresh', () => {
@@ -36,6 +37,34 @@ describe('workspace refresh', () => {
     await Promise.all([first, second])
 
     expect(store.workspace).toStrictEqual(snapshot)
+    expect(store.refreshing).toBe(false)
+    expect(store.error).toBe('')
+  })
+
+  it('fetches again when a write lands while a refresh is in flight', async () => {
+    let resolveFirst!: (value: Workspace) => void
+    const stale = { work_items: [{ id: 'stale' }] } as unknown as Workspace
+    const fresh = { work_items: [{ id: 'fresh' }] } as unknown as Workspace
+    getWorkspace
+      .mockReturnValueOnce(
+        new Promise<Workspace>((done) => {
+          resolveFirst = done
+        }),
+      )
+      .mockResolvedValueOnce(fresh)
+    const store = useWorkspaceStore()
+    store.projectId = 'project-1'
+
+    const first = store.refresh()
+    noteMutation()
+    const second = store.refresh()
+    expect(getWorkspace).toHaveBeenCalledTimes(1)
+
+    resolveFirst(stale)
+    await Promise.all([first, second])
+
+    expect(getWorkspace).toHaveBeenCalledTimes(2)
+    expect(store.workspace).toStrictEqual(fresh)
     expect(store.refreshing).toBe(false)
     expect(store.error).toBe('')
   })
