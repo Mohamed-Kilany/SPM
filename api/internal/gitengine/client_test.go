@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -298,6 +299,61 @@ func TestGetRepositoryBranch_ReturnsHeadSHA(t *testing.T) {
 	assert.Equal(t, "abc123def456", sha)
 	assert.Equal(t, http.MethodGet, captured.method)
 	assert.Equal(t, "/api/v1/repos/myorg/my-repo/branches/feature/spm-1", captured.path)
+}
+
+// TestOutboundPathsStayOnConfiguredHost proves repository and branch names can
+// never change the outbound Gitea host or inject an unescaped path separator.
+// This is the SSRF/path boundary for every Git operation.
+func TestOutboundPathsStayOnConfiguredHost(t *testing.T) {
+	var hosts, paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hosts = append(hosts, r.Host)
+		paths = append(paths, r.URL.EscapedPath())
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/branches"):
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/pulls"):
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"number":1}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/merge"):
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"commit":{"id":"abc"}}`))
+		}
+	}))
+	defer srv.Close()
+
+	client := NewWithConfig(srv.URL, "tok", "org")
+	ctx := context.Background()
+	require.NoError(t, client.CreateBranch(ctx, "https://evil.example/repo", "feature/x", "main"))
+	_, err := client.CreatePullRequest(ctx, "//evil.example/repo", "title", "head", "base", "")
+	require.NoError(t, err)
+	require.NoError(t, client.MergePullRequest(ctx, "org/repo", 1))
+	sha, err := client.GetRepositoryBranch(ctx, "org/repo", "feature/x?y=1")
+	require.NoError(t, err)
+	assert.Equal(t, "abc", sha)
+
+	require.Len(t, hosts, 4)
+	serverHost := strings.TrimPrefix(srv.URL, "http://")
+	for i, host := range hosts {
+		assert.Equal(t, serverHost, host, "request %d", i)
+	}
+	for i, path := range paths {
+		assert.True(t, strings.HasPrefix(path, "/api/v1/repos/org/"), "request %d path %q", i, path)
+		assert.NotContains(t, path, "//", "request %d path %q must not contain an unescaped separator", i, path)
+	}
+
+	// A repository name is one escaped segment, so a URL-shaped name cannot
+	// add a host or extra path segments.
+	assert.Contains(t, paths[0], "%2F%2Fevil.example%2Frepo")
+	assert.Contains(t, paths[1], "%2F%2Fevil.example%2Frepo")
+	assert.Contains(t, paths[2], "org%2Frepo")
+
+	// A branch name is escaped per segment; the query marker never becomes a
+	// query string.
+	assert.Contains(t, paths[3], "/branches/feature/")
+	assert.NotContains(t, paths[3], "?")
 }
 
 // ---------- interface compliance ----------

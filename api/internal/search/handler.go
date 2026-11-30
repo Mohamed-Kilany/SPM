@@ -2,6 +2,7 @@
 package search
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -16,13 +17,25 @@ import (
 	"spm-platform/api/internal/models"
 )
 
+// Querier is the subset of pgxpool.Pool used by search. Keeping the dependency
+// narrow lets the route be exercised without a live database.
+type Querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
 // Handler serves search requests.
 type Handler struct {
-	db *pgxpool.Pool
+	db Querier
 }
 
 // NewHandler constructs a search handler.
 func NewHandler(db *pgxpool.Pool) *Handler {
+	return &Handler{db: db}
+}
+
+// NewHandlerWithQuerier constructs a search handler with an explicit querier.
+// It is used by tests and tools that do not own a PostgreSQL pool.
+func NewHandlerWithQuerier(db Querier) *Handler {
 	return &Handler{db: db}
 }
 

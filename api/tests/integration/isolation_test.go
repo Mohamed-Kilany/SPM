@@ -246,6 +246,106 @@ func TestProjectIsolation_CrossProjectAccess(t *testing.T) {
 	isoCall(t, http.MethodGet, "/api/v1/projects/"+projectA, member, nil, http.StatusForbidden)
 }
 
+// TestProjectIsolation_SecondaryArtifactAccess proves that collaboration and
+// planning artifacts are scoped to the project in the route, not to an ID from
+// the payload or path. A member of both projects must not read or mutate
+// project-A comments, labels, custom fields, saved filters or links through
+// project B, and cross-project link targets must be rejected.
+func TestProjectIsolation_SecondaryArtifactAccess(t *testing.T) {
+	skipIfNoStack(t)
+	admin := isoAdminToken(t)
+
+	marker := fmt.Sprintf("ZuluArtifact%d", time.Now().UnixNano())
+	projectA := createProject(t, admin, "OPS Artifact Alpha "+marker)
+	projectB := createProject(t, admin, "OPS Artifact Beta "+marker)
+
+	epicA := isoCreateEpic(t, admin, projectA, "Epic "+marker)
+	featureA := isoCreateFeature(t, admin, projectA, epicA, "Feature "+marker)
+	itemA := isoCreateWorkItem(t, admin, projectA, map[string]any{
+		"type": "story", "title": "Story " + marker, "feature_id": featureA,
+	})
+	epicB := isoCreateEpic(t, admin, projectB, "Epic Beta "+marker)
+	featureB := isoCreateFeature(t, admin, projectB, epicB, "Feature Beta "+marker)
+	itemB := isoCreateWorkItem(t, admin, projectB, map[string]any{
+		"type": "story", "title": "Story Beta " + marker, "feature_id": featureB,
+	})
+
+	commentBody := "Original comment " + marker
+	commentA := isoCreatedID(t, http.MethodPost,
+		"/api/v1/projects/"+projectA+"/work-items/"+itemA+"/comments", admin,
+		map[string]string{"body": commentBody})
+	labelA := isoCreatedID(t, http.MethodPost, "/api/v1/projects/"+projectA+"/labels", admin,
+		map[string]string{"name": fmt.Sprintf("iso-%d", time.Now().UnixNano()), "color": "red"})
+	fieldA := isoCreatedID(t, http.MethodPost, "/api/v1/projects/"+projectA+"/custom-fields", admin,
+		map[string]string{"name": "Iso field " + marker, "type": "text"})
+	filterA := isoCreatedID(t, http.MethodPost, "/api/v1/projects/"+projectA+"/saved-filters", admin,
+		map[string]string{"name": "Iso view " + marker, "scope": "planning", "visibility": "shared"})
+
+	linkPayload := isoCall(t, http.MethodPost,
+		"/api/v1/projects/"+projectA+"/work-items/"+itemA+"/links", admin, map[string]string{
+			"target_type": "feature", "target_id": featureA,
+		}, http.StatusCreated)
+	var link struct {
+		LinkID string `json:"link_id"`
+	}
+	require.NoError(t, json.Unmarshal(linkPayload, &link))
+	require.NotEmpty(t, link.LinkID)
+
+	member := isoLoginIsolationMember(t, admin, "iso-artifact", projectA, projectB)
+
+	// Mutations through project B must not find project-A artifacts even
+	// though the caller is a developer in both projects.
+	isoCall(t, http.MethodPatch, "/api/v1/projects/"+projectB+"/comments/"+commentA, member,
+		map[string]string{"body": "hijacked"}, http.StatusNotFound)
+	isoCall(t, http.MethodDelete, "/api/v1/projects/"+projectB+"/comments/"+commentA, member,
+		nil, http.StatusNotFound)
+	isoCall(t, http.MethodPut, "/api/v1/projects/"+projectB+"/labels/"+labelA, member,
+		map[string]string{"name": "hijacked", "color": "blue"}, http.StatusNotFound)
+	isoCall(t, http.MethodDelete, "/api/v1/projects/"+projectB+"/labels/"+labelA, member,
+		nil, http.StatusNotFound)
+	isoCall(t, http.MethodPut, "/api/v1/projects/"+projectB+"/custom-fields/"+fieldA, member,
+		map[string]string{"name": "Hijacked", "type": "text"}, http.StatusNotFound)
+	isoCall(t, http.MethodDelete, "/api/v1/projects/"+projectB+"/custom-fields/"+fieldA, member,
+		nil, http.StatusNotFound)
+	isoCall(t, http.MethodPut, "/api/v1/projects/"+projectB+"/saved-filters/"+filterA, member,
+		map[string]string{"name": "Hijacked", "scope": "planning"}, http.StatusNotFound)
+	isoCall(t, http.MethodDelete, "/api/v1/projects/"+projectB+"/saved-filters/"+filterA, member,
+		nil, http.StatusNotFound)
+	isoCall(t, http.MethodDelete,
+		"/api/v1/projects/"+projectB+"/work-items/"+itemB+"/links/"+link.LinkID, member,
+		nil, http.StatusNotFound)
+
+	// Cross-project references are rejected before a row is written.
+	isoCall(t, http.MethodPost,
+		"/api/v1/projects/"+projectB+"/work-items/"+itemA+"/comments", member,
+		map[string]string{"body": "cross-project"}, http.StatusNotFound)
+	isoCall(t, http.MethodGet,
+		"/api/v1/projects/"+projectB+"/work-items/"+itemA+"/custom-fields", member,
+		nil, http.StatusNotFound)
+	isoCall(t, http.MethodPut,
+		"/api/v1/projects/"+projectB+"/work-items/"+itemA+"/custom-fields", member,
+		map[string]any{"values": map[string]any{}}, http.StatusNotFound)
+	isoCall(t, http.MethodPost,
+		"/api/v1/projects/"+projectB+"/work-items/"+itemB+"/links", member,
+		map[string]string{"target_type": "feature", "target_id": featureA},
+		http.StatusUnprocessableEntity)
+
+	// Every project-A artifact still exists and is unchanged.
+	detail := string(isoCall(t, http.MethodGet,
+		"/api/v1/projects/"+projectA+"/work-items/"+itemA, member, nil, http.StatusOK))
+	assert.Contains(t, detail, commentA)
+	assert.Contains(t, detail, link.LinkID)
+	assert.Contains(t, detail, commentBody)
+	assert.NotContains(t, detail, "hijacked")
+
+	labels := string(isoCall(t, http.MethodGet, "/api/v1/projects/"+projectA+"/labels", member, nil, http.StatusOK))
+	assert.Contains(t, labels, labelA)
+	fields := string(isoCall(t, http.MethodGet, "/api/v1/projects/"+projectA+"/custom-fields", member, nil, http.StatusOK))
+	assert.Contains(t, fields, fieldA)
+	filters := string(isoCall(t, http.MethodGet, "/api/v1/projects/"+projectA+"/saved-filters", member, nil, http.StatusOK))
+	assert.Contains(t, filters, filterA)
+}
+
 // TestProjectIsolation_StreamTicketBinding proves that a stream ticket is
 // single-use and valid only for the project it was issued for, and that a
 // member cannot mint a ticket for a project they have not joined.

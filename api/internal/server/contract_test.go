@@ -124,6 +124,9 @@ func TestOpenAPIOperationsAreComplete(t *testing.T) {
 			if route.Auth != AuthPublic && responses["401"] == nil {
 				t.Errorf("%s: no 401 response", key)
 			}
+			if (strings.HasSuffix(path, "/search") || strings.Contains(path, "/webhooks/")) && responses["429"] == nil {
+				t.Errorf("%s: no 429 response for a rate-limited route", key)
+			}
 			if routeNeedsBody(route) && op["requestBody"] == nil {
 				t.Errorf("%s: write operation has no requestBody", key)
 			}

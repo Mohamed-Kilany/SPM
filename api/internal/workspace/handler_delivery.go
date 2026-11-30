@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -48,14 +49,32 @@ type repositoryRequest struct {
 	ExternalID    string `json:"external_id"`
 }
 
+// repositoryNamePattern matches Gitea's repository slug vocabulary. The name is
+// interpolated into outbound Gitea API paths, so path separators, whitespace and
+// parent-directory names are rejected at the API boundary.
+var repositoryNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
+
+func validRepositoryName(name string) bool {
+	return repositoryNamePattern.MatchString(strings.TrimSpace(name))
+}
+
 func (h *Handler) CreateRepository(c *gin.Context) {
 	projectID, ok := parseProjectID(c)
 	if !ok {
 		return
 	}
 	var req repositoryRequest
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
+	if err := c.ShouldBindJSON(&req); err != nil {
 		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", "Repository name is required")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" {
+		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", "Repository name is required")
+		return
+	}
+	if !validRepositoryName(req.Name) {
+		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", "Repository names must start with a letter or digit and contain only letters, digits, dots, hyphens and underscores")
 		return
 	}
 	if req.Provider == "" {

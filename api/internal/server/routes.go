@@ -65,6 +65,17 @@ type Handlers struct {
 	BuildInfo        BuildInfo
 }
 
+// Per-IP fixed-window limits. Login and refresh protect credential endpoints,
+// search protects authenticated query work and webhooks protect signature and
+// token verification. observability.RateLimit is in-process, so a multi-replica
+// deployment must also enforce these limits at the edge.
+const (
+	loginRateLimit   = 30
+	refreshRateLimit = 60
+	searchRateLimit  = 120
+	webhookRateLimit = 300
+)
+
 // Register binds every HTTP route to the supplied handlers.
 func Register(r *gin.Engine, h Handlers) {
 	build := h.BuildInfo.fields()
@@ -88,13 +99,17 @@ func Register(r *gin.Engine, h Handlers) {
 	r.GET("/health/live", health)
 	r.GET("/health/ready", ready)
 
-	r.POST("/api/v1/auth/login", observability.RateLimit(30, time.Minute), h.Auth.Login)
-	r.POST("/api/v1/auth/refresh", observability.RateLimit(60, time.Minute), h.Auth.Refresh)
-	r.POST("/api/v1/webhooks/gitea", h.GiteaWebhook.Handle)
-	r.POST("/api/v1/webhooks/argocd", h.ArgoWebhook.Handle)
-	r.POST("/api/v1/webhooks/git/:provider", h.GenericWebhook.HandleGit)
-	r.POST("/api/v1/webhooks/ci/:provider", h.GenericWebhook.HandleCI)
-	r.POST("/api/v1/webhooks/cd/:provider", h.GenericWebhook.HandleCD)
+	r.POST("/api/v1/auth/login", observability.RateLimit(loginRateLimit, time.Minute), h.Auth.Login)
+	r.POST("/api/v1/auth/refresh", observability.RateLimit(refreshRateLimit, time.Minute), h.Auth.Refresh)
+
+	// One limiter is shared by every webhook route so a delivery flood cannot
+	// rotate through providers to evade the per-IP budget.
+	webhookLimit := observability.RateLimit(webhookRateLimit, time.Minute)
+	r.POST("/api/v1/webhooks/gitea", webhookLimit, h.GiteaWebhook.Handle)
+	r.POST("/api/v1/webhooks/argocd", webhookLimit, h.ArgoWebhook.Handle)
+	r.POST("/api/v1/webhooks/git/:provider", webhookLimit, h.GenericWebhook.HandleGit)
+	r.POST("/api/v1/webhooks/ci/:provider", webhookLimit, h.GenericWebhook.HandleCI)
+	r.POST("/api/v1/webhooks/cd/:provider", webhookLimit, h.GenericWebhook.HandleCD)
 
 	var sessionValidator auth.SessionValidator
 	if h.Sessions != nil {
@@ -113,7 +128,7 @@ func Register(r *gin.Engine, h Handlers) {
 		v1.POST("/auth/stream-ticket", h.Auth.StreamTicket)
 		v1.GET("/auth/ownership-transfers", h.Workspace.ListMyOwnershipTransfers)
 		v1.GET("/users", h.Auth.Directory)
-		v1.GET("/search", h.Search.Search)
+		v1.GET("/search", observability.RateLimit(searchRateLimit, time.Minute), h.Search.Search)
 
 		admin := v1.Group("/admin", auth.RequireRole(auth.RoleAdmin))
 		{

@@ -77,6 +77,16 @@ the AI service and the API in the required `Integration: real dependencies` cont
 - **Administrative surfaces are role-gated.** Audit events, exports and user administration require
   the global admin role; project membership never grants them.
 
+## Security regression suite
+
+`docs/SECURITY-TESTING.md` maps each control to its automated test and required CI context. The
+suite covers route authorization (anonymous, role and capability), IDOR, CSRF and header-only
+authentication, XSS, rate limits for login/refresh/search/webhooks, webhook replay, upload
+limits, session revocation, secret redaction and the outbound Git host boundary. It runs in the
+required Go, UI and `Integration: real dependencies` contexts, so a failure blocks the pull
+request. Self-approval coverage is deferred to `GOV-03` because the review-identity model does
+not exist yet.
+
 ## Supply-chain controls
 
 | Control | Where it runs | Current state |

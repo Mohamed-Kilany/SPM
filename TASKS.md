@@ -4425,18 +4425,42 @@ its loading, empty, error, partial, permission-denied and responsive states exis
 - **Docs/telemetry:** Load test runbook.
 
 #### QAT-07 · Authorization and security regression suite
-- **Status:** TODO · **Priority:** P0 · **Estimate:** L · **Branch:** `test/security-regression`
+- **Status:** DONE · **Priority:** P0 · **Estimate:** L · **Branch:** `test/security-regression`
 - **Depends on:** GOV-01, OPS-13
 - **Scope:** Add automated tests for the capability matrix, IDOR, CSRF, SSRF, XSS, rate limits,
   webhook replay, upload limits, session revocation, self-approval and secret leakage.
 - **Acceptance criteria:**
-  - [ ] Every route has a negative authorization test.
-  - [ ] IDOR tests cover project/artifact IDs.
-  - [ ] XSS tests cover comments, descriptions, filenames and AI output.
-  - [ ] Rate-limit tests cover login/webhooks/search.
-  - [ ] Security tests run in CI and block on failure.
-- **Tests/evidence:** Security test suite, CI report.
-- **Docs/telemetry:** `docs/SECURITY-TESTING.md`.
+  - [x] Every route has a negative authorization test.
+  - [x] IDOR tests cover project/artifact IDs.
+  - [x] XSS tests cover comments, descriptions, filenames and AI output.
+  - [x] Rate-limit tests cover login/webhooks/search.
+  - [x] Security tests run in CI and block on failure.
+- **Tests/evidence:** `api/internal/server/security_test.go` binds the real router with empty
+  handlers and proves every non-public route rejects anonymous access, the public allowlist is
+  exact, members cannot reach admin routes, viewers cannot create projects, authentication is
+  header-only (query, cookie, alternate-header, Basic and wrong-secret carriers rejected), an
+  attacker `Origin` is never reflected, and login, search and the shared webhook budget return
+  `429` with `Retry-After`. `api/tests/integration/isolation_test.go` now also covers comments,
+  labels, custom fields, saved filters and artifact links across projects, including rejected
+  cross-project link targets. `ui/src/security/xss.test.ts` renders work item descriptions,
+  comment bodies, attachment filenames and AI answers/citations as inert text and fails if a raw
+  HTML sink appears outside the static `AppIcon` registry. `api/tests/integration/
+  security_regression_test.go` asserts login/refresh set no cookies, replayed signed webhooks
+  return `duplicate`, and webhook errors never echo the configured secret or presented token.
+  `TestOutboundPathsStayOnConfiguredHost` and `TestValidRepositoryName` close the SSRF/path
+  boundary. Self-approval is deferred to `GOV-03` (which depends on `COD-03`): the review
+  identity model does not exist and `pull_requests.review_status` is client-supplied, so no
+  self-approval guarantee is claimed. Local `gofmt`, `go vet`, full Go tests, integration-suite
+  compilation, OpenAPI drift, UI typecheck and UI tests pass. The final code head `a901494`
+  passed all required contexts in run
+  [46495030537](https://github.com/Mohamed-Kilany/SPM/actions/runs/46495030537):
+  `Go: fmt, vet, test, build` in 2m34s, `UI: typecheck, test, build` in 31s,
+  `Integration: real dependencies` in 2m40s (including the new secondary-artifact cases) and
+  `E2E: Playwright and axe` in 4m58s; CodeQL, dependency review, Compose, images and pytest also
+  passed. The first head exposed a private saved-filter fixture and a single-occurrence `replace`
+  in the XSS source guard, both fixed before the green run. Squash-merged as PR #74.
+- **Docs/telemetry:** `docs/SECURITY-TESTING.md` control-to-test map; `SECURITY.md` security
+  regression section.
 
 #### QAT-08 · Test data factories and deterministic fixtures
 - **Status:** TODO · **Priority:** P1 · **Estimate:** M · **Branch:** `test/data-factories`
@@ -5480,8 +5504,8 @@ labels must exist in the repository.
 | 6 — Search and analytics | `SRH`, `ANL` | 11 | 0 | 0 | 11 |
 | 7 — AI | `AI` | 9 | 0 | 0 | 9 |
 | 8 - Observability and operations | `OBS`, `OPS` | 20 | 3 | 0 | 17 |
-| 9 — Quality and certification | `QAT` | 10 | 2 | 0 | 8 |
-| **Total** | - | **128** | **29** | **0** | **99** |
+| 9 — Quality and certification | `QAT` | 10 | 3 | 0 | 7 |
+| **Total** | - | **128** | **30** | **0** | **98** |
 
 ### C.2 Card index by phase
 
@@ -5508,7 +5532,6 @@ labels must exist in the repository.
 | `AI-07` | Prompt injection is an unmitigated action/exfiltration risk |
 | `OPS-01` | Backups exist but restore is unproven |
 | `OPS-02` | The air-gapped install path is undocumented and unverified |
-| `QAT-07` | No automated authorization/security regression suite |
 
 ### C.4 Change log of this document
 
@@ -5548,6 +5571,8 @@ labels must exist in the repository.
 | 2026-11-30 | Closed QAT-03: added the path-aware `E2E: Playwright and axe` PR job, which builds the isolated Compose stack, bootstraps Gitea and its runner, provisions a clean project through the UI, and runs the linked SDLC/STLC flow plus four critical journeys against a deterministic Argo CD API double. Axe scans every workspace view and fails on serious/critical findings; failures upload Compose logs, Playwright traces/screenshots/videos and the axe report. The gate exposed and fixed a modal leave-transition pointer trap, animated button contrast, stale board-move revisions, drawer edit entry, Argo deployment/build linkage and hidden-element test assertions; the final head passed 5/5 tests in 2.9m (5m35s job). Merged as PR #66 after all required checks passed | Maintainer |
 | 2026-11-30 | Advanced OPS-13 (in progress): bound stream tickets to a required `project_id`, authorised them at issue time, made redemption single-use and project-checked, and rejected cross-project tickets with `403 TICKET_PROJECT_MISMATCH`. Generic git/CI/CD webhooks now require a repository token that selects the project, reject conflicting payload project/application names with `403 PROJECT_MISMATCH`, and Argo CD resolves applications by name, rejects conflicting IDs and ignores unknown/ambiguous names. Non-admin search excludes archived projects. Added `api/tests/integration/isolation_test.go` for the real-database isolation gate, started the AI service in `scripts/ci-integration.sh`, added the AI health dependency to Compose and documented the guarantees in `SECURITY.md`. Local `gofmt`, `go build`, targeted unit tests, OpenAPI drift and integration-suite compilation pass; the card stays IN PROGRESS until the PR's `Integration: real dependencies` run is green | Maintainer |
 | 2026-11-30 | Closed OPS-13: project-bound single-use stream tickets, repository-token webhooks with payload-mismatch rejection, Argo application-name resolution, archived-project search exclusion and the real-database isolation suite are all green. The final code head `901bde8` passed all 11 required contexts in run [46484269709](https://github.com/Mohamed-Kilany/SPM/actions/runs/46484269709): `Integration: real dependencies` in 3m12s and `E2E: Playwright and axe` in 6m8s. The gate exposed and fixed a test-case `tags` NULL insert, a workspace refresh that could hand a completed board move a pre-move snapshot, and login-limiter exhaustion in the integration suite. Merged as PR #73 after all required checks passed | Maintainer |
+| 2026-11-30 | Advanced QAT-07 (in progress): bound the real router in tests to reject anonymous access on every non-public route, pinned the exact public allowlist, proved admin/member and project-creation role gates, rejected query/cookie/alternate-header/Basic/wrong-secret credentials, verified no CORS reflection, and added behavioral `429` tests for login, search and a webhook budget shared across all five provider routes. Added search and webhook API rate limits, repository-name validation and escaped Git outbound paths, the UI XSS suite for descriptions/comments/filenames/AI output with a raw-HTML sink guard, and integration replay/no-cookie/secret-leak tests. Extended `isolation_test.go` to comments, labels, custom fields, saved filters and links. Added `docs/SECURITY-TESTING.md` and the `SECURITY.md` regression section; self-approval remains deferred to `GOV-03`/`COD-03` and is not claimed. Local gates pass; the card stays IN PROGRESS until the PR's required contexts are green | Maintainer |
+| 2026-11-30 | Closed QAT-07: the real-router authorization suite, header-only/CSRF checks, capability and admin gates, IDOR coverage extended to comments/labels/custom fields/saved filters/links, XSS rendering and raw-HTML sink guards, API rate limits for search and webhooks, webhook replay/no-cookie/secret-leak tests and the SSRF path boundary are all green. The final code head `a901494` passed all required contexts in run [46495030537](https://github.com/Mohamed-Kilany/SPM/actions/runs/46495030537): `Go: fmt, vet, test, build` in 2m34s, `UI: typecheck, test, build` in 31s, `Integration: real dependencies` in 2m40s and `E2E: Playwright and axe` in 4m58s, with CodeQL, dependency review, Compose, images and pytest green. The gate exposed a private saved-filter fixture and a single-occurrence `replace` in the XSS guard, both fixed before the green run. Merged as PR #74. Self-approval coverage remains with `GOV-03`/`COD-03` and is not claimed | Maintainer |
 
 > **Maintenance rule:** when a task moves to `DONE`, update its card status, the totals in
 > C.1, and (if a P0) mark it closed in C.3 in the same PR. `TASKS.md` is reviewed at every
