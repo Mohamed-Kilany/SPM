@@ -912,7 +912,8 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   // -----------------------------------------------------------------------
   await openTab(page, 'code')
   await expect(page.getByRole('heading', { name: 'Code', exact: true })).toBeVisible()
-  await expect(page.getByText(repoName, { exact: true }).first()).toBeVisible()
+  const repoPicker = page.getByRole('combobox', { name: 'Repository' })
+  await expect(repoPicker.locator('option:checked')).toHaveText(repoName)
   await page.getByRole('button', { name: 'deploy', exact: true }).click()
   await expect(page.getByText('configmap.yaml', { exact: true })).toBeVisible()
   await page.getByText('configmap.yaml', { exact: true }).click()
