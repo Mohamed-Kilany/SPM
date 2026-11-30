@@ -134,7 +134,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=ai
 
       - name: Generate the API SBOM
-        uses: anchore/sbom-action@v0.24.3
+        uses: anchore/sbom-action@v0.24.4
         with:
           image: spm-api:${{ github.ref_name }}
           format: spdx-json
@@ -143,7 +143,7 @@ jobs:
           upload-release-assets: false
 
       - name: Generate the UI SBOM
-        uses: anchore/sbom-action@v0.24.3
+        uses: anchore/sbom-action@v0.24.4
         with:
           image: spm-ui:${{ github.ref_name }}
           format: spdx-json
@@ -152,7 +152,7 @@ jobs:
           upload-release-assets: false
 
       - name: Generate the AI SBOM
-        uses: anchore/sbom-action@v0.24.3
+        uses: anchore/sbom-action@v0.24.4
         with:
           image: spm-ai:${{ github.ref_name }}
           format: spdx-json

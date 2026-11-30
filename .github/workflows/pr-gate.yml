@@ -340,7 +340,7 @@ jobs:
       # findings are advisory (exit-code 0) until the baseline is clean, then the
       # policy in SECURITY.md promotes this step to blocking.
       - name: Generate the API SBOM
-        uses: anchore/sbom-action@v0.24.3
+        uses: anchore/sbom-action@v0.24.4
         with:
           image: spm-api:ci
           format: spdx-json
@@ -349,7 +349,7 @@ jobs:
           upload-release-assets: false
 
       - name: Generate the UI SBOM
-        uses: anchore/sbom-action@v0.24.3
+        uses: anchore/sbom-action@v0.24.4
         with:
           image: spm-ui:ci
           format: spdx-json
@@ -358,7 +358,7 @@ jobs:
           upload-release-assets: false
 
       - name: Generate the AI SBOM
-        uses: anchore/sbom-action@v0.24.3
+        uses: anchore/sbom-action@v0.24.4
         with:
           image: spm-ai:ci
           format: spdx-json
