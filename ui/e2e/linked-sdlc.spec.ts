@@ -502,6 +502,9 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   await expect(page.getByText(/moved to Ready\./)).toBeVisible()
   await page.keyboard.press('Alt+ArrowLeft')
   await expect(boardColumn('backlog')).toContainText(STORY_TITLE)
+  // The reverse move must also settle before the card is selected: a stale
+  // revision would make the bulk move report a conflict.
+  await expect(page.getByText(/moved to Backlog\./)).toBeVisible()
 
   await cardByTitle(STORY_TITLE).getByRole('checkbox', { name: /Select/ }).check()
   await cardByTitle(SUBTASK_TITLE).getByRole('checkbox', { name: /Select/ }).check()
