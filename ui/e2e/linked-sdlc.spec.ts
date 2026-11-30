@@ -922,7 +922,7 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   await page.getByText('configmap.yaml', { exact: true }).click()
   await expect(page.getByText(`SPM E2E delivery evidence ${RUN}`)).toBeVisible()
   await page.getByRole('button', { name: /^Branches/ }).click()
-  const branchRow = page.locator('div[id^="code-branch-"]').filter({ hasText: BRANCH_NAME })
+  const branchRow = page.locator(`[id="code-branch-${BRANCH_NAME}"]`)
   await expect(branchRow).toBeVisible()
   await page.getByRole('button', { name: /^Commits/ }).click()
   await expect(page.getByText(`deploy: add Argo CD demo manifest ${RUN}`)).toBeVisible()
