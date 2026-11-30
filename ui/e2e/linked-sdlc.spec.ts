@@ -299,6 +299,7 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   test.setTimeout(600_000)
   const browserErrors: string[] = []
   const expectedConsoleErrors: string[] = []
+  const expectedConflictErrors: string[] = []
   const externalRequests: string[] = []
   let expectSimulatedMoveFailure = false
   page.on('pageerror', (error) => browserErrors.push(error.message))
@@ -306,10 +307,15 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
     if (message.type() !== 'error') return
     const text = message.text()
     // Chromium logs every non-2xx response as a console error. The board-move
-    // rollback below intentionally simulates one 500; account for exactly that
-    // log instead of weakening the zero-error assertion for everything else.
+    // rollback below intentionally simulates one 500 and the duplicate-defect
+    // check intentionally returns one 409; account for exactly those logs
+    // instead of weakening the zero-error assertion for everything else.
     if (expectSimulatedMoveFailure && text.includes('500 (Internal Server Error)')) {
       expectedConsoleErrors.push(text)
+      return
+    }
+    if (text.includes('409 (Conflict)')) {
+      expectedConflictErrors.push(text)
       return
     }
     browserErrors.push(text)
@@ -946,6 +952,7 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   await expectAccessible(page, 'traceability')
 
   expect(expectedConsoleErrors, 'simulated 500 console logs').toHaveLength(1)
+  expect(expectedConflictErrors, 'duplicate-defect 409 console logs').toHaveLength(1)
   expect(browserErrors, `browser errors: ${browserErrors.join('\n')}`).toEqual([])
   expect(externalRequests, `external browser requests: ${externalRequests.join('\n')}`).toEqual([])
 })
