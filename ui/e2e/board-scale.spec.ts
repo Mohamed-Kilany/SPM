@@ -193,17 +193,23 @@ async function installPerfObservers(page: Page): Promise<void> {
 
 async function dragCardToColumn(page: Page, card: Locator, columnKey: string): Promise<void> {
   const column = page.locator(`[data-board-column$=":${columnKey}"]`).first()
-  const source = await card.boundingBox()
+  // Start on the title paragraph; the card chrome contains interactive
+  // controls that deliberately do not begin a drag.
+  const handle = card.locator('p').first()
+  // Wait until the title is the hit target; a closing dialog overlay must not
+  // swallow the pointer sequence.
+  await handle.hover()
+  const source = await handle.boundingBox()
   const target = await column.boundingBox()
   if (!source || !target) throw new Error(`Cannot drag to column ${columnKey}`)
   const startX = source.x + source.width / 2
   const startY = source.y + source.height / 2
   await page.mouse.move(startX, startY)
   await page.mouse.down()
-  // Cross the 6 px pointer threshold, then aim at the target column header so
-  // the drop target is unambiguous even when the column is tall.
+  // Cross the 6 px pointer threshold, then drop on the non-interactive column
+  // header instead of the empty-column "Add item" button below it.
   await page.mouse.move(startX + 12, startY + 6, { steps: 3 })
-  await page.mouse.move(target.x + target.width / 2, target.y + 80, { steps: 12 })
+  await page.mouse.move(target.x + target.width / 2, target.y + 20, { steps: 12 })
   await page.mouse.up()
 }
 

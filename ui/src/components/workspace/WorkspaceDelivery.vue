@@ -1503,7 +1503,7 @@ async function addException(): Promise<void> {
           a whole type.
         </p>
         <div v-if="exceptionsBusy && !exceptions.length" class="text-xs text-slate-600">Loading exceptions…</div>
-        <ul v-else-if="exceptions.length" class="max-h-44 space-y-2 overflow-y-auto">
+        <ul v-else-if="exceptions.length" class="max-h-44 space-y-2 overflow-y-auto" tabindex="0">
           <li v-for="exception in exceptions" :key="exception.id" class="rounded-lg border border-slate-200 px-3 py-2 text-xs">
             <p class="font-semibold text-slate-800">
               {{ exception.entity_type.replace('_', ' ') }}

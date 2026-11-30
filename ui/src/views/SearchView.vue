@@ -142,7 +142,7 @@ onMounted(() => {
     <section class="card p-4 sm:p-5">
       <form class="flex flex-col gap-3 sm:flex-row" @submit.prevent="runSearch">
         <div class="relative flex-1">
-          <AppIcon name="search" :size="17" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+          <AppIcon name="search" :size="17" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
           <input
             v-model="query"
             class="field-input pl-10"
@@ -251,7 +251,7 @@ onMounted(() => {
       <div v-else class="space-y-5">
         <section v-if="(activeGroup === 'all' || activeGroup === 'work_items') && result.work_items.length" class="card overflow-hidden">
           <div class="border-b border-slate-100 px-4 py-3">
-            <h2 class="text-sm font-semibold text-slate-900">Work items <span class="text-slate-400">{{ result.work_items.length }}</span></h2>
+            <h2 class="text-sm font-semibold text-slate-900">Work items <span class="text-slate-500">{{ result.work_items.length }}</span></h2>
           </div>
           <ul class="divide-y divide-slate-100">
             <li v-for="item in result.work_items" :key="item.id" class="px-4 py-3 hover:bg-slate-50">
@@ -278,7 +278,7 @@ onMounted(() => {
 
         <section v-if="(activeGroup === 'all' || activeGroup === 'features') && result.features.length" class="card overflow-hidden">
           <div class="border-b border-slate-100 px-4 py-3">
-            <h2 class="text-sm font-semibold text-slate-900">Features <span class="text-slate-400">{{ result.features.length }}</span></h2>
+            <h2 class="text-sm font-semibold text-slate-900">Features <span class="text-slate-500">{{ result.features.length }}</span></h2>
           </div>
           <ul class="divide-y divide-slate-100">
             <li v-for="feature in result.features" :key="feature.id" class="flex items-start justify-between gap-3 px-4 py-3 hover:bg-slate-50">
@@ -296,7 +296,7 @@ onMounted(() => {
 
         <section v-if="(activeGroup === 'all' || activeGroup === 'test_cases') && result.test_cases.length" class="card overflow-hidden">
           <div class="border-b border-slate-100 px-4 py-3">
-            <h2 class="text-sm font-semibold text-slate-900">Test cases <span class="text-slate-400">{{ result.test_cases.length }}</span></h2>
+            <h2 class="text-sm font-semibold text-slate-900">Test cases <span class="text-slate-500">{{ result.test_cases.length }}</span></h2>
           </div>
           <ul class="divide-y divide-slate-100">
             <li v-for="testCase in result.test_cases" :key="testCase.id" class="flex items-start justify-between gap-3 px-4 py-3 hover:bg-slate-50">
@@ -317,7 +317,7 @@ onMounted(() => {
 
         <section v-if="(activeGroup === 'all' || activeGroup === 'projects') && result.projects.length" class="card overflow-hidden">
           <div class="border-b border-slate-100 px-4 py-3">
-            <h2 class="text-sm font-semibold text-slate-900">Projects <span class="text-slate-400">{{ result.projects.length }}</span></h2>
+            <h2 class="text-sm font-semibold text-slate-900">Projects <span class="text-slate-500">{{ result.projects.length }}</span></h2>
           </div>
           <ul class="divide-y divide-slate-100">
             <li v-for="project in result.projects" :key="project.id" class="flex items-center justify-between gap-3 px-4 py-3 hover:bg-slate-50">

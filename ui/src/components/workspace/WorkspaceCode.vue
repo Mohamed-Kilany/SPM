@@ -610,7 +610,7 @@ watch(
           </span>
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-2">
-              <select v-model="selectedRepoId" class="field-input w-auto min-w-52 py-1.5 text-sm font-semibold" @change="onRepositoryChange">
+              <select v-model="selectedRepoId" class="field-input w-auto min-w-52 py-1.5 text-sm font-semibold" aria-label="Repository" @change="onRepositoryChange">
                 <option v-for="repo in repositories" :key="repo.id" :value="repo.id">{{ repo.name }}</option>
               </select>
               <span class="badge bg-emerald-50 text-emerald-700 ring-emerald-200">Internal Git</span>
@@ -697,7 +697,7 @@ watch(
                     >
                       {{ entry.name }}
                     </span>
-                    <span v-if="entry.type !== 'dir'" class="flex-none text-[10px] text-slate-400">{{ formatBytes(entry.size) }}</span>
+                    <span v-if="entry.type !== 'dir'" class="flex-none text-[10px] text-slate-500">{{ formatBytes(entry.size) }}</span>
                   </button>
                 </li>
               </ul>
@@ -715,16 +715,16 @@ watch(
                 <div class="flex flex-wrap items-center gap-2 border-b border-slate-100 px-4 py-3 sm:px-6">
                   <AppIcon name="file" :size="15" class="flex-none text-slate-500" />
                   <span class="min-w-0 flex-1 truncate font-mono text-xs text-slate-800">{{ selectedFile.path }}</span>
-                  <span class="text-[10px] text-slate-400">{{ formatBytes(selectedFile.size) }}</span>
+                  <span class="text-[10px] text-slate-500">{{ formatBytes(selectedFile.size) }}</span>
                   <span v-if="selectedFile.binary" class="badge bg-slate-100 text-slate-600 ring-slate-200">Binary</span>
                   <span v-if="selectedFile.truncated" class="badge bg-amber-50 text-amber-700 ring-amber-200">Truncated</span>
                 </div>
                 <div v-if="selectedFile.binary" class="p-6 text-sm text-slate-500">
                   This file is binary and cannot be displayed in the browser.
                 </div>
-                <div v-else class="max-h-[70vh] overflow-auto">
+                <div v-else class="max-h-[70vh] overflow-auto" tabindex="0">
                   <div class="flex min-w-max">
-                    <div class="select-none border-r border-slate-100 bg-slate-50 px-3 py-4 text-right font-mono text-[11px] leading-6 text-slate-400">
+                    <div class="select-none border-r border-slate-100 bg-slate-50 px-3 py-4 text-right font-mono text-[11px] leading-6 text-slate-600">
                       <div v-for="n in fileLines.length" :key="n">{{ n }}</div>
                     </div>
                     <pre class="flex-1 px-4 py-4 font-mono text-[12px] leading-6 text-slate-800"><code>{{ selectedFile.content }}</code></pre>
@@ -1008,7 +1008,7 @@ watch(
             <span class="text-[11px] font-semibold text-emerald-700">+{{ file.additions }}</span>
             <span class="text-[11px] font-semibold text-red-700">-{{ file.deletions }}</span>
           </div>
-          <pre v-if="file.patch" class="max-h-72 overflow-auto bg-slate-950 px-3 py-3 font-mono text-[11px] leading-5 text-slate-100"><code>{{ file.patch }}</code></pre>
+          <pre v-if="file.patch" class="max-h-72 overflow-auto bg-slate-950 px-3 py-3 font-mono text-[11px] leading-5 text-slate-100" tabindex="0"><code>{{ file.patch }}</code></pre>
           <p v-else class="px-3 py-3 text-xs text-slate-500">No textual diff available.</p>
         </div>
       </div>
