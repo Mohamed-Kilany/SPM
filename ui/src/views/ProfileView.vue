@@ -379,7 +379,7 @@ async function changePassword(): Promise<void> {
             <p class="mt-1 text-xs text-slate-500">
               {{ session.ip || 'Unknown IP' }} · Last seen {{ lastSeenLabel(session.last_seen_at) }}
             </p>
-            <p class="mt-0.5 text-[11px] text-slate-400" :title="session.user_agent">
+            <p class="mt-0.5 text-[11px] text-slate-500" :title="session.user_agent">
               Signed in {{ formatWhen(session.created_at) }}
             </p>
           </div>

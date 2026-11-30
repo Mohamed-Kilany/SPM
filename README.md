@@ -95,9 +95,14 @@ See [docs/API.md](docs/API.md) for the source-of-truth map and the versioning po
 The `Integration: real dependencies` job runs the Go integration suite against
 real PostgreSQL, NATS and Gitea. It applies every migration from zero, rehearses
 an upgrade from the pull request base commit, and uploads Compose and test logs
-when it fails. Playwright end-to-end tests remain tracked as `QAT-03` in
-[TASKS.md](TASKS.md); the stack, seed data, upgrade rehearsal and failure
-artifacts are documented in [docs/TESTING.md](docs/TESTING.md).
+when it fails.
+
+The `E2E: Playwright and axe` job builds the isolated stack with Envoy, the AI
+service and a Gitea Actions runner, bootstraps Gitea, and drives the linked
+SDLC/STLC flow plus the search, settings, login and profile critical paths
+through the real UI and API. axe fails the job on serious or critical
+violations and attaches the full report. The stack, bootstrap, artifacts and
+known gaps are documented in [docs/TESTING.md](docs/TESTING.md).
 
 Local commands (the full gate and E2E require a local Docker engine):
 
@@ -121,9 +126,15 @@ docker compose -f docker-compose.test.yml up --build --exit-code-from test_runne
 # CI-equivalent integration gate, including migration and upgrade checks
 BASE_SHA="$(git rev-parse HEAD~1)" bash scripts/ci-integration.sh
 
-# Browser E2E (Playwright, system Chrome)
+# Browser gate: isolated stack, Gitea bootstrap, Playwright and axe
+bash scripts/ci-e2e.sh
+
+# Playwright against an already-running stack (system Chrome)
 cd ui
 npm run test:e2e
+
+# Board stress budget (hardware-sensitive, not in the required gate)
+npm run test:e2e:perf
 ```
 
 ## Repository layout

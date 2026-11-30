@@ -109,6 +109,9 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Typecheck the browser tests
+        run: npm run typecheck:e2e
+
       - name: Unit tests
         run: npm test -- --reporter=verbose
 
@@ -220,6 +223,71 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  e2e:
+    name: "E2E: Playwright and axe"
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the pull request
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # The browser gate starts the whole stack, so documentation-only and
+      # non-UI pull requests get a fast green check instead of a Docker build.
+      - name: Detect E2E-relevant changes
+        id: changes
+        shell: bash
+        run: |
+          base="${{ github.event.pull_request.base.sha }}"
+          if git diff --name-only "$base...HEAD" | grep -Eq '^(api/|ai/|ui/|nats/|envoy/|docker-compose\.test\.yml$|Dockerfile\.test$|scripts/ci-e2e\.sh$|scripts/act-runner-config\.yaml$|\.github/workflows/pr-gate\.yml$)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "No API, AI, UI, test-stack or gate changes; skipping the browser stack."
+          fi
+
+      - name: Set up Node
+        if: steps.changes.outputs.run == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Set up Docker Buildx
+        if: steps.changes.outputs.run == 'true'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Install UI dependencies
+        if: steps.changes.outputs.run == 'true'
+        working-directory: ui
+        run: npm ci --no-audit --no-fund
+
+      - name: Cache Playwright browsers
+        if: steps.changes.outputs.run == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('ui/package-lock.json') }}
+
+      - name: Run the browser gate
+        if: steps.changes.outputs.run == 'true'
+        run: bash scripts/ci-e2e.sh
+
+      - name: Upload E2E diagnostics
+        if: failure() && steps.changes.outputs.run == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-diagnostics
+          path: |
+            e2e-stack.log
+            e2e-tests.log
+            ui/test-results/
+            ui/playwright-report/
+          if-no-files-found: warn
+          retention-days: 7
+
   images:
     name: "Images: docker build"
     runs-on: ubuntu-latest
@@ -272,7 +340,7 @@ jobs:
       # findings are advisory (exit-code 0) until the baseline is clean, then the
       # policy in SECURITY.md promotes this step to blocking.
       - name: Generate the API SBOM
-        uses: anchore/sbom-action@v0.24.3
+        uses: anchore/sbom-action@v0.24.4
         with:
           image: spm-api:ci
           format: spdx-json
@@ -281,7 +349,7 @@ jobs:
           upload-release-assets: false
 
       - name: Generate the UI SBOM
-        uses: anchore/sbom-action@v0.24.3
+        uses: anchore/sbom-action@v0.24.4
         with:
           image: spm-ui:ci
           format: spdx-json
@@ -290,7 +358,7 @@ jobs:
           upload-release-assets: false
 
       - name: Generate the AI SBOM
-        uses: anchore/sbom-action@v0.24.3
+        uses: anchore/sbom-action@v0.24.4
         with:
           image: spm-ai:ci
           format: spdx-json

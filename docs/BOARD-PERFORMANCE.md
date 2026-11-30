@@ -169,14 +169,14 @@ the next Vue tick, before the status request is sent. Both are rounded to
    `board-scale-trace.json`;
 8. a metrics attachment with every measured value.
 
-The spec requires the full stack, like the rest of `ui/e2e`. It is not part of
-the PR gate yet (QAT-03 tracks that); CI is the authority when the stack is
-available. To run it:
+The spec requires the full E2E stack, like the rest of `ui/e2e`. It is excluded
+from the required `E2E: Playwright and axe` context because its frame-rate and
+interaction budgets depend on the host, so it runs on demand. To run it against
+a running E2E stack:
 
 ```bash
 cd ui
-npm run build
-npx playwright test board-scale.spec.ts
+E2E_BASE_URL=http://localhost:8080 npm run test:e2e:perf
 ```
 
 The suite uses the admin credentials from the standard E2E environment and
@@ -231,9 +231,9 @@ chunk without opening the report.
 - **SSE soak is accelerated.** The automated test replaces the snapshot 60
   times; it does not wait 10 minutes. The manual release soak covers the
   wall-clock case.
-- **Playwright is not in the PR gate.** The unit suite, typecheck, production
-  build and bundle budget are the merge gate. The stress spec runs where the
-  Docker stack is available.
+- **The stress spec is not a required context.** The functional Playwright
+  suite and axe run in `E2E: Playwright and axe`; the 2,000-card stress spec is
+  hardware-sensitive and runs on demand with `npm run test:e2e:perf`.
 
 ## 8. Verification checklist
 
@@ -247,7 +247,7 @@ chunk without opening the report.
 - The performance trace and metrics are attached to the Playwright report for
   every stress run.
 
-The full-stack Playwright suite is not claimed by the local unit gate. It is
-run by CI where the Docker stack is available; this document records the
-budgets and the evidence the suite produces, not a claim that it ran in the
-unit-only environment.
+The functional Playwright suite is a required CI context. The board stress spec
+is not, because its budgets depend on the host; this document records the
+budgets and the evidence the suite produces, not a claim that every run is
+representative of every laptop.

@@ -600,6 +600,7 @@ async function confirmDelete(): Promise<void> {
             <pre
               v-if="showPrdContent.has(selectedPrd.id)"
               class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs leading-relaxed text-slate-700"
+              tabindex="0"
             >{{ selectedPrd.content }}</pre>
           </div>
           <div class="mt-4 flex flex-wrap gap-2">
@@ -679,7 +680,7 @@ async function confirmDelete(): Promise<void> {
                 <button type="button" class="btn-ghost px-2" title="Edit epic" @click="openEditEpic(epic)">
                   <AppIcon name="edit" :size="14" />
                 </button>
-                <button type="button" class="btn-ghost px-2 text-red-500 hover:bg-red-50" title="Delete epic" @click="askDelete('epic', epic.id, epic.title)">
+                <button type="button" class="btn-ghost px-2 text-red-600 hover:bg-red-50" title="Delete epic" @click="askDelete('epic', epic.id, epic.title)">
                   <AppIcon name="trash" :size="14" />
                 </button>
               </div>
@@ -718,7 +719,7 @@ async function confirmDelete(): Promise<void> {
                 <button v-if="canPlan" type="button" class="btn-ghost px-2" title="Edit feature" @click="openEditFeature(feature)">
                   <AppIcon name="edit" :size="14" />
                 </button>
-                <button v-if="canPlan" type="button" class="btn-ghost px-2 text-red-500 hover:bg-red-50" title="Delete feature" @click="askDelete('feature', feature.id, feature.title)">
+                <button v-if="canPlan" type="button" class="btn-ghost px-2 text-red-600 hover:bg-red-50" title="Delete feature" @click="askDelete('feature', feature.id, feature.title)">
                   <AppIcon name="trash" :size="14" />
                 </button>
               </div>
