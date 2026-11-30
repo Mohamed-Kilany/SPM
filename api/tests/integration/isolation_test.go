@@ -111,6 +111,10 @@ func isoLoginIsolationMember(t *testing.T, adminToken, prefix string, projectIDs
 	for _, projectID := range projectIDs {
 		addProjectMember(t, adminToken, projectID, userID, "developer")
 	}
+	// Adding a member invalidates the user's tokens up to the next whole
+	// second, so sign in only after that boundary or the fresh token is
+	// rejected with TOKEN_INVALIDATED.
+	waitPastInvalidation()
 	return username, password, loginSession(t, username, password).Token
 }
 
