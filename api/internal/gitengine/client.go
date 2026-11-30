@@ -219,7 +219,7 @@ func (c *Client) CreateBranch(ctx context.Context, repoName, branchName, sourceB
 		return fmt.Errorf("gitengine: marshal create-branch request: %w", err)
 	}
 
-	url := fmt.Sprintf("%s/api/v1/repos/%s/%s/branches", c.baseURL, c.org, repoName)
+	url := c.repoAPIPath(repoName, "/branches")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("gitengine: build create-branch request: %w", err)
@@ -269,7 +269,7 @@ func (c *Client) CreatePullRequest(ctx context.Context, repoName, title, head, b
 	if err != nil {
 		return result, fmt.Errorf("gitengine: marshal pull request: %w", err)
 	}
-	url := fmt.Sprintf("%s/api/v1/repos/%s/%s/pulls", c.baseURL, c.org, repoName)
+	url := c.repoAPIPath(repoName, "/pulls")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return result, fmt.Errorf("gitengine: build pull request: %w", err)
@@ -294,7 +294,7 @@ func (c *Client) CreatePullRequest(ctx context.Context, repoName, title, head, b
 
 // MergePullRequest merges an open pull request in Gitea.
 func (c *Client) MergePullRequest(ctx context.Context, repoName string, number int) error {
-	url := fmt.Sprintf("%s/api/v1/repos/%s/%s/pulls/%d/merge", c.baseURL, c.org, repoName, number)
+	url := c.repoAPIPath(repoName, fmt.Sprintf("/pulls/%d/merge", number))
 	body, _ := json.Marshal(map[string]string{"Do": "merge", "MergeTitleField": ""})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
@@ -319,7 +319,7 @@ func (c *Client) MergePullRequest(ctx context.Context, repoName string, number i
 
 // GetRepositoryBranch returns a branch's latest commit SHA from Gitea.
 func (c *Client) GetRepositoryBranch(ctx context.Context, repoName, branchName string) (string, error) {
-	url := fmt.Sprintf("%s/api/v1/repos/%s/%s/branches/%s", c.baseURL, c.org, repoName, branchName)
+	url := c.repoAPIPath(repoName, "/branches/"+escapeContentPath(branchName))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", fmt.Errorf("gitengine: build branch lookup: %w", err)

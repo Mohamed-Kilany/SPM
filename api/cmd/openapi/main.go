@@ -1736,7 +1736,8 @@ func errorCodes(route server.Route, path string) []string {
 	if isRevisionedMutation(route.Method, path) || isLifecycleMutation(route.Method, path) || isTestManagementMutation(route.Method, path) {
 		codes = appendUnique(codes, "400", "409", "428")
 	}
-	if strings.Contains(path, "/auth/login") || strings.HasSuffix(path, "/auth/refresh") {
+	if strings.Contains(path, "/auth/login") || strings.HasSuffix(path, "/auth/refresh") ||
+		strings.HasSuffix(path, "/search") || strings.Contains(path, "/webhooks/") {
 		codes = append(codes, "429")
 	}
 	codes = append(codes, "500")
