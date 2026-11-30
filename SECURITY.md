@@ -63,7 +63,8 @@ the AI service and the API in the required `Integration: real dependencies` cont
   environments, releases and repositories to the route project.
 - **Aggregates are scoped to accessible projects.** Lists, search, report and test-case exports,
   and AI search/ask/insights documents are loaded per project. Non-admin search excludes archived
-  projects, and archiving revokes the affected members' sessions.
+  projects, and archiving closes the affected members' streams and denies further access through
+  the membership resolver.
 - **Stream tickets are project-bound and single-use.** `POST /api/v1/auth/stream-ticket` requires
   `project_id`, verifies `project.read` for non-admins, and issues a ticket valid only for that
   project. Presenting it to another project returns `403 TICKET_PROJECT_MISMATCH`; replay returns

@@ -4283,24 +4283,27 @@ its loading, empty, error, partial, permission-denied and responsive states exis
 - **Docs/telemetry:** `docs/UPGRADING.md`.
 
 #### OPS-13 · Project and tenant isolation verification
-- **Status:** IN PROGRESS · **Priority:** P0 · **Estimate:** M · **Branch:** `test/ops-isolation`
+- **Status:** DONE · **Priority:** P0 · **Estimate:** M · **Branch:** `test/ops-isolation`
 - **Depends on:** GOV-01, GOV-02
 - **Scope:** Prove that project isolation holds across API, search, AI, SSE, exports, audit and
   webhooks. Add negative tests for IDOR, cross-project aggregation and cache leakage.
 - **Acceptance criteria:**
-  - [ ] A user cannot read/write/stream another project's data by changing IDs.
-  - [ ] Search/AI/exports never aggregate inaccessible projects.
-  - [ ] SSE tickets are project-scoped and single-use.
-  - [ ] Webhook payloads cannot mutate a project they are not bound to.
-  - [ ] Tests run in CI against the real database.
+  - [x] A user cannot read/write/stream another project's data by changing IDs.
+  - [x] Search/AI/exports never aggregate inaccessible projects.
+  - [x] SSE tickets are project-scoped and single-use.
+  - [x] Webhook payloads cannot mutate a project they are not bound to.
+  - [x] Tests run in CI against the real database.
 - **Tests/evidence:** `api/tests/integration/isolation_test.go` exercises cross-project
   read/write/delete by ID, cross-project relations, exports, archived-search exclusion, the admin
   audit boundary, project-bound single-use stream tickets, repository-token webhooks with payload
-  mismatch rejection, Argo application resolution and AI search/ask scoping. The AI service is now
+  mismatch rejection, Argo application resolution and AI search/ask scoping. The AI service is
   started by `scripts/ci-integration.sh` and is a health dependency of the API in
-  `docker-compose.test.yml`. The suite compiles under `-tags integration`; CI execution in the
-  `Integration: real dependencies` context is pending, so the card stays IN PROGRESS until that
-  run is green.
+  `docker-compose.test.yml`. Run
+  [46484269709](https://github.com/Mohamed-Kilany/SPM/actions/runs/46484269709)
+  on code head `901bde8` passed all 11 required contexts: `Integration: real dependencies`
+  finished in 3m12s and `E2E: Playwright and axe` in 6m8s. The gate exposed and fixed a test-case
+  `tags` NULL insert, a stale-refresh race that let a board move read the pre-move status, and
+  login-limiter exhaustion from the larger suite.
 - **Docs/telemetry:** Isolation guarantees in `SECURITY.md`.
 
 #### OPS-14 · Resource quotas, storage growth and cost controls
@@ -5476,9 +5479,9 @@ labels must exist in the repository.
 | 5 — Code and delivery | `COD`, `DEL` | 12 | 0 | 0 | 12 |
 | 6 — Search and analytics | `SRH`, `ANL` | 11 | 0 | 0 | 11 |
 | 7 — AI | `AI` | 9 | 0 | 0 | 9 |
-| 8 - Observability and operations | `OBS`, `OPS` | 20 | 2 | 1 | 17 |
+| 8 - Observability and operations | `OBS`, `OPS` | 20 | 3 | 0 | 17 |
 | 9 — Quality and certification | `QAT` | 10 | 2 | 0 | 8 |
-| **Total** | - | **128** | **28** | **1** | **99** |
+| **Total** | - | **128** | **29** | **0** | **99** |
 
 ### C.2 Card index by phase
 
@@ -5505,7 +5508,6 @@ labels must exist in the repository.
 | `AI-07` | Prompt injection is an unmitigated action/exfiltration risk |
 | `OPS-01` | Backups exist but restore is unproven |
 | `OPS-02` | The air-gapped install path is undocumented and unverified |
-| `OPS-13` | Project isolation is not proven across search/AI/SSE/exports |
 | `QAT-07` | No automated authorization/security regression suite |
 
 ### C.4 Change log of this document
@@ -5545,6 +5547,7 @@ labels must exist in the repository.
 | 2026-11-24 | Closed QAT-02: added the path-aware `Integration: real dependencies` PR job that starts the isolated PostgreSQL 18, NATS JetStream, Gitea and API stack, applies 24 migrations from zero, rehearses the same migrations from the pull request base commit with a sentinel row, and runs the 28-test tagged Go suite (27 passed, 1 skipped because the runner container has no Docker CLI). Added `scripts/ci-integration.sh`, the lean `integration_only` Docker target, loopback test ports, Compose logs/test output/upgrade API log artifacts on failure and `docs/TESTING.md`; the job runs on PRs touching API, NATS, test-stack files or the workflow and reports a fast green check otherwise. The new gate exposed and fixed an offboarding `INSERT … SELECT` that passed a text parameter into the `uuid` `project_members.user_id` column, and the ownership tests now model the one-second membership-invalidation boundary. Merged as PR #65 after all required checks passed | Maintainer |
 | 2026-11-30 | Closed QAT-03: added the path-aware `E2E: Playwright and axe` PR job, which builds the isolated Compose stack, bootstraps Gitea and its runner, provisions a clean project through the UI, and runs the linked SDLC/STLC flow plus four critical journeys against a deterministic Argo CD API double. Axe scans every workspace view and fails on serious/critical findings; failures upload Compose logs, Playwright traces/screenshots/videos and the axe report. The gate exposed and fixed a modal leave-transition pointer trap, animated button contrast, stale board-move revisions, drawer edit entry, Argo deployment/build linkage and hidden-element test assertions; the final head passed 5/5 tests in 2.9m (5m35s job). Merged as PR #66 after all required checks passed | Maintainer |
 | 2026-11-30 | Advanced OPS-13 (in progress): bound stream tickets to a required `project_id`, authorised them at issue time, made redemption single-use and project-checked, and rejected cross-project tickets with `403 TICKET_PROJECT_MISMATCH`. Generic git/CI/CD webhooks now require a repository token that selects the project, reject conflicting payload project/application names with `403 PROJECT_MISMATCH`, and Argo CD resolves applications by name, rejects conflicting IDs and ignores unknown/ambiguous names. Non-admin search excludes archived projects. Added `api/tests/integration/isolation_test.go` for the real-database isolation gate, started the AI service in `scripts/ci-integration.sh`, added the AI health dependency to Compose and documented the guarantees in `SECURITY.md`. Local `gofmt`, `go build`, targeted unit tests, OpenAPI drift and integration-suite compilation pass; the card stays IN PROGRESS until the PR's `Integration: real dependencies` run is green | Maintainer |
+| 2026-11-30 | Closed OPS-13: project-bound single-use stream tickets, repository-token webhooks with payload-mismatch rejection, Argo application-name resolution, archived-project search exclusion and the real-database isolation suite are all green. The final code head `901bde8` passed all 11 required contexts in run [46484269709](https://github.com/Mohamed-Kilany/SPM/actions/runs/46484269709): `Integration: real dependencies` in 3m12s and `E2E: Playwright and axe` in 6m8s. The gate exposed and fixed a test-case `tags` NULL insert, a workspace refresh that could hand a completed board move a pre-move snapshot, and login-limiter exhaustion in the integration suite. Merged as PR #73 after all required checks passed | Maintainer |
 
 > **Maintenance rule:** when a task moves to `DONE`, update its card status, the totals in
 > C.1, and (if a P0) mark it closed in C.3 in the same PR. `TASKS.md` is reviewed at every
