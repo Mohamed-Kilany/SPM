@@ -159,6 +159,7 @@ The workflows are **pull-request-only**. The required status contexts are:
 | `PR gate` | `AI: pytest` | FastAPI service health, search, citations and insight tests |
 | `PR gate` | `Compose: config` | Production and isolated test Compose definitions resolve |
 | `PR gate` | `Integration: real dependencies` | Real PostgreSQL/NATS/Gitea, migrations from zero, N−1 upgrade rehearsal and the tagged Go integration suite |
+| `PR gate` | `E2E: Playwright and axe` | Compose-built stack, the linked SDLC/STLC browser flow, critical journeys and serious/critical axe violations |
 | `PR gate` | `Images: docker build` | API, UI and AI images build from source with the real Dockerfiles |
 | `PR gate` | `Security: dependency review` | No high-severity vulnerability introduced by dependency changes |
 | `CodeQL` | `CodeQL (go)` | Go security and quality analysis |
@@ -4348,19 +4349,28 @@ its loading, empty, error, partial, permission-denied and responsive states exis
 - **Docs/telemetry:** `docs/TESTING.md` integration section.
 
 #### QAT-03 · Playwright E2E and axe in CI
-- **Status:** TODO · **Priority:** P0 · **Estimate:** L · **Branch:** `test/ci-e2e`
+- **Status:** DONE · **Priority:** P0 · **Estimate:** L · **Branch:** `test/ci-e2e`
 - **Depends on:** QAT-02
 - **Scope:** Run the existing linked SDLC flow plus new critical flows (login, project, work
   item, board move, test run, PR review/merge, search, settings) in CI against a Compose-built
   stack. Add axe scans and artifact upload (trace/video/screenshot).
 - **Acceptance criteria:**
-  - [ ] E2E runs on every PR (or a labeled subset for docs-only PRs) without local Docker.
-  - [ ] Deterministic seed data; no dependence on previous runs.
-  - [ ] Traces/videos are uploaded on failure.
-  - [ ] Axe fails on serious/critical violations.
-  - [ ] No external network request is required.
-- **Tests/evidence:** CI E2E report, flake rate, axe report.
-- **Docs/telemetry:** E2E guide + test data.
+  - [x] E2E runs on every PR (or a labeled subset for docs-only PRs) without local Docker.
+  - [x] Deterministic seed data; no dependence on previous runs.
+  - [x] Traces/videos are uploaded on failure.
+  - [x] Axe fails on serious/critical violations.
+  - [x] No external network request is required.
+- **Tests/evidence:** Required context `E2E: Playwright and axe` in the PR gate. Run
+  [46400728772](https://github.com/Mohamed-Kilany/SPM/actions/runs/46400728772/job/141786206526)
+  on head `93e5fac` finished in 5m35s (suite 2.9m): 5 tests passed — the linked SDLC/STLC flow
+  plus search, project settings, invalid login and profile — with zero unexpected browser errors
+  and zero external requests, and serious/critical axe scans on every workspace view. The job is
+  path-aware (full stack on product/test/workflow changes, fast green otherwise) and uploads
+  Compose logs, Playwright traces/screenshots/videos and the axe reports on failure. Earlier
+  iterations exposed and fixed a modal leave-transition pointer trap, animated button contrast,
+  stale board-move revisions, drawer edit entry, Argo deployment/build linkage and hidden-element
+  test assertions; the final head passed on its first attempt.
+- **Docs/telemetry:** `docs/TESTING.md` browser-gate, axe and artifact sections.
 
 #### QAT-04 · Contract, property and fuzz testing
 - **Status:** TODO · **Priority:** P2 · **Estimate:** M · **Branch:** `test/contract-fuzz`
@@ -5257,7 +5267,7 @@ gate. An exception may not waive secret scanning, authorization checks or data-l
 | `docs/RELEASING.md` | Release, promotion, migration order and rollback procedure | Maintainer | Active (`BASE-08`) |
 | `CHANGELOG.md` | Generated release history | Maintainer | Active (`BASE-08`) |
 | `docs/OBSERVABILITY.md` | Metric catalog, naming, cardinality and exposure policy | Maintainer | Active (`OBS-01`) |
-| `docs/TESTING.md` | Test layers, live integration stack, N−1 upgrade rehearsal and CI failure artifacts | Maintainer | Active (`QAT-02`) |
+| `docs/TESTING.md` | Test layers, live integration stack, N−1 upgrade rehearsal and CI failure artifacts | Maintainer | Active (`QAT-02`, `QAT-03`) |
 
 ### 13.2 Standards and specifications
 
@@ -5460,8 +5470,8 @@ labels must exist in the repository.
 | 6 — Search and analytics | `SRH`, `ANL` | 11 | 0 | 0 | 11 |
 | 7 — AI | `AI` | 9 | 0 | 0 | 9 |
 | 8 - Observability and operations | `OBS`, `OPS` | 20 | 2 | 1 | 17 |
-| 9 — Quality and certification | `QAT` | 10 | 1 | 0 | 9 |
-| **Total** | - | **128** | **27** | **1** | **100** |
+| 9 — Quality and certification | `QAT` | 10 | 2 | 0 | 8 |
+| **Total** | - | **128** | **28** | **1** | **99** |
 
 ### C.2 Card index by phase
 
@@ -5489,7 +5499,6 @@ labels must exist in the repository.
 | `OPS-01` | Backups exist but restore is unproven |
 | `OPS-02` | The air-gapped install path is undocumented and unverified |
 | `OPS-13` | Project isolation is not proven across search/AI/SSE/exports |
-| `QAT-03` | E2E and axe are not in the PR gate |
 | `QAT-07` | No automated authorization/security regression suite |
 
 ### C.4 Change log of this document
@@ -5527,6 +5536,7 @@ labels must exist in the repository.
 | 2026-11-23 | Closed OPS-09: added environment-configured lock/statement timeouts, SHA-256 pre-migration backup verification (inline digest or `.sha256` sidecar, constant-time compare, malformed/missing/empty rejection), `migration_backfills` checkpoints, a resumable batched `RunBackfill`, a `-- migrate:no-transaction` path for `CREATE INDEX CONCURRENTLY`, a CI linter for destructive forward statements, and `spm_migration_duration_seconds{version,status}` plus `spm_migration_last_success_timestamp_seconds`. Published `docs/MIGRATIONS.md` with the failure/rollback runbook and updated the migration guide, release order, architecture, `.env.example` and Compose. Verified with `gofmt`, `go build`, `go vet`, full Go tests, OpenAPI drift (149 operations), `go run ./cmd/migrate-lint` over all 24 forward migrations, both Compose configs and `git diff --check`; real-database up/down and lock-time evidence remains with QAT-02/CI because no PostgreSQL service is available locally. Merged as PR #61 (`5e1ca61`) after all required checks passed | Maintainer |
 | 2026-11-24 | Advanced OPS-01 (in progress): added the `backup` package and `backupctl` CLI (per-file SHA-256 manifest, safe pack/unpack, full verification, chunked AES-256-GCM with an 8-byte key ID, key generation, atomic status and count/age retention), encrypted bundle creation with off-host digest comparison and failure alerting, bundle-aware restore, a scratch-database drill with JSON/Markdown reports, 15 `spm_backup_*` metrics, and `docs/BACKUP-RESTORE.md` with release, migration and observability wiring. Verified with `gofmt`, `go build`, `go vet`, full `go test ./...` and `-race`, OpenAPI drift (149 operations), migrate-lint, both Compose configs, YAML parsing, PowerShell parser checks and `git diff --check`; no real backup, restore, drill or RPO/RTO measurement was executed locally because Docker/PostgreSQL are unavailable. Merged as PR #63 (`4beb8c6`) after all required checks passed; OPS-01 remains IN PROGRESS | Maintainer |
 | 2026-11-24 | Closed QAT-02: added the path-aware `Integration: real dependencies` PR job that starts the isolated PostgreSQL 18, NATS JetStream, Gitea and API stack, applies 24 migrations from zero, rehearses the same migrations from the pull request base commit with a sentinel row, and runs the 28-test tagged Go suite (27 passed, 1 skipped because the runner container has no Docker CLI). Added `scripts/ci-integration.sh`, the lean `integration_only` Docker target, loopback test ports, Compose logs/test output/upgrade API log artifacts on failure and `docs/TESTING.md`; the job runs on PRs touching API, NATS, test-stack files or the workflow and reports a fast green check otherwise. The new gate exposed and fixed an offboarding `INSERT … SELECT` that passed a text parameter into the `uuid` `project_members.user_id` column, and the ownership tests now model the one-second membership-invalidation boundary. Merged as PR #65 after all required checks passed | Maintainer |
+| 2026-11-30 | Closed QAT-03: added the path-aware `E2E: Playwright and axe` PR job, which builds the isolated Compose stack, bootstraps Gitea and its runner, provisions a clean project through the UI, and runs the linked SDLC/STLC flow plus four critical journeys against a deterministic Argo CD API double. Axe scans every workspace view and fails on serious/critical findings; failures upload Compose logs, Playwright traces/screenshots/videos and the axe report. The gate exposed and fixed a modal leave-transition pointer trap, animated button contrast, stale board-move revisions, drawer edit entry, Argo deployment/build linkage and hidden-element test assertions; the final head passed 5/5 tests in 2.9m (5m35s job). Merged as PR #66 after all required checks passed | Maintainer |
 
 > **Maintenance rule:** when a task moves to `DONE`, update its card status, the totals in
 > C.1, and (if a P0) mark it closed in C.3 in the same PR. `TASKS.md` is reviewed at every

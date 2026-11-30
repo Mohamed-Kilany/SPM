@@ -134,6 +134,11 @@ onBeforeUnmount(() => {
 .modal-leave-active {
   transition: opacity 180ms ease;
 }
+/* A fading backdrop must not intercept the next click or drag. The overlay is
+   already dismissed, so input has to reach the page underneath immediately. */
+.modal-leave-active {
+  pointer-events: none;
+}
 .modal-enter-active .modal-panel,
 .modal-leave-active .modal-panel {
   transition: transform 220ms ease, opacity 180ms ease;

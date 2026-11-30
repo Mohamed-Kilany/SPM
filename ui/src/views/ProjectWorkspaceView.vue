@@ -72,7 +72,7 @@ watch(projectId, load)
                 <AppIcon name="arrowLeft" :size="13" />
                 All projects
               </RouterLink>
-              <span class="text-slate-300">/</span>
+              <span class="text-slate-500">/</span>
               <span class="font-mono text-xs font-semibold text-indigo-600">
                 {{ project?.key_prefix || 'WORKSPACE' }}
               </span>

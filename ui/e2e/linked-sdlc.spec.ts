@@ -1,7 +1,7 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test'
-import AxeBuilder from '@axe-core/playwright'
 import fs from 'node:fs'
 import path from 'node:path'
+import { expectPageAccessible } from './support/axe'
 
 const RUN = Date.now().toString(36)
 const PROJECT_NAME = `E2E SDLC ${RUN}`
@@ -107,17 +107,24 @@ async function openTab(page: Page, tab: string): Promise<void> {
 
 async function dragCardToColumn(page: Page, card: Locator, columnKey: string): Promise<void> {
   const column = page.locator(`[data-board-column$=":${columnKey}"]`).first()
-  const source = await card.boundingBox()
+  // Start on the title paragraph. The card header holds a checkbox and the
+  // parent link is a button; pointer-down on either is intentionally not a drag
+  // handle, and a card whose centre lands on one would never start a move.
+  const handle = card.locator('p').first()
+  // Hover first so actionability waits for any closing dialog overlay to stop
+  // covering the board before the pointer sequence begins.
+  await handle.hover()
+  const source = await handle.boundingBox()
   const target = await column.boundingBox()
   if (!source || !target) throw new Error(`Cannot drag to column ${columnKey}`)
   const startX = source.x + source.width / 2
   const startY = source.y + source.height / 2
   await page.mouse.move(startX, startY)
   await page.mouse.down()
-  // Cross the 6 px pointer threshold, then move to the column header area so
-  // the drop target is unambiguous even when the column is tall.
+  // Cross the 6 px pointer threshold, then drop on the column header. The
+  // header is not interactive; the empty-column "Add item" button below it is.
   await page.mouse.move(startX + 12, startY + 6, { steps: 3 })
-  await page.mouse.move(target.x + target.width / 2, target.y + 80, { steps: 12 })
+  await page.mouse.move(target.x + target.width / 2, target.y + 20, { steps: 12 })
   await page.mouse.up()
 }
 
@@ -215,6 +222,7 @@ async function createArgoApplication(
   appName: string,
   repoName: string,
   namespace: string,
+  revision: string,
 ): Promise<void> {
   const argoUrl = envValue('E2E_ARGOCD_URL', 'http://localhost:9090')
   const org = envValue('GITEA_ORG', 'spm')
@@ -230,7 +238,7 @@ async function createArgoApplication(
       project: 'default',
       source: {
         repoURL: `http://gitea:3000/${encodeURIComponent(org)}/${encodeURIComponent(repoName)}.git`,
-        targetRevision: 'main',
+        targetRevision: revision,
         path: 'deploy',
       },
       destination: {
@@ -284,35 +292,33 @@ async function waitForDeployment(
 }
 
 async function expectAccessible(page: Page, label: string): Promise<void> {
-  // Toasts fade with opacity; scanning mid-transition produces false contrast
-  // failures. Wait until every toast has auto-dismissed.
-  await expect(page.getByRole('button', { name: 'Dismiss notification' })).toHaveCount(0, {
-    timeout: 9_000,
-  })
-  await page.waitForTimeout(100)
-  const results = await new AxeBuilder({ page })
-    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-    .analyze()
-  const summary = results.violations.map((violation) => ({
-    id: violation.id,
-    impact: violation.impact,
-    help: violation.help,
-    nodes: violation.nodes.map((node) => ({
-      target: node.target,
-      html: node.html,
-      failureSummary: node.failureSummary,
-    })),
-  }))
-  expect(summary, `${label} accessibility violations`).toEqual([])
+  await expectPageAccessible(page, label, test.info())
 }
 
 test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, request }) => {
   test.setTimeout(600_000)
   const browserErrors: string[] = []
+  const expectedConsoleErrors: string[] = []
+  const expectedConflictErrors: string[] = []
   const externalRequests: string[] = []
+  let expectSimulatedMoveFailure = false
   page.on('pageerror', (error) => browserErrors.push(error.message))
   page.on('console', (message) => {
-    if (message.type() === 'error') browserErrors.push(message.text())
+    if (message.type() !== 'error') return
+    const text = message.text()
+    // Chromium logs every non-2xx response as a console error. The board-move
+    // rollback below intentionally simulates one 500 and the duplicate-defect
+    // check intentionally returns one 409; account for exactly those logs
+    // instead of weakening the zero-error assertion for everything else.
+    if (expectSimulatedMoveFailure && text.includes('500 (Internal Server Error)')) {
+      expectedConsoleErrors.push(text)
+      return
+    }
+    if (text.includes('409 (Conflict)')) {
+      expectedConflictErrors.push(text)
+      return
+    }
+    browserErrors.push(text)
   })
   page.on('request', (request) => {
     const url = new URL(request.url())
@@ -441,8 +447,13 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   // announce the new position; bulk moves report a per-item result.
   const boardColumn = (key: string) =>
     page.locator(`[data-board-column$=":${key}"]`).first()
+  // Match the card's title paragraph, not any descendant text: a child card's
+  // parent link contains the parent title, so hasText alone would match both.
   const cardByTitle = (title: string) =>
-    page.locator('[data-board-card]').filter({ hasText: title }).first()
+    page
+      .locator('[data-board-card]')
+      .filter({ has: page.locator('p').filter({ hasText: title }) })
+      .first()
   const statusMutations: string[] = []
   page.on('request', (request) => {
     if (
@@ -471,9 +482,12 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
 
   const taskCard = cardByTitle(TASK_TITLE)
   await expect(taskCard).toBeVisible()
+  expectSimulatedMoveFailure = true
   await dragCardToColumn(page, taskCard, 'in_progress')
   const failureBanner = page.getByTestId('board-move-failure')
   await expect(failureBanner).toContainText('Simulated board move failure')
+  await expect.poll(() => expectedConsoleErrors.length).toBe(1)
+  expectSimulatedMoveFailure = false
   await expect(boardColumn('backlog')).toContainText(TASK_TITLE)
   await failureBanner.getByRole('button', { name: 'Retry' }).click()
   await expect(boardColumn('in_progress')).toContainText(TASK_TITLE)
@@ -488,8 +502,15 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   await page.keyboard.press('Alt+ArrowRight')
   await expect(boardColumn('ready')).toContainText(STORY_TITLE)
   await expect(page.getByTestId('board-announcer')).toContainText('position')
+  // The card is rendered optimistically before the PATCH resolves. Wait for
+  // the completion toast, which is emitted after the workspace refresh, before
+  // asking for the reverse move; a still-pending card ignores the keypress.
+  await expect(page.getByText(/moved to Ready\./)).toBeVisible()
   await page.keyboard.press('Alt+ArrowLeft')
   await expect(boardColumn('backlog')).toContainText(STORY_TITLE)
+  // The reverse move must also settle before the card is selected: a stale
+  // revision would make the bulk move report a conflict.
+  await expect(page.getByText(/moved to Backlog\./)).toBeVisible()
 
   await cardByTitle(STORY_TITLE).getByRole('checkbox', { name: /Select/ }).check()
   await cardByTitle(SUBTASK_TITLE).getByRole('checkbox', { name: /Select/ }).check()
@@ -501,7 +522,7 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   await expect(bulkDialog).toBeVisible()
   await expect(bulkDialog).toContainText('2 moved')
   await expect(bulkDialog.getByTestId('bulk-move-results')).toContainText(STORY_TITLE)
-  await bulkDialog.getByRole('button', { name: 'Close' }).click()
+  await bulkDialog.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(bulkDialog).toBeHidden()
 
   await expectAccessible(page, 'board')
@@ -570,7 +591,11 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   // The focused runner opens from the run detail, records a step from the
   // keyboard and keeps the snapshot context visible.
   await detail.getByRole('button', { name: 'Open runner' }).click()
-  const runner = page.getByRole('dialog', { name: RUN_NAME })
+  const runner = page
+    .getByRole('dialog', { name: RUN_NAME })
+    // The read-only detail closes while the runner opens, so both dialogs
+    // briefly share the run name. The runner is the one with the step panel.
+    .filter({ has: page.getByTestId('runner-step') })
   await expect(runner).toBeVisible()
   await expect(runner.getByTestId('runner-step')).toContainText('Open checkout with a saved card selected.')
   const savedStep = page.waitForResponse(
@@ -745,10 +770,12 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   await expect(editFeatureDialog).toBeHidden()
 
   // -----------------------------------------------------------------------
-  // Deployment: real Argo CD Application -> read-only SPM projection.
+  // Deployment: Argo CD Application -> read-only SPM projection. The E2E stack
+  // serves the Argo CD API from a deterministic double; SPM's real client and
+  // delivery reconciler consume it.
   // -----------------------------------------------------------------------
   await openTab(page, 'delivery')
-  await createArgoApplication(request, appName, repoName, `spm-${RUN}`)
+  await createArgoApplication(request, appName, repoName, `spm-${RUN}`, mergeSHA)
   await waitForArgoHealthy(request, appName)
   await waitForDeployment(request, project.id, appName)
 
@@ -790,7 +817,10 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
 
   await openTab(page, 'board')
   await page.getByText(TASK_TITLE, { exact: true }).first().click()
-  const taskEditDialog = page.getByRole('dialog', { name: /New work item|Edit work item|.*Task/ })
+  const taskDrawer = page.getByRole('dialog', { name: TASK_TITLE })
+  await expect(taskDrawer).toBeVisible()
+  await taskDrawer.getByRole('button', { name: 'Edit', exact: true }).click()
+  const taskEditDialog = page.getByRole('dialog', { name: /· Task$/ })
   await taskEditDialog.locator('#item-sprint').selectOption({ label: SPRINT_NAME })
   await taskEditDialog.getByRole('button', { name: 'Save work item' }).click()
   await expect(taskEditDialog).toBeHidden()
@@ -846,7 +876,10 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
 
   await openTab(page, 'board')
   await page.getByText(BUG_TITLE, { exact: true }).first().click()
-  const bugEditDialog = page.getByRole('dialog', { name: /· Bug/ })
+  const bugDrawer = page.getByRole('dialog', { name: BUG_TITLE })
+  await expect(bugDrawer).toBeVisible()
+  await bugDrawer.getByRole('button', { name: 'Edit', exact: true }).click()
+  const bugEditDialog = page.getByRole('dialog', { name: /· Bug$/ })
   await expect(bugEditDialog).toBeVisible()
   for (const status of ['Triaged', 'In progress', 'Fixed', 'Verified', 'Closed']) {
     await bugEditDialog.getByRole('button', { name: new RegExp(`→ ${status}$`) }).click()
@@ -877,6 +910,7 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   await releaseRow.getByRole('button', { name: 'Mark released', exact: true }).click()
   await expect(releaseRow).toContainText('Released')
 
+  await openTab(page, 'reports')
   const downloadPromise = page.waitForEvent('download')
   await page.getByRole('button', { name: /Coverage CSV/ }).click()
   const download = await downloadPromise
@@ -887,13 +921,15 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   // -----------------------------------------------------------------------
   await openTab(page, 'code')
   await expect(page.getByRole('heading', { name: 'Code', exact: true })).toBeVisible()
-  await expect(page.getByText(repoName, { exact: true }).first()).toBeVisible()
+  const repoPicker = page.getByRole('combobox', { name: 'Repository' })
+  await expect(repoPicker.locator('option:checked')).toHaveText(repoName)
   await page.getByRole('button', { name: 'deploy', exact: true }).click()
   await expect(page.getByText('configmap.yaml', { exact: true })).toBeVisible()
   await page.getByText('configmap.yaml', { exact: true }).click()
   await expect(page.getByText(`SPM E2E delivery evidence ${RUN}`)).toBeVisible()
   await page.getByRole('button', { name: /^Branches/ }).click()
-  await expect(page.getByText(BRANCH_NAME, { exact: true })).toBeVisible()
+  const branchRow = page.locator(`[id="code-branch-${BRANCH_NAME}"]`)
+  await expect(branchRow).toBeVisible()
   await page.getByRole('button', { name: /^Commits/ }).click()
   await expect(page.getByText(`deploy: add Argo CD demo manifest ${RUN}`)).toBeVisible()
   await page.getByRole('button', { name: /^Pull requests/ }).click()
@@ -915,6 +951,8 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   await expect(page.getByText('0 gaps', { exact: true })).toBeVisible()
   await expectAccessible(page, 'traceability')
 
+  expect(expectedConsoleErrors, 'simulated 500 console logs').toHaveLength(1)
+  expect(expectedConflictErrors, 'duplicate-defect 409 console logs').toHaveLength(1)
   expect(browserErrors, `browser errors: ${browserErrors.join('\n')}`).toEqual([])
   expect(externalRequests, `external browser requests: ${externalRequests.join('\n')}`).toEqual([])
 })

@@ -170,21 +170,23 @@ and deprecation policy is in [`API.md`](API.md).
 
 ### 9.4 Not in the required gate
 
-These exist but run locally or manually today:
+These exist but are not required contexts:
 
-- Go integration tests in `api/tests/integration` (build tag `integration`), including PostgreSQL,
-  NATS, Gitea and SSE scenarios. Tracked as `QAT-02`.
-- Playwright end-to-end tests in `ui/e2e`, including axe accessibility checks. Tracked as `QAT-03`.
 - Running-stack health checks from `scripts/verify.ps1 -CheckStack`.
+- The 2,000-card board stress budget, which is hardware-sensitive. Run it with
+  `cd ui && npm run test:e2e:perf`.
+- A cross-browser and device E2E matrix (`GAP-43`).
 
-No document should claim these run on every PR until the workflows are added and required.
+Go integration tests (`Integration: real dependencies`) and Playwright with axe
+(`E2E: Playwright and axe`) are required pull-request contexts since `QAT-02`
+and `QAT-03`.
 
 ### 9.5 Phase-completion target
 
 A phase is complete only when its Docker build, automated API/UI tests and required E2E/integration
-coverage are green. Until `QAT-02` and `QAT-03` land, phase checkboxes in
-[`ENTERPRISE_SPEC.md`](ENTERPRISE_SPEC.md) mark implemented slices with code/test evidence, not
-fully gated phases.
+coverage are green. `QAT-02` and `QAT-03` provide the required integration and browser contexts;
+phase checkboxes in [`ENTERPRISE_SPEC.md`](ENTERPRISE_SPEC.md) mark implemented slices with
+code/test evidence and their remaining product gaps.
 
 ## 10. Release and versioning
 

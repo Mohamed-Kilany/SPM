@@ -81,7 +81,7 @@ imperative mood. Include the task ID in the PR body rather than stuffing it into
 
 ## Review and definition of done
 
-- The nine required contexts on the pull request are green.
+- Every required context on the pull request is green.
 - New behavior has tests in the same change; bug fixes include a regression test.
 - Documentation and `TASKS.md` evidence are updated when behavior or claims change.
 - No generated noise, dead code or unrelated formatting changes are included.
