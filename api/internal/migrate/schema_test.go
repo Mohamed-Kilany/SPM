@@ -51,8 +51,8 @@ func TestEmbeddedMigrationsAreUniqueAndOrdered(t *testing.T) {
 	if len(names) == 0 {
 		t.Fatal("no embedded migrations found")
 	}
-	if names[len(names)-1] != "024_ownership_transfers.sql" {
-		t.Fatalf("latest migration = %q, want 024_ownership_transfers.sql", names[len(names)-1])
+	if names[len(names)-1] != "025_webhook_hardening.sql" {
+		t.Fatalf("latest migration = %q, want 025_webhook_hardening.sql", names[len(names)-1])
 	}
 
 	seenVersions := map[string]string{}
@@ -587,6 +587,46 @@ func TestOwnershipTransferMigrationIsComplete(t *testing.T) {
 	}
 	if !strings.Contains(string(rollback), "DROP TABLE IF EXISTS ownership_transfers;") {
 		t.Error("rollback does not drop ownership_transfers")
+	}
+}
+
+func TestWebhookHardeningMigrationIsComplete(t *testing.T) {
+	forward := readMigration(t, "025_webhook_hardening.sql")
+	for _, fragment := range []string{
+		"ADD COLUMN IF NOT EXISTS webhook_token_previous VARCHAR(255)",
+		"ADD COLUMN IF NOT EXISTS webhook_token_previous_expires_at TIMESTAMPTZ",
+		"git_repositories_webhook_token_previous_idx",
+		"WHERE webhook_token_previous IS NOT NULL",
+		"DROP CONSTRAINT IF EXISTS webhook_deliveries_status_check",
+		"CHECK (status IN ('processing', 'completed', 'failed', 'dead'))",
+		"ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0",
+		"ADD COLUMN IF NOT EXISTS last_attempt_at TIMESTAMPTZ",
+		"ADD COLUMN IF NOT EXISTS event_id VARCHAR(255)",
+		"webhook_deliveries_status_idx",
+	} {
+		if !strings.Contains(forward, fragment) {
+			t.Errorf("025 is missing %q", fragment)
+		}
+	}
+
+	rollback, err := os.ReadFile("rollback/025_webhook_hardening.sql")
+	if err != nil {
+		t.Fatalf("read webhook hardening rollback companion: %v", err)
+	}
+	body := string(rollback)
+	for _, fragment := range []string{
+		"UPDATE webhook_deliveries SET status = 'failed' WHERE status = 'dead';",
+		"DROP INDEX IF EXISTS webhook_deliveries_status_idx;",
+		"DROP COLUMN IF EXISTS event_id;",
+		"DROP COLUMN IF EXISTS last_attempt_at;",
+		"DROP COLUMN IF EXISTS attempts;",
+		"DROP INDEX IF EXISTS git_repositories_webhook_token_previous_idx;",
+		"DROP COLUMN IF EXISTS webhook_token_previous_expires_at;",
+		"DROP COLUMN IF EXISTS webhook_token_previous;",
+	} {
+		if !strings.Contains(body, fragment) {
+			t.Errorf("025 rollback is missing %q", fragment)
+		}
 	}
 }
 

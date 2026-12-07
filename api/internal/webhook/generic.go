@@ -14,14 +14,17 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"spm-platform/api/internal/events"
+	"spm-platform/api/internal/metrics"
 )
 
 // GenericHandler normalizes Git, CI and CD deliveries from Gitea, GitHub,
 // GitLab, Bitbucket, Jenkins and generic automation. Repository-scoped
 // deliveries authenticate with the webhook token shown in the delivery tab.
 type GenericHandler struct {
-	db     *pgxpool.Pool
-	events *events.Client
+	db      *pgxpool.Pool
+	events  *events.Client
+	store   *Store
+	metrics *metrics.Registry
 }
 
 // NewGenericHandler creates a GenericHandler.
@@ -29,27 +32,108 @@ func NewGenericHandler(db *pgxpool.Pool, eventsClient *events.Client) *GenericHa
 	return &GenericHandler{db: db, events: eventsClient}
 }
 
+// SetStore attaches the delivery ledger used for replay protection and
+// dead-letter accounting.
+func (h *GenericHandler) SetStore(store *Store) {
+	h.store = store
+}
+
+// SetMetrics attaches webhook delivery metrics to the handler.
+func (h *GenericHandler) SetMetrics(registry *metrics.Registry) {
+	h.metrics = registry
+}
+
+// authorizeGeneric validates the replay window and the provider path parameter
+// before any payload work happens. The provider value is bounded because it is
+// used in the delivery key.
+func (h *GenericHandler) authorizeGeneric(c *gin.Context, started time.Time) (string, bool) {
+	if err := validateWebhookTimestamp(c.GetHeader("X-SPM-Timestamp"), time.Now()); err != nil {
+		h.rejectGeneric(c, started, "stale", http.StatusUnauthorized,
+			"STALE_WEBHOOK", "Webhook timestamp is missing or outside the accepted window")
+		return "", false
+	}
+	provider, ok := normalizeWebhookProvider(c.Param("provider"))
+	if !ok {
+		h.rejectGeneric(c, started, "rejected", http.StatusBadRequest,
+			"INVALID_PROVIDER", "Webhook provider must match [a-z0-9][a-z0-9_-]{0,31}")
+		return "", false
+	}
+	return provider, true
+}
+
+// claimGeneric takes ownership of a delivery after authentication so that only
+// authenticated providers can consume ledger rows.
+func (h *GenericHandler) claimGeneric(c *gin.Context, endpoint, provider string, payload map[string]interface{}, body []byte, started time.Time) (string, bool) {
+	deliveryID := genericDeliveryID(c, provider, body)
+	claimed, err := h.store.ClaimEvent(c.Request.Context(), "generic", deliveryID,
+		genericEventID(endpoint, provider, payload))
+	if err != nil {
+		h.rejectGeneric(c, started, "failed", http.StatusInternalServerError,
+			"INTERNAL_ERROR", "Failed to claim webhook delivery")
+		return "", false
+	}
+	if !claimed {
+		observeWebhook(h.metrics, "generic", "duplicate", started)
+		c.JSON(http.StatusOK, gin.H{"status": "duplicate"})
+		return "", false
+	}
+	return deliveryID, true
+}
+
+// completeGeneric records the terminal outcome of a claimed delivery.
+func (h *GenericHandler) completeGeneric(c *gin.Context, deliveryID string, processErr error, started time.Time) bool {
+	ctx := c.Request.Context()
+	if processErr != nil {
+		_ = h.store.Release(ctx, "generic", deliveryID, processErr)
+		h.rejectGeneric(c, started, "failed", http.StatusInternalServerError, "INTERNAL_ERROR", processErr.Error())
+		return false
+	}
+	if err := h.store.Complete(ctx, "generic", deliveryID); err != nil {
+		h.rejectGeneric(c, started, "failed", http.StatusInternalServerError,
+			"INTERNAL_ERROR", "Failed to record webhook completion")
+		return false
+	}
+	return true
+}
+
+func (h *GenericHandler) rejectGeneric(c *gin.Context, started time.Time, result string, status int, code, message string) {
+	observeWebhook(h.metrics, "generic", result, started)
+	apiError(c, status, code, message)
+}
+
 // HandleGit handles POST /webhooks/git/:provider.
 func (h *GenericHandler) HandleGit(c *gin.Context) {
-	payload, body, ok := readGenericPayload(c)
+	started := time.Now()
+	provider, ok := h.authorizeGeneric(c, started)
 	if !ok {
 		return
 	}
-	provider := strings.ToLower(strings.TrimSpace(c.Param("provider")))
+	payload, body, ok := readGenericPayload(c)
+	if !ok {
+		observeWebhook(h.metrics, "generic", "rejected", started)
+		return
+	}
 	token := genericWebhookToken(c)
 	if token == "" {
-		apiError(c, http.StatusUnauthorized, "UNAUTHORIZED", "A repository webhook token is required")
+		h.rejectGeneric(c, started, "rejected", http.StatusUnauthorized,
+			"UNAUTHORIZED", "A repository webhook token is required")
 		return
 	}
 	repo, err := resolveWorkspaceRepo(c.Request.Context(), h.db, provider, repoNames(payload), token)
 	if err != nil {
-		apiError(c, http.StatusUnauthorized, "UNAUTHORIZED", "Unknown repository or invalid webhook token")
+		h.rejectGeneric(c, started, "rejected", http.StatusUnauthorized,
+			"UNAUTHORIZED", "Unknown repository or invalid webhook token")
 		return
 	}
 	if err := ensurePayloadScope(payload, repo, deliveryAppName(payload)); err != nil {
-		apiError(c, http.StatusForbidden, "PROJECT_MISMATCH", err.Error())
+		h.rejectGeneric(c, started, "rejected", http.StatusForbidden, "PROJECT_MISMATCH", err.Error())
 		return
 	}
+	deliveryID, ok := h.claimGeneric(c, "git", provider, payload, body, started)
+	if !ok {
+		return
+	}
+
 	eventType := strings.ToLower(firstNonEmpty(
 		c.GetHeader("X-GitHub-Event"), c.GetHeader("X-Gitlab-Event"), c.GetHeader("X-Gitea-Event"),
 		c.GetHeader("X-Event-Key"), getString(payload, "event"), getString(payload, "event_type"),
@@ -57,16 +141,14 @@ func (h *GenericHandler) HandleGit(c *gin.Context) {
 	))
 	if strings.Contains(eventType, "pull") || strings.Contains(eventType, "merge_request") ||
 		payload["pull_request"] != nil || payload["merge_request"] != nil || payload["object_attributes"] != nil {
-		if err := h.syncGitPullRequest(c, repo, payload); err != nil {
-			apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
-			return
-		}
+		err = h.syncGitPullRequest(c, repo, payload)
 	} else {
-		if err := h.syncGitPush(c, repo, payload); err != nil {
-			apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
-			return
-		}
+		err = h.syncGitPush(c, repo, payload)
 	}
+	if !h.completeGeneric(c, deliveryID, err, started) {
+		return
+	}
+	observeWebhook(h.metrics, "generic", "accepted", started)
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "repository_id": repo.RepositoryID, "project_id": repo.ProjectID, "bytes": len(body)})
 }
 
@@ -135,23 +217,34 @@ func (h *GenericHandler) syncGitPullRequest(c *gin.Context, repo workspaceRepo, 
 
 // HandleCI handles POST /webhooks/ci/:provider.
 func (h *GenericHandler) HandleCI(c *gin.Context) {
-	payload, _, ok := readGenericPayload(c)
+	started := time.Now()
+	provider, ok := h.authorizeGeneric(c, started)
 	if !ok {
 		return
 	}
-	provider := strings.ToLower(strings.TrimSpace(c.Param("provider")))
+	payload, body, ok := readGenericPayload(c)
+	if !ok {
+		observeWebhook(h.metrics, "generic", "rejected", started)
+		return
+	}
 	token := genericWebhookToken(c)
 	if token == "" {
-		apiError(c, http.StatusUnauthorized, "UNAUTHORIZED", "A repository webhook token is required")
+		h.rejectGeneric(c, started, "rejected", http.StatusUnauthorized,
+			"UNAUTHORIZED", "A repository webhook token is required")
 		return
 	}
 	repo, err := resolveWorkspaceRepo(c.Request.Context(), h.db, provider, repoNames(payload), token)
 	if err != nil {
-		apiError(c, http.StatusUnauthorized, "UNAUTHORIZED", "Unknown repository or invalid webhook token")
+		h.rejectGeneric(c, started, "rejected", http.StatusUnauthorized,
+			"UNAUTHORIZED", "Unknown repository or invalid webhook token")
 		return
 	}
 	if err := ensurePayloadScope(payload, repo, deliveryAppName(payload)); err != nil {
-		apiError(c, http.StatusForbidden, "PROJECT_MISMATCH", err.Error())
+		h.rejectGeneric(c, started, "rejected", http.StatusForbidden, "PROJECT_MISMATCH", err.Error())
+		return
+	}
+	deliveryID, ok := h.claimGeneric(c, "ci", provider, payload, body, started)
+	if !ok {
 		return
 	}
 	run := firstMap(payload, "workflow_run", "build", "run", "pipeline")
@@ -179,10 +272,10 @@ func (h *GenericHandler) HandleCI(c *gin.Context) {
 		ExternalID: externalID, Number: number, LogsURL: logsURL, Provider: provider,
 		Metadata: map[string]interface{}{"event": getString(payload, "event"), "name": getString(run, "name")},
 	})
-	if err != nil {
-		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+	if !h.completeGeneric(c, deliveryID, err, started) {
 		return
 	}
+	observeWebhook(h.metrics, "generic", "accepted", started)
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "build_id": buildID, "project_id": repo.ProjectID})
 }
 
@@ -190,24 +283,35 @@ func (h *GenericHandler) HandleCI(c *gin.Context) {
 // authority: it resolves the project, and a payload that names a different
 // project or application is rejected rather than redirecting the observation.
 func (h *GenericHandler) HandleCD(c *gin.Context) {
-	payload, _, ok := readGenericPayload(c)
+	started := time.Now()
+	provider, ok := h.authorizeGeneric(c, started)
 	if !ok {
 		return
 	}
-	provider := strings.ToLower(strings.TrimSpace(c.Param("provider")))
+	payload, body, ok := readGenericPayload(c)
+	if !ok {
+		observeWebhook(h.metrics, "generic", "rejected", started)
+		return
+	}
 	token := genericWebhookToken(c)
 	if token == "" {
-		apiError(c, http.StatusUnauthorized, "UNAUTHORIZED", "A repository webhook token is required")
+		h.rejectGeneric(c, started, "rejected", http.StatusUnauthorized,
+			"UNAUTHORIZED", "A repository webhook token is required")
 		return
 	}
 	repo, err := resolveWorkspaceRepo(c.Request.Context(), h.db, provider, repoNames(payload), token)
 	if err != nil {
-		apiError(c, http.StatusUnauthorized, "UNAUTHORIZED", "Unknown repository or invalid webhook token")
+		h.rejectGeneric(c, started, "rejected", http.StatusUnauthorized,
+			"UNAUTHORIZED", "Unknown repository or invalid webhook token")
 		return
 	}
 	appName := deliveryAppName(payload)
 	if err := ensurePayloadScope(payload, repo, appName); err != nil {
-		apiError(c, http.StatusForbidden, "PROJECT_MISMATCH", err.Error())
+		h.rejectGeneric(c, started, "rejected", http.StatusForbidden, "PROJECT_MISMATCH", err.Error())
+		return
+	}
+	deliveryID, ok := h.claimGeneric(c, "cd", provider, payload, body, started)
+	if !ok {
 		return
 	}
 	if appName == "" {
@@ -240,9 +344,15 @@ func (h *GenericHandler) HandleCD(c *gin.Context) {
 		Message: getString(payload, "message"), Details: map[string]interface{}{"source": provider},
 	})
 	if err != nil {
+		_ = h.store.Release(c.Request.Context(), "generic", deliveryID, err)
+		observeWebhook(h.metrics, "generic", "failed", started)
 		apiError(c, http.StatusUnprocessableEntity, "CD_SYNC_FAILED", err.Error())
 		return
 	}
+	if !h.completeGeneric(c, deliveryID, nil, started) {
+		return
+	}
+	observeWebhook(h.metrics, "generic", "accepted", started)
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "deployment_id": deploymentID})
 }
 

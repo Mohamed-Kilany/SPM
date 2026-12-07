@@ -59,6 +59,7 @@ type Handlers struct {
 	GiteaWebhook     *webhook.GiteaHandler
 	ArgoWebhook      *webhook.ArgoCDHandler
 	GenericWebhook   *webhook.GenericHandler
+	WebhookAdmin     *webhook.WebhookAdmin
 	SSEManager       *sse.Manager
 	TicketStore      *auth.TicketStore
 	Sessions         *auth.SessionStore
@@ -160,6 +161,8 @@ func Register(r *gin.Engine, h Handlers) {
 			admin.GET("/audit/events/:auditId", h.Audit.Get)
 			admin.GET("/audit/export", h.Audit.Export)
 			admin.GET("/audit/verify", h.Audit.Verify)
+			admin.GET("/webhook-deliveries", h.WebhookAdmin.List)
+			admin.POST("/webhook-deliveries/:source/:deliveryId/requeue", h.WebhookAdmin.Requeue)
 		}
 
 		v1.GET("/projects", h.Project.List)
@@ -301,6 +304,7 @@ func Register(r *gin.Engine, h Handlers) {
 		// never edited through the SPM API.
 		project(http.MethodPost, "/repositories", auth.CapCodeWrite, h.Workspace.CreateRepository)
 		project(http.MethodPost, "/repositories/:repoId/provision", auth.CapCodeWrite, h.Workspace.ProvisionRepository)
+		project(http.MethodPost, "/repositories/:repoId/webhook-token/rotate", auth.CapCodeWrite, h.Workspace.RotateRepositoryWebhookToken)
 		project(http.MethodPost, "/branches", auth.CapCodeWrite, h.Workspace.CreateBranch)
 		project(http.MethodPost, "/pull-requests", auth.CapCodeWrite, h.Workspace.CreatePullRequest)
 		project(http.MethodPut, "/pull-requests/:prId", auth.CapCodeWrite, h.Workspace.UpdatePullRequest)

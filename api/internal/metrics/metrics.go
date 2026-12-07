@@ -54,6 +54,9 @@ type Registry struct {
 
 	testRunCompletions *prometheus.CounterVec
 
+	webhookDeliveries      *prometheus.CounterVec
+	webhookDeliveryLatency *prometheus.HistogramVec
+
 	auditWrites            *prometheus.CounterVec
 	auditWriteDuration     prometheus.Histogram
 	auditChainValid        prometheus.Gauge
@@ -149,6 +152,15 @@ func New(info BuildInfo) *Registry {
 			Name: "spm_test_runs_completed_total",
 			Help: "Completed test runs by outcome: passed, failed or incomplete.",
 		}, []string{"outcome"}),
+		webhookDeliveries: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "spm_webhook_deliveries_total",
+			Help: "Inbound webhook deliveries by source and bounded outcome.",
+		}, []string{"source", "result"}),
+		webhookDeliveryLatency: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "spm_webhook_delivery_duration_seconds",
+			Help:    "Inbound webhook processing latency by source.",
+			Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30},
+		}, []string{"source"}),
 		auditWrites: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "spm_audit_writes_total",
 			Help: "Audit log writes by outcome.",
@@ -215,6 +227,8 @@ func New(info BuildInfo) *Registry {
 		metrics.planningConflicts,
 		metrics.boardMoveFailures,
 		metrics.testRunCompletions,
+		metrics.webhookDeliveries,
+		metrics.webhookDeliveryLatency,
 		metrics.auditWrites,
 		metrics.auditWriteDuration,
 		metrics.auditChainValid,
@@ -371,6 +385,16 @@ func (r *Registry) ObserveTestRunCompleted(outcome string) {
 		outcome = "incomplete"
 	}
 	r.testRunCompletions.WithLabelValues(outcome).Inc()
+}
+
+// ObserveWebhookDelivery records one inbound webhook outcome. The source and
+// result labels are bounded enumerations supplied by the webhook package.
+func (r *Registry) ObserveWebhookDelivery(source, result string, elapsed time.Duration) {
+	if r == nil {
+		return
+	}
+	r.webhookDeliveries.WithLabelValues(source, result).Inc()
+	r.webhookDeliveryLatency.WithLabelValues(source).Observe(elapsed.Seconds())
 }
 
 // ObserveAuditWrite records one audit persistence attempt.

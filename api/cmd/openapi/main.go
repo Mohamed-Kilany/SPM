@@ -756,6 +756,49 @@ properties:
   provider: { type: string, enum: [gitea, github, gitlab, bitbucket] }
   default_branch: { type: string }
   description: { type: string }`,
+	"WebhookTokenRotationInput": `type: object
+properties:
+  overlap_seconds:
+    type: integer
+    minimum: 0
+    maximum: 604800
+    default: 86400
+    description: Seconds the previous token remains valid. Zero revokes it immediately.`,
+	"WebhookTokenRotation": `type: object
+required: [id, webhook_token, webhook_url]
+properties:
+  id: { type: string, format: uuid }
+  webhook_token: { type: string, description: 'New token, returned only once.' }
+  webhook_url: { type: string }
+  previous_token_expires_at: { type: string, format: date-time, description: Present while an overlap window is open. }`,
+	"WebhookDelivery": `type: object
+required: [source, delivery_id, status, attempts, received_at]
+properties:
+  source: { type: string, enum: [gitea, argocd, generic] }
+  delivery_id: { type: string }
+  event_id: { type: string }
+  status: { type: string, enum: [processing, completed, failed, dead] }
+  attempts: { type: integer, minimum: 0 }
+  received_at: { type: string, format: date-time }
+  completed_at: { type: string, format: date-time }
+  last_attempt_at: { type: string, format: date-time }
+  error: { type: string }
+  retryable: { type: boolean }`,
+	"WebhookDeliveryPage": `type: object
+properties:
+  deliveries:
+    type: array
+    items:
+      $ref: '#/components/schemas/WebhookDelivery'
+  next_cursor: { type: string }`,
+	"WebhookDeliveryRequeueResult": `type: object
+required: [source, delivery_id, status, attempts, requeued]
+properties:
+  source: { type: string }
+  delivery_id: { type: string }
+  status: { type: string }
+  attempts: { type: integer }
+  requeued: { type: boolean }`,
 	"EnvironmentInput": `type: object
 required: [name, type]
 properties:
@@ -1687,6 +1730,8 @@ func successCode(method, path string) string {
 			strings.HasSuffix(path, "/ai/ask"),
 			strings.HasSuffix(path, "/provision"),
 			strings.HasSuffix(path, "/watch"),
+			strings.HasSuffix(path, "/webhook-token/rotate"),
+			strings.HasSuffix(path, "/requeue"),
 			strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/merge"),
 			strings.Contains(path, "/test-plans/") && strings.HasSuffix(path, "/cases"),
 			strings.HasSuffix(path, "/test-runs/{runId}/bugs"):
@@ -1733,6 +1778,9 @@ func errorCodes(route server.Route, path string) []string {
 	if strings.Contains(path, "/ownership-transfers/") {
 		codes = appendUnique(codes, "409")
 	}
+	if strings.HasSuffix(path, "/requeue") {
+		codes = appendUnique(codes, "409")
+	}
 	if isRevisionedMutation(route.Method, path) || isLifecycleMutation(route.Method, path) || isTestManagementMutation(route.Method, path) {
 		codes = appendUnique(codes, "400", "409", "428")
 	}
@@ -1768,9 +1816,12 @@ func requestSchema(method, path string) string {
 	}
 	switch {
 	case strings.HasSuffix(path, "/provision"),
+		strings.HasSuffix(path, "/requeue"),
 		strings.HasSuffix(path, "/auth/logout"),
 		strings.HasSuffix(path, "/auth/sessions/revoke-others"):
 		return ""
+	case strings.HasSuffix(path, "/webhook-token/rotate"):
+		return "WebhookTokenRotationInput"
 	case strings.HasSuffix(path, "/auth/stream-ticket"):
 		return "StreamTicketInput"
 	case strings.HasSuffix(path, "/auth/login"):
@@ -2002,6 +2053,12 @@ func successSchema(method, path string) string {
 		return "AuditEvent"
 	case strings.HasSuffix(path, "/admin/audit/verify"):
 		return "AuditVerification"
+	case strings.HasSuffix(path, "/admin/webhook-deliveries"):
+		return "WebhookDeliveryPage"
+	case strings.HasSuffix(path, "/webhook-deliveries/{source}/{deliveryId}/requeue"):
+		return "WebhookDeliveryRequeueResult"
+	case strings.HasSuffix(path, "/webhook-token/rotate"):
+		return "WebhookTokenRotation"
 	case strings.HasSuffix(path, "/admin/users"), strings.HasSuffix(path, "/users"):
 		return "User"
 	case strings.HasSuffix(path, "/search"):
@@ -2081,6 +2138,8 @@ var summaryOverrides = map[string]string{
 	"GET /api/v1/admin/audit/events/{auditId}":                                                      "Get an audit event",
 	"GET /api/v1/admin/audit/export":                                                                "Export audit events",
 	"GET /api/v1/admin/audit/verify":                                                                "Verify the audit hash chain",
+	"GET /api/v1/admin/webhook-deliveries":                                                          "List webhook deliveries",
+	"POST /api/v1/admin/webhook-deliveries/{source}/{deliveryId}/requeue":                           "Requeue a failed webhook delivery",
 	"GET /api/v1/projects":                                                                          "List projects",
 	"POST /api/v1/projects":                                                                         "Create a project",
 	"GET /api/v1/projects/{id}":                                                                     "Get a project",
@@ -2109,6 +2168,7 @@ var summaryOverrides = map[string]string{
 	"GET /api/v1/projects/{id}/ai/insights":                                                         "Get AI insights",
 	"POST /api/v1/projects/{id}/pull-requests/{prId}/merge":                                         "Merge a pull request",
 	"POST /api/v1/projects/{id}/repositories/{repoId}/provision":                                    "Provision a repository",
+	"POST /api/v1/projects/{id}/repositories/{repoId}/webhook-token/rotate":                         "Rotate a repository webhook token",
 	"POST /api/v1/projects/{id}/test-runs/import":                                                   "Import test results",
 	"POST /api/v1/projects/{id}/repositories":                                                       "Create a repository",
 	"POST /api/v1/projects/{id}/branches":                                                           "Create a branch",

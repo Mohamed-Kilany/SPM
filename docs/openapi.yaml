@@ -280,6 +280,53 @@ paths:
           in: path
           required: true
           schema: {type: string}
+  /api/v1/admin/webhook-deliveries:
+    get:
+      tags: ["Admin"]
+      summary: "List webhook deliveries"
+      operationId: get_api_v1_admin_webhook_deliveries
+      x-spm-auth: admin
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookDeliveryPage'
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/v1/admin/webhook-deliveries/{source}/{deliveryId}/requeue:
+    post:
+      tags: ["Admin"]
+      summary: "Requeue a failed webhook delivery"
+      operationId: post_api_v1_admin_webhook_deliveries_source_deliveryId_requeue
+      x-spm-auth: admin
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookDeliveryRequeueResult'
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      parameters:
+        - name: "source"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "deliveryId"
+          in: path
+          required: true
+          schema: {type: string}
   /api/v1/auth/login:
     post:
       tags: ["Auth"]
@@ -2449,6 +2496,42 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "repoId"
+          in: path
+          required: true
+          schema: {type: string}
+  /api/v1/projects/{id}/repositories/{repoId}/webhook-token/rotate:
+    post:
+      tags: ["Code"]
+      summary: "Rotate a repository webhook token"
+      operationId: post_api_v1_projects_id_repositories_repoId_webhook_token_rotate
+      x-spm-auth: project-write
+      x-spm-capability: code.write
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookTokenRotation'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookTokenRotationInput'
       parameters:
         - name: "id"
           in: path
@@ -6007,3 +6090,51 @@ components:
       properties:
         project_id: {type: string, format: uuid}
       description: The ticket is single-use and valid only for this project's stream.
+    WebhookDelivery:
+      type: object
+      required: [source, delivery_id, status, attempts, received_at]
+      properties:
+        source: {type: string, enum: [gitea, argocd, generic]}
+        delivery_id: {type: string}
+        event_id: {type: string}
+        status: {type: string, enum: [processing, completed, failed, dead]}
+        attempts: {type: integer, minimum: 0}
+        received_at: {type: string, format: date-time}
+        completed_at: {type: string, format: date-time}
+        last_attempt_at: {type: string, format: date-time}
+        error: {type: string}
+        retryable: {type: boolean}
+    WebhookDeliveryPage:
+      type: object
+      properties:
+        deliveries:
+          type: array
+          items:
+            $ref: '#/components/schemas/WebhookDelivery'
+        next_cursor: {type: string}
+    WebhookDeliveryRequeueResult:
+      type: object
+      required: [source, delivery_id, status, attempts, requeued]
+      properties:
+        source: {type: string}
+        delivery_id: {type: string}
+        status: {type: string}
+        attempts: {type: integer}
+        requeued: {type: boolean}
+    WebhookTokenRotation:
+      type: object
+      required: [id, webhook_token, webhook_url]
+      properties:
+        id: {type: string, format: uuid}
+        webhook_token: {type: string, description: 'New token, returned only once.'}
+        webhook_url: {type: string}
+        previous_token_expires_at: {type: string, format: date-time, description: Present while an overlap window is open.}
+    WebhookTokenRotationInput:
+      type: object
+      properties:
+        overlap_seconds:
+          type: integer
+          minimum: 0
+          maximum: 604800
+          default: 86400
+          description: Seconds the previous token remains valid. Zero revokes it immediately.
