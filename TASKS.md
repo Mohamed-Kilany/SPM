@@ -4463,7 +4463,7 @@ its loading, empty, error, partial, permission-denied and responsive states exis
   regression section.
 
 #### QAT-08 · Test data factories and deterministic fixtures
-- **Status:** IN PROGRESS · **Priority:** P1 · **Estimate:** M · **Branch:** `test/data-factories`
+- **Status:** DONE · **Priority:** P1 · **Estimate:** M · **Branch:** `test/data-factories`
 - **Depends on:** QAT-02
 - **Scope:** Build factories/fixtures for users, projects, planning, tests, code, builds and
   deployments with deterministic seeds, cleanup and no production data.
@@ -4480,9 +4480,15 @@ its loading, empty, error, partial, permission-denied and responsive states exis
   and traceability run end to end. `api/tests/integration/factory_test.go` covers one-call artifact
   completeness, the `/auth/me` capability matrix plus representative handler denials, seed
   reproducibility, scoped cleanup, synthetic/PII policy and parallel cross-project isolation.
-  Local `gofmt` and `go vet -tags integration ./tests/integration/` pass; the
-  `Integration: real dependencies` job remains the runtime authority and this card stays IN
-  PROGRESS until its required contexts are green.
+  Local `gofmt`, `go build ./...`, `go vet -tags integration ./tests/integration/`, the server
+  rate-limit tests, `docker compose -f docker-compose.test.yml config` and `git diff --check`
+  pass. The final code head `d3ce5ea` passed all 11 required contexts in run
+  [47797362752](https://github.com/Mohamed-Kilany/SPM/actions/runs/47797362752):
+  `Go: fmt, vet, test, build` in 2m0s, `UI: typecheck, test, build` in 26s,
+  `Integration: real dependencies` in 2m56s and `E2E: Playwright and axe` in 5m47s, with CodeQL,
+  dependency review, Compose, images and pytest green. The gate exposed a missing suite revision
+  (`428 REVISION_REQUIRED`) and a shared-IP login budget (`429` in later session tests), both fixed
+  before the green run. Merged as PR #81.
 - **Docs/telemetry:** `docs/TEST-DATA.md` documents the factory API, `SPM_TEST_SEED`,
   `SPM_TEST_RUN_ID`, `SPM_TEST_KEEP_DATA`, role fixtures, cleanup safety, PII policy and parallel
   use.
@@ -5515,8 +5521,8 @@ labels must exist in the repository.
 | 6 — Search and analytics | `SRH`, `ANL` | 11 | 0 | 0 | 11 |
 | 7 — AI | `AI` | 9 | 0 | 0 | 9 |
 | 8 - Observability and operations | `OBS`, `OPS` | 20 | 3 | 0 | 17 |
-| 9 — Quality and certification | `QAT` | 10 | 3 | 1 | 6 |
-| **Total** | - | **128** | **30** | **1** | **97** |
+| 9 - Quality and certification | `QAT` | 10 | 4 | 0 | 6 |
+| **Total** | - | **128** | **31** | **0** | **97** |
 
 ### C.2 Card index by phase
 
@@ -5584,6 +5590,7 @@ labels must exist in the repository.
 | 2026-11-30 | Closed OPS-13: project-bound single-use stream tickets, repository-token webhooks with payload-mismatch rejection, Argo application-name resolution, archived-project search exclusion and the real-database isolation suite are all green. The final code head `901bde8` passed all 11 required contexts in run [46484269709](https://github.com/Mohamed-Kilany/SPM/actions/runs/46484269709): `Integration: real dependencies` in 3m12s and `E2E: Playwright and axe` in 6m8s. The gate exposed and fixed a test-case `tags` NULL insert, a workspace refresh that could hand a completed board move a pre-move snapshot, and login-limiter exhaustion in the integration suite. Merged as PR #73 after all required checks passed | Maintainer |
 | 2026-11-30 | Advanced QAT-07 (in progress): bound the real router in tests to reject anonymous access on every non-public route, pinned the exact public allowlist, proved admin/member and project-creation role gates, rejected query/cookie/alternate-header/Basic/wrong-secret credentials, verified no CORS reflection, and added behavioral `429` tests for login, search and a webhook budget shared across all five provider routes. Added search and webhook API rate limits, repository-name validation and escaped Git outbound paths, the UI XSS suite for descriptions/comments/filenames/AI output with a raw-HTML sink guard, and integration replay/no-cookie/secret-leak tests. Extended `isolation_test.go` to comments, labels, custom fields, saved filters and links. Added `docs/SECURITY-TESTING.md` and the `SECURITY.md` regression section; self-approval remains deferred to `GOV-03`/`COD-03` and is not claimed. Local gates pass; the card stays IN PROGRESS until the PR's required contexts are green | Maintainer |
 | 2026-11-30 | Closed QAT-07: the real-router authorization suite, header-only/CSRF checks, capability and admin gates, IDOR coverage extended to comments/labels/custom fields/saved filters/links, XSS rendering and raw-HTML sink guards, API rate limits for search and webhooks, webhook replay/no-cookie/secret-leak tests and the SSRF path boundary are all green. The final code head `a901494` passed all required contexts in run [46495030537](https://github.com/Mohamed-Kilany/SPM/actions/runs/46495030537): `Go: fmt, vet, test, build` in 2m34s, `UI: typecheck, test, build` in 31s, `Integration: real dependencies` in 2m40s and `E2E: Playwright and axe` in 4m58s, with CodeQL, dependency review, Compose, images and pytest green. The gate exposed a private saved-filter fixture and a single-occurrence `replace` in the XSS guard, both fixed before the green run. Merged as PR #74. Self-approval coverage remains with `GOV-03`/`COD-03` and is not claimed | Maintainer |
+| 2026-12-07 | Closed QAT-08: deterministic test data factories now create an isolated project, six role fixtures and a complete planning/test/code/build/deployment graph in one call, with seed-derived content, signed CI/CD webhooks, scoped automatic cleanup and a parallel-isolation proof. The final code head `d3ce5ea` passed all 11 required contexts in run [47797362752](https://github.com/Mohamed-Kilany/SPM/actions/runs/47797362752): `Go: fmt, vet, test, build` in 2m0s, `UI: typecheck, test, build` in 26s, `Integration: real dependencies` in 2m56s and `E2E: Playwright and axe` in 5m47s, with CodeQL, dependency review, Compose, images and pytest green. The gate exposed a missing suite revision and a shared-IP login budget; the factory now sends the suite revision and the integration stack raises `SPM_LOGIN_RATE_LIMIT` to 300 while production keeps 30. Merged as PR #81 | Maintainer |
 
 > **Maintenance rule:** when a task moves to `DONE`, update its card status, the totals in
 > C.1, and (if a P0) mark it closed in C.3 in the same PR. `TASKS.md` is reviewed at every
