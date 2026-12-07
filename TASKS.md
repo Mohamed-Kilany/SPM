@@ -3586,19 +3586,45 @@ its loading, empty, error, partial, permission-denied and responsive states exis
 - **Docs/telemetry:** Code search index/runbook.
 
 #### COD-08 · Webhook signature, replay and idempotency hardening
-- **Status:** TODO · **Priority:** P1 · **Estimate:** M · **Branch:** `feature/webhook-hardening`
+- **Status:** DONE · **Priority:** P1 · **Estimate:** M · **Branch:** `feature/webhook-hardening`
 - **Depends on:** GOV-01
 - **Scope:** Enforce HMAC/bearer verification with constant-time comparison, timestamp/replay
   windows, idempotency keys, delivery deduplication, signature rotation and dead-letter
   handling for Gitea, Argo CD and generic providers.
 - **Acceptance criteria:**
-  - [ ] Invalid/missing signatures are rejected and rate-limited.
-  - [ ] Replayed deliveries are ignored or return the original result.
-  - [ ] Duplicate event IDs do not create duplicate builds/deployments.
-  - [ ] Secret rotation supports an overlap window.
-  - [ ] Failed deliveries are visible, retryable and audited.
-- **Tests/evidence:** Signature/replay/idempotency tests, rotation test, DLQ test.
-- **Docs/telemetry:** Webhook security runbook + delivery metrics.
+  - [x] Invalid/missing signatures are rejected and rate-limited.
+  - [x] Replayed deliveries are ignored or return the original result.
+  - [x] Duplicate event IDs do not create duplicate builds/deployments.
+  - [x] Secret rotation supports an overlap window.
+  - [x] Failed deliveries are visible, retryable and audited.
+- **Tests/evidence:** `webhook_deliveries` is a durable claim/complete ledger keyed by the provider
+  delivery header, extended by migration `025` with `attempts`, `last_attempt_at`, `event_id` and a
+  `dead` state. Completed replays return `200 {"status":"duplicate"}`; a crashed `processing` claim
+  older than five minutes is reclaimable; failed deliveries move to `dead` after
+  `SPM_WEBHOOK_MAX_ATTEMPTS`. An optional `X-SPM-Timestamp` replay window (300 seconds by default,
+  `SPM_WEBHOOK_REQUIRE_TIMESTAMP` makes it mandatory) rejects skew with `401 STALE_WEBHOOK`.
+  Repository rotation via `POST /projects/{id}/repositories/{repoId}/webhook-token/rotate` keeps the
+  previous token valid for a bounded `0..604800`-second overlap; shared Gitea/Argo CD secrets gain
+  `*_PREVIOUS` fallbacks. All comparisons are constant time and empty secrets never authenticate.
+  Administrators list failed/dead deliveries with keyset pagination and requeue them through audited
+  endpoints. `api/internal/webhook/security_test.go` covers the timestamp window, token edge cases,
+  overlap expiry, delivery-id hashing, provider validation, event identity, cursor round-trip and
+  HMAC handling; `api/tests/integration/webhook_hardening_test.go` proves stale rejection, rotation
+  overlap and expiry, no duplicate builds or deployments under replayed deliveries, and failed
+  delivery visibility, requeue and audit against real PostgreSQL/NATS. Local `gofmt`,
+  `go vet ./...`, `go test ./...`, targeted `go test -race`, OpenAPI `-check`, Redocly lint and
+  `docker compose config` for both compose files pass. The final code head `2829e39` passed all 11
+  required contexts in run
+  [47804817111](https://github.com/Mohamed-Kilany/SPM/actions/runs/47804817111):
+  `Go: fmt, vet, test, build` in 2m32s, `UI: typecheck, test, build` in 36s,
+  `Integration: real dependencies` in 3m44s and `E2E: Playwright and axe` in 5m53s, with CodeQL run
+  [47804817223](https://github.com/Mohamed-Kilany/SPM/actions/runs/47804817223), dependency review,
+  Compose, images and pytest green. The first gate exposed a misformatted `workspace_sync.go` and an
+  unquoted OpenAPI description, both fixed before the green run. Merged as PR #82.
+- **Docs/telemetry:** `docs/WEBHOOK-SECURITY.md` is the rotation, replay-window and dead-letter
+  runbook; `docs/OBSERVABILITY.md` documents `spm_webhook_deliveries_total{source,result}` and
+  `spm_webhook_delivery_duration_seconds{source}` with bounded labels, and
+  `docs/SECURITY-TESTING.md` maps the regression coverage.
 
 #### DEL-01 · Gitea Actions ingestion and build evidence
 - **Status:** TODO · **Priority:** P1 · **Estimate:** L · **Branch:** `feature/delivery-gitea-actions`
@@ -5517,12 +5543,12 @@ labels must exist in the repository.
 | 2 — Design system and shell | `UX` | 16 | 0 | 0 | 16 |
 | 3 — Screen redesigns | `UI` | 16 | 0 | 0 | 16 |
 | 4 - Planning, board, test depth | `PLN`, `BRD`, `TST` | 13 | 11 | 0 | 2 |
-| 5 — Code and delivery | `COD`, `DEL` | 12 | 0 | 0 | 12 |
+| 5 — Code and delivery | `COD`, `DEL` | 12 | 1 | 0 | 11 |
 | 6 — Search and analytics | `SRH`, `ANL` | 11 | 0 | 0 | 11 |
 | 7 — AI | `AI` | 9 | 0 | 0 | 9 |
 | 8 - Observability and operations | `OBS`, `OPS` | 20 | 3 | 0 | 17 |
 | 9 - Quality and certification | `QAT` | 10 | 4 | 0 | 6 |
-| **Total** | - | **128** | **31** | **0** | **97** |
+| **Total** | - | **128** | **32** | **0** | **96** |
 
 ### C.2 Card index by phase
 
@@ -5591,6 +5617,7 @@ labels must exist in the repository.
 | 2026-11-30 | Advanced QAT-07 (in progress): bound the real router in tests to reject anonymous access on every non-public route, pinned the exact public allowlist, proved admin/member and project-creation role gates, rejected query/cookie/alternate-header/Basic/wrong-secret credentials, verified no CORS reflection, and added behavioral `429` tests for login, search and a webhook budget shared across all five provider routes. Added search and webhook API rate limits, repository-name validation and escaped Git outbound paths, the UI XSS suite for descriptions/comments/filenames/AI output with a raw-HTML sink guard, and integration replay/no-cookie/secret-leak tests. Extended `isolation_test.go` to comments, labels, custom fields, saved filters and links. Added `docs/SECURITY-TESTING.md` and the `SECURITY.md` regression section; self-approval remains deferred to `GOV-03`/`COD-03` and is not claimed. Local gates pass; the card stays IN PROGRESS until the PR's required contexts are green | Maintainer |
 | 2026-11-30 | Closed QAT-07: the real-router authorization suite, header-only/CSRF checks, capability and admin gates, IDOR coverage extended to comments/labels/custom fields/saved filters/links, XSS rendering and raw-HTML sink guards, API rate limits for search and webhooks, webhook replay/no-cookie/secret-leak tests and the SSRF path boundary are all green. The final code head `a901494` passed all required contexts in run [46495030537](https://github.com/Mohamed-Kilany/SPM/actions/runs/46495030537): `Go: fmt, vet, test, build` in 2m34s, `UI: typecheck, test, build` in 31s, `Integration: real dependencies` in 2m40s and `E2E: Playwright and axe` in 4m58s, with CodeQL, dependency review, Compose, images and pytest green. The gate exposed a private saved-filter fixture and a single-occurrence `replace` in the XSS guard, both fixed before the green run. Merged as PR #74. Self-approval coverage remains with `GOV-03`/`COD-03` and is not claimed | Maintainer |
 | 2026-12-07 | Closed QAT-08: deterministic test data factories now create an isolated project, six role fixtures and a complete planning/test/code/build/deployment graph in one call, with seed-derived content, signed CI/CD webhooks, scoped automatic cleanup and a parallel-isolation proof. The final code head `d3ce5ea` passed all 11 required contexts in run [47797362752](https://github.com/Mohamed-Kilany/SPM/actions/runs/47797362752): `Go: fmt, vet, test, build` in 2m0s, `UI: typecheck, test, build` in 26s, `Integration: real dependencies` in 2m56s and `E2E: Playwright and axe` in 5m47s, with CodeQL, dependency review, Compose, images and pytest green. The gate exposed a missing suite revision and a shared-IP login budget; the factory now sends the suite revision and the integration stack raises `SPM_LOGIN_RATE_LIMIT` to 300 while production keeps 30. Merged as PR #81 | Maintainer |
+| 2026-12-07 | Closed COD-08: hardened every inbound webhook with a durable delivery ledger (attempt accounting, audit-only event ids, crash reclaim and a `dead` state), an optional timestamp replay window, constant-time signature/token checks, repository-token rotation with a bounded overlap and `*_PREVIOUS` shared-secret fallbacks, admin delivery visibility with keyset pagination and audited requeue, and bounded `spm_webhook_*` metrics. The final code head `2829e39` passed all 11 required contexts in run [47804817111](https://github.com/Mohamed-Kilany/SPM/actions/runs/47804817111): `Go: fmt, vet, test, build` in 2m32s, `UI: typecheck, test, build` in 36s, `Integration: real dependencies` in 3m44s and `E2E: Playwright and axe` in 5m53s, with CodeQL run [47804817223](https://github.com/Mohamed-Kilany/SPM/actions/runs/47804817223), dependency review, Compose, images and pytest green. The gate exposed a misformatted `workspace_sync.go` and an unquoted OpenAPI description, both fixed before the green run. Merged as PR #82; DEL-01 and DEL-02 are unblocked | Maintainer |
 
 > **Maintenance rule:** when a task moves to `DONE`, update its card status, the totals in
 > C.1, and (if a P0) mark it closed in C.3 in the same PR. `TASKS.md` is reviewed at every
