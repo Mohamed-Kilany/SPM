@@ -356,11 +356,13 @@ func (f *Factory) NewScenario(t *testing.T) *Scenario {
 		"start_date": "2026-01-05",
 		"end_date":   "2026-01-16",
 	})
-	s.TestSuiteID = f.createdID(t, http.MethodPost,
+	suitePayload := f.createdPayload(t, http.MethodPost,
 		"/api/v1/projects/"+s.ProjectID+"/test-plans/"+s.TestPlanID+"/suites", f.adminToken, map[string]any{
 			"name":        f.content.SuiteName,
 			"assignee_id": s.Users["tester"].ID,
 		})
+	s.TestSuiteID = payloadID(t, suitePayload)
+	suiteRevision := payloadInt(t, suitePayload, "revision")
 	s.TestCaseID = f.createdID(t, http.MethodPost, "/api/v1/projects/"+s.ProjectID+"/test-cases", f.adminToken, map[string]any{
 		"feature_id":  s.FeatureID,
 		"title":       f.content.CaseTitle,
@@ -374,7 +376,10 @@ func (f *Factory) NewScenario(t *testing.T) *Scenario {
 	})
 	f.call(t, http.MethodPost,
 		"/api/v1/projects/"+s.ProjectID+"/test-plans/"+s.TestPlanID+"/suites/"+s.TestSuiteID+"/cases",
-		f.adminToken, map[string]any{"test_case_ids": []string{s.TestCaseID}}, http.StatusOK)
+		f.adminToken, map[string]any{
+			"test_case_ids":    []string{s.TestCaseID},
+			"expected_version": suiteRevision,
+		}, http.StatusOK)
 
 	// Build through the real CI webhook. The repository token is the authority
 	// and the payload is deliberately synthetic.
@@ -672,6 +677,15 @@ func payloadString(t *testing.T, payload []byte, key string) string {
 	require.NoError(t, json.Unmarshal(payload, &result))
 	value, _ := result[key].(string)
 	return value
+}
+
+func payloadInt(t *testing.T, payload []byte, key string) int64 {
+	t.Helper()
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(payload, &result))
+	value, ok := result[key].(float64)
+	require.Truef(t, ok, "payload is missing numeric %q: %s", key, payload)
+	return int64(value)
 }
 
 // createTestUserWithRole is the role-aware variant of createTestUser.
