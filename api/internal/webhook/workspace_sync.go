@@ -21,14 +21,16 @@ import (
 // workspaceRepo is the normalized repository/project pair resolved from an
 // inbound delivery. Legacy project snapshots are not used by these updates.
 type workspaceRepo struct {
-	RepositoryID  uuid.UUID
-	ProjectID     uuid.UUID
-	Name          string
-	Provider      string
-	DefaultBranch string
-	AppName       string
-	KeyPrefix     string
-	WebhookToken  string
+	RepositoryID                uuid.UUID
+	ProjectID                   uuid.UUID
+	Name                        string
+	Provider                    string
+	DefaultBranch               string
+	AppName                     string
+	KeyPrefix                   string
+	WebhookToken                string
+	WebhookTokenPrevious        string
+	WebhookTokenPreviousExpires time.Time
 }
 
 var workItemKeyRe = regexp.MustCompile(`(?i)([a-z][a-z0-9]{1,11})-(\d+)`)
@@ -38,10 +40,13 @@ func resolveWorkspaceRepo(ctx context.Context, db *pgxpool.Pool, provider string
 	if token != "" {
 		err := db.QueryRow(ctx, `
 			SELECT r.id, r.project_id, r.name, r.provider, r.default_branch, p.app_name, p.key_prefix,
-			       COALESCE(r.webhook_token, '')
+			       COALESCE(r.webhook_token, ''), COALESCE(r.webhook_token_previous, ''),
+			       COALESCE(r.webhook_token_previous_expires_at, to_timestamp(0))
 			FROM git_repositories r JOIN projects p ON p.id=r.project_id
-			WHERE r.webhook_token=$1 LIMIT 1`, token).
-			Scan(&repo.RepositoryID, &repo.ProjectID, &repo.Name, &repo.Provider, &repo.DefaultBranch, &repo.AppName, &repo.KeyPrefix, &repo.WebhookToken)
+			WHERE r.webhook_token=$1
+			   OR (r.webhook_token_previous=$1 AND r.webhook_token_previous_expires_at > NOW())
+			LIMIT 1`, token).
+			Scan(&repo.RepositoryID, &repo.ProjectID, &repo.Name, &repo.Provider, &repo.DefaultBranch, &repo.AppName, &repo.KeyPrefix, &repo.WebhookToken, &repo.WebhookTokenPrevious, &repo.WebhookTokenPreviousExpires)
 		if err == nil {
 			return repo, nil
 		}
@@ -66,11 +71,12 @@ func resolveWorkspaceRepo(ctx context.Context, db *pgxpool.Pool, provider string
 	}
 	err := db.QueryRow(ctx, `
 		SELECT r.id, r.project_id, r.name, r.provider, r.default_branch, p.app_name, p.key_prefix,
-		       COALESCE(r.webhook_token, '')
+		       COALESCE(r.webhook_token, ''), COALESCE(r.webhook_token_previous, ''),
+		       COALESCE(r.webhook_token_previous_expires_at, to_timestamp(0))
 		FROM git_repositories r JOIN projects p ON p.id=r.project_id
 		WHERE (r.provider=$1 OR $1='') AND (r.name = ANY($2::text[]) OR r.external_id = ANY($2::text[]))
 		ORDER BY (r.provider=$1) DESC, r.created_at ASC LIMIT 1`, provider, clean).
-		Scan(&repo.RepositoryID, &repo.ProjectID, &repo.Name, &repo.Provider, &repo.DefaultBranch, &repo.AppName, &repo.KeyPrefix, &repo.WebhookToken)
+		Scan(&repo.RepositoryID, &repo.ProjectID, &repo.Name, &repo.Provider, &repo.DefaultBranch, &repo.AppName, &repo.KeyPrefix, &repo.WebhookToken, &repo.WebhookTokenPrevious, &repo.WebhookTokenPreviousExpires)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return workspaceRepo{}, ErrProjectNotFound
 	}

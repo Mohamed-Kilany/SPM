@@ -161,7 +161,12 @@ func main() {
 	giteaWebhook := webhook.NewGiteaHandler(pool, webhookStore, eventsClient, cdManager, watchdog)
 	argoWebhook := webhook.NewArgoCDHandler(pool, webhookStore, eventsClient, watchdog)
 	argoWebhook.SetAuditLogger(auditLogger)
+	giteaWebhook.SetMetrics(metricsRegistry)
+	argoWebhook.SetMetrics(metricsRegistry)
 	genericWebhook := webhook.NewGenericHandler(pool, eventsClient)
+	genericWebhook.SetStore(webhookStore)
+	genericWebhook.SetMetrics(metricsRegistry)
+	webhookAdmin := webhook.NewWebhookAdmin(webhookStore, auditLogger, metricsRegistry)
 	deliverySyncer := webhook.NewDeliverySyncer(pool, eventsClient, gitEngineClient, argoClient)
 
 	w := worker.New(eventsClient, pool, snapRepo)
@@ -186,6 +191,7 @@ func main() {
 		GiteaWebhook:     giteaWebhook,
 		ArgoWebhook:      argoWebhook,
 		GenericWebhook:   genericWebhook,
+		WebhookAdmin:     webhookAdmin,
 		SSEManager:       sseManager,
 		TicketStore:      ticketStore,
 		Sessions:         sessionStore,

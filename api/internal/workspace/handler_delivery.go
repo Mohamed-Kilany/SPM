@@ -111,6 +111,87 @@ func (h *Handler) CreateRepository(c *gin.Context) {
 	c.JSON(http.StatusCreated, gin.H{"id": id, "webhook_token": token, "webhook_url": webhookURL})
 }
 
+type rotateWebhookTokenRequest struct {
+	OverlapSeconds *int `json:"overlap_seconds"`
+}
+
+// RotateRepositoryWebhookToken handles POST
+// /projects/:id/repositories/:repoId/webhook-token/rotate. The previous token
+// stays valid for the overlap window so a provider can be updated without
+// dropping deliveries. The new token is returned exactly once.
+func (h *Handler) RotateRepositoryWebhookToken(c *gin.Context) {
+	projectID, ok := parseProjectID(c)
+	if !ok {
+		return
+	}
+	repoID, ok := parseParamID(c, "repoId")
+	if !ok {
+		return
+	}
+
+	var req rotateWebhookTokenRequest
+	if c.Request.ContentLength > 0 {
+		if err := c.ShouldBindJSON(&req); err != nil {
+			apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", "Request body is not valid JSON")
+			return
+		}
+	}
+	overlap := 86400
+	if req.OverlapSeconds != nil {
+		overlap = *req.OverlapSeconds
+	}
+	if overlap < 0 || overlap > 604800 {
+		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", "overlap_seconds must be between 0 and 604800")
+		return
+	}
+
+	token := randomWebhookToken()
+	if token == "" {
+		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to generate a webhook token")
+		return
+	}
+
+	var expiresAt *time.Time
+	var webhookURL string
+	err := h.store.DB().QueryRow(c.Request.Context(), `
+		UPDATE git_repositories
+		SET webhook_token_previous = NULLIF(webhook_token, ''),
+		    webhook_token_previous_expires_at =
+		        CASE WHEN webhook_token <> '' AND $3 > 0
+		             THEN NOW() + ($3 * INTERVAL '1 second')
+		             ELSE NULL END,
+		    webhook_token = $4,
+		    updated_at = NOW()
+		WHERE id = $1 AND project_id = $2
+		RETURNING webhook_token_previous_expires_at, webhook_url`,
+		repoID, projectID, overlap, token).Scan(&expiresAt, &webhookURL)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			apiError(c, http.StatusNotFound, "NOT_FOUND", "Repository does not belong to this project")
+			return
+		}
+		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to rotate the webhook token")
+		return
+	}
+
+	h.recordActivity(c.Request.Context(), projectID, actorID(c), "repository", &repoID,
+		"webhook_token_rotated", "Rotated the webhook token", nil)
+	h.recordAudit(c, projectID, audit.Entry{
+		Action: "repository.webhook_token.rotate", TargetType: "repository", TargetID: repoID.String(),
+		Result: "success",
+		After: map[string]any{
+			"overlap_seconds":     overlap,
+			"previous_expires_at": expiresAt,
+		},
+	})
+
+	response := gin.H{"id": repoID, "webhook_token": token, "webhook_url": webhookURL}
+	if expiresAt != nil {
+		response["previous_token_expires_at"] = expiresAt
+	}
+	c.JSON(http.StatusOK, response)
+}
+
 type branchRequest struct {
 	RepositoryID  uuid.UUID  `json:"repository_id"`
 	WorkItemID    *uuid.UUID `json:"work_item_id"`

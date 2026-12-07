@@ -193,6 +193,26 @@ Alert on a sustained drop in the `passed` share, or on any increase in
 and the outcome mapping are in
 [`docs/TEST-MANAGEMENT.md`](TEST-MANAGEMENT.md#finishing-and-pass-rate).
 
+### Webhook delivery
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `spm_webhook_deliveries_total` | counter | `source` (`gitea`, `argocd`, `generic`, `other`), `result` (`accepted`, `duplicate`, `rejected`, `stale`, `ignored`, `failed`, `requeued`) | Inbound delivery outcomes |
+| `spm_webhook_delivery_duration_seconds` | histogram | `source` | End-to-end handler latency |
+
+A rising `result="rejected"` or `result="stale"` rate indicates a signature or
+clock problem, not normal traffic. `result="failed"` counts deliveries whose
+processing raised an error and remain retryable; the ledger moves them to
+`dead` after `SPM_WEBHOOK_MAX_ATTEMPTS` attempts. Administrators inspect and
+requeue failed or dead rows through `/api/v1/admin/webhook-deliveries`. Alert on
+any sustained `failed` rate and page when a `dead` delivery is older than the
+provider's retry horizon. The rotation, replay-window and dead-letter runbook is
+in [`docs/WEBHOOK-SECURITY.md`](WEBHOOK-SECURITY.md).
+
+```promql
+sum by (source, result) (rate(spm_webhook_deliveries_total[5m]))
+```
+
 ### Audit
 
 | Metric | Type | Labels | Meaning |

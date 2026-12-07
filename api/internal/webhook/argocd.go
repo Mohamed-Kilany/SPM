@@ -2,7 +2,6 @@ package webhook
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
@@ -20,25 +19,34 @@ import (
 	"spm-platform/api/internal/audit"
 	"spm-platform/api/internal/cdengine"
 	"spm-platform/api/internal/events"
+	"spm-platform/api/internal/metrics"
 	"spm-platform/api/internal/models"
 )
 
 // ArgoCDHandler processes inbound webhooks from Argo CD.
 type ArgoCDHandler struct {
-	db       *pgxpool.Pool
-	store    *Store
-	events   *events.Client
-	watchdog *cdengine.Watchdog
-	token    string
-	audit    *audit.Logger
+	db            *pgxpool.Pool
+	store         *Store
+	events        *events.Client
+	watchdog      *cdengine.Watchdog
+	token         string
+	previousToken string
+	audit         *audit.Logger
+	metrics       *metrics.Registry
 }
 
 // NewArgoCDHandler creates an ArgoCDHandler.
 func NewArgoCDHandler(db *pgxpool.Pool, store *Store, eventsClient *events.Client, watchdog *cdengine.Watchdog) *ArgoCDHandler {
 	return &ArgoCDHandler{
 		db: db, store: store, events: eventsClient, watchdog: watchdog,
-		token: os.Getenv("ARGOCD_WEBHOOK_TOKEN"),
+		token:         os.Getenv("ARGOCD_WEBHOOK_TOKEN"),
+		previousToken: os.Getenv("ARGOCD_WEBHOOK_TOKEN_PREVIOUS"),
 	}
+}
+
+// SetMetrics attaches webhook delivery metrics to the handler.
+func (h *ArgoCDHandler) SetMetrics(registry *metrics.Registry) {
+	h.metrics = registry
 }
 
 // SetAuditLogger attaches the audit log for deployment observations.
@@ -48,35 +56,47 @@ func (h *ArgoCDHandler) SetAuditLogger(logger *audit.Logger) {
 
 // Handle handles POST /webhooks/argocd.
 func (h *ArgoCDHandler) Handle(c *gin.Context) {
+	started := time.Now()
+	if err := validateWebhookTimestamp(c.GetHeader("X-SPM-Timestamp"), time.Now()); err != nil {
+		observeWebhook(h.metrics, "argocd", "stale", started)
+		apiError(c, http.StatusUnauthorized, "STALE_WEBHOOK", "Webhook timestamp is missing or outside the accepted window")
+		return
+	}
+
 	authHeader := c.GetHeader("Authorization")
-	if !strings.HasPrefix(authHeader, "Bearer ") || h.token == "" {
+	if !strings.HasPrefix(authHeader, "Bearer ") {
+		observeWebhook(h.metrics, "argocd", "rejected", started)
 		apiError(c, http.StatusUnauthorized, "UNAUTHORIZED", "Invalid or missing authorization token")
 		return
 	}
-	token := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
-	if subtle.ConstantTimeCompare([]byte(token), []byte(h.token)) != 1 {
+	presented := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+	if !tokenMatches(presented, h.token) && !tokenMatches(presented, h.previousToken) {
+		observeWebhook(h.metrics, "argocd", "rejected", started)
 		apiError(c, http.StatusUnauthorized, "UNAUTHORIZED", "Invalid or missing authorization token")
 		return
 	}
 
 	body, err := io.ReadAll(io.LimitReader(c.Request.Body, 2*1024*1024))
 	if err != nil {
+		observeWebhook(h.metrics, "argocd", "rejected", started)
 		apiError(c, http.StatusBadRequest, "INVALID_PAYLOAD", "Failed to read Argo CD notification payload")
 		return
 	}
 
-	deliveryID := firstHeader(c, "X-ArgoCD-Delivery", "X-Webhook-Delivery", "X-Gitea-Delivery")
+	deliveryID := normalizeDeliveryID(firstHeader(c, "X-ArgoCD-Delivery", "X-Webhook-Delivery", "X-Gitea-Delivery"))
 	if deliveryID == "" {
 		deliveryID = bodyHash("argocd", body)
 	}
 
 	ctx := c.Request.Context()
-	claimed, err := h.store.Claim(ctx, "argocd", deliveryID)
+	claimed, err := h.store.ClaimEvent(ctx, "argocd", deliveryID, argoEventID(body))
 	if err != nil {
+		observeWebhook(h.metrics, "argocd", "failed", started)
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to claim webhook delivery")
 		return
 	}
 	if !claimed {
+		observeWebhook(h.metrics, "argocd", "duplicate", started)
 		c.JSON(http.StatusOK, gin.H{"status": "duplicate"})
 		return
 	}
@@ -84,23 +104,28 @@ func (h *ArgoCDHandler) Handle(c *gin.Context) {
 	if err := h.process(ctx, body); err != nil {
 		if errors.Is(err, ErrProjectNotFound) {
 			_ = h.store.Complete(ctx, "argocd", deliveryID)
+			observeWebhook(h.metrics, "argocd", "ignored", started)
 			c.JSON(http.StatusOK, gin.H{"status": "ignored", "reason": "unknown application"})
 			return
 		}
 		if errors.Is(err, ErrProjectMismatch) {
 			_ = h.store.Complete(ctx, "argocd", deliveryID)
+			observeWebhook(h.metrics, "argocd", "rejected", started)
 			apiError(c, http.StatusForbidden, "PROJECT_MISMATCH", "Argo CD notification names a different project")
 			return
 		}
 		_ = h.store.Release(ctx, "argocd", deliveryID, err)
+		observeWebhook(h.metrics, "argocd", "failed", started)
 		log.Printf("webhook: Argo CD notification failed for delivery %s: %v", deliveryID, err)
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to process Argo CD notification")
 		return
 	}
 	if err := h.store.Complete(ctx, "argocd", deliveryID); err != nil {
+		observeWebhook(h.metrics, "argocd", "failed", started)
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to record webhook completion")
 		return
 	}
+	observeWebhook(h.metrics, "argocd", "accepted", started)
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
 

@@ -85,6 +85,8 @@ func Routes() []Route {
 		r(http.MethodGet, "/api/v1/admin/audit/events/:auditId", AuthAdmin),
 		r(http.MethodGet, "/api/v1/admin/audit/export", AuthAdmin),
 		r(http.MethodGet, "/api/v1/admin/audit/verify", AuthAdmin),
+		r(http.MethodGet, "/api/v1/admin/webhook-deliveries", AuthAdmin),
+		r(http.MethodPost, "/api/v1/admin/webhook-deliveries/:source/:deliveryId/requeue", AuthAdmin),
 
 		// Projects.
 		r(http.MethodGet, "/api/v1/projects", AuthBearer),
@@ -129,6 +131,7 @@ func Routes() []Route {
 		p(http.MethodGet, "/api/v1/projects/:id/pull-requests/:prId/files", auth.CapCodeRead),
 		p(http.MethodPost, "/api/v1/projects/:id/repositories", auth.CapCodeWrite),
 		p(http.MethodPost, "/api/v1/projects/:id/repositories/:repoId/provision", auth.CapCodeWrite),
+		p(http.MethodPost, "/api/v1/projects/:id/repositories/:repoId/webhook-token/rotate", auth.CapCodeWrite),
 		p(http.MethodPost, "/api/v1/projects/:id/branches", auth.CapCodeWrite),
 		p(http.MethodPost, "/api/v1/projects/:id/pull-requests", auth.CapCodeWrite),
 		p(http.MethodPut, "/api/v1/projects/:id/pull-requests/:prId", auth.CapCodeWrite),

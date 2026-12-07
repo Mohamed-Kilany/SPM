@@ -24,6 +24,7 @@ import (
 
 	"spm-platform/api/internal/cdengine"
 	"spm-platform/api/internal/events"
+	"spm-platform/api/internal/metrics"
 	"spm-platform/api/internal/models"
 )
 
@@ -48,47 +49,65 @@ type projectRef struct {
 
 // GiteaHandler processes inbound webhooks from Gitea.
 type GiteaHandler struct {
-	db       *pgxpool.Pool
-	store    *Store
-	events   *events.Client
-	cd       *cdengine.Manager
-	watchdog *cdengine.Watchdog
-	secret   string
+	db             *pgxpool.Pool
+	store          *Store
+	events         *events.Client
+	cd             *cdengine.Manager
+	watchdog       *cdengine.Watchdog
+	secret         string
+	previousSecret string
+	metrics        *metrics.Registry
 }
 
 // NewGiteaHandler creates a GiteaHandler.
 func NewGiteaHandler(db *pgxpool.Pool, store *Store, eventsClient *events.Client, cd *cdengine.Manager, watchdog *cdengine.Watchdog) *GiteaHandler {
 	return &GiteaHandler{
 		db: db, store: store, events: eventsClient, cd: cd, watchdog: watchdog,
-		secret: os.Getenv("GITEA_WEBHOOK_SECRET"),
+		secret:         os.Getenv("GITEA_WEBHOOK_SECRET"),
+		previousSecret: os.Getenv("GITEA_WEBHOOK_SECRET_PREVIOUS"),
 	}
+}
+
+// SetMetrics attaches webhook delivery metrics to the handler.
+func (h *GiteaHandler) SetMetrics(registry *metrics.Registry) {
+	h.metrics = registry
 }
 
 // Handle handles POST /webhooks/gitea.
 func (h *GiteaHandler) Handle(c *gin.Context) {
+	started := time.Now()
+	if err := validateWebhookTimestamp(c.GetHeader("X-SPM-Timestamp"), time.Now()); err != nil {
+		observeWebhook(h.metrics, "gitea", "stale", started)
+		apiError(c, http.StatusUnauthorized, "STALE_WEBHOOK", "Webhook timestamp is missing or outside the accepted window")
+		return
+	}
 	body, err := io.ReadAll(io.LimitReader(c.Request.Body, 2*1024*1024))
 	if err != nil {
+		observeWebhook(h.metrics, "gitea", "rejected", started)
 		apiError(c, http.StatusBadRequest, "INVALID_PAYLOAD", "Failed to read request body")
 		return
 	}
 	if !h.verifySignature(c.Request.Context(), body, c.GetHeader("X-Hub-Signature-256")) {
+		observeWebhook(h.metrics, "gitea", "rejected", started)
 		apiError(c, http.StatusUnauthorized, "UNAUTHORIZED", "Invalid webhook signature")
 		return
 	}
 
 	eventType := c.GetHeader("X-Gitea-Event")
-	deliveryID := firstHeader(c, "X-Gitea-Delivery", "X-GitHub-Delivery")
+	deliveryID := normalizeDeliveryID(firstHeader(c, "X-Gitea-Delivery", "X-GitHub-Delivery"))
 	if deliveryID == "" {
 		deliveryID = bodyHash(eventType, body)
 	}
 
 	ctx := c.Request.Context()
-	claimed, err := h.store.Claim(ctx, "gitea", deliveryID)
+	claimed, err := h.store.ClaimEvent(ctx, "gitea", deliveryID, giteaEventID(eventType, body))
 	if err != nil {
+		observeWebhook(h.metrics, "gitea", "failed", started)
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to claim webhook delivery")
 		return
 	}
 	if !claimed {
+		observeWebhook(h.metrics, "gitea", "duplicate", started)
 		c.JSON(http.StatusOK, gin.H{"status": "duplicate"})
 		return
 	}
@@ -97,16 +116,19 @@ func (h *GiteaHandler) Handle(c *gin.Context) {
 	if processErr != nil {
 		if errors.Is(processErr, ErrProjectNotFound) {
 			_ = h.store.Complete(ctx, "gitea", deliveryID)
+			observeWebhook(h.metrics, "gitea", "ignored", started)
 			c.JSON(http.StatusOK, gin.H{"status": "ignored", "reason": "unknown repository"})
 			return
 		}
 		_ = h.store.Release(ctx, "gitea", deliveryID, processErr)
+		observeWebhook(h.metrics, "gitea", "failed", started)
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to process webhook")
 		return
 	}
 	if err := h.store.Complete(ctx, "gitea", deliveryID); err != nil {
 		log.Printf("webhook: complete gitea delivery %s: %v", deliveryID, err)
 	}
+	observeWebhook(h.metrics, "gitea", "accepted", started)
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
 
@@ -142,14 +164,27 @@ func (h *GiteaHandler) verifySignature(ctx context.Context, body []byte, header 
 	if err := json.Unmarshal(body, &payload); err == nil {
 		repo, repoErr := resolveWorkspaceRepo(ctx, h.db, "gitea",
 			[]string{payload.Repository.FullName, payload.Repository.Name}, "")
-		if repoErr == nil && repo.WebhookToken != "" && signatureMatches(body, repo.WebhookToken, header) {
-			return true
+		if repoErr == nil {
+			now := time.Now()
+			if signatureMatches(body, repo.WebhookToken, header) {
+				return true
+			}
+			if previousTokenActive(repo.WebhookTokenPrevious, repo.WebhookTokenPreviousExpires, now) &&
+				signatureMatches(body, repo.WebhookTokenPrevious, header) {
+				return true
+			}
 		}
 	}
-	return h.secret != "" && signatureMatches(body, h.secret, header)
+	if signatureMatches(body, h.secret, header) {
+		return true
+	}
+	return h.previousSecret != "" && signatureMatches(body, h.previousSecret, header)
 }
 
 func signatureMatches(body []byte, secret, header string) bool {
+	if secret == "" || header == "" {
+		return false
+	}
 	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write(body)
 	expected := "sha256=" + hex.EncodeToString(mac.Sum(nil))
