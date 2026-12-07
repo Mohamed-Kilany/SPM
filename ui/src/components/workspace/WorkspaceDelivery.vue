@@ -18,12 +18,15 @@ const auth = useAuthStore()
 const toast = useToastStore()
 const route = useRoute()
 
+const expandedBuild = ref('')
+
 function applyDeepLink(): void {
   const target = String(route.query.build ?? '')
     || String(route.query.deployment ?? '')
     || String(route.query.pr ?? '')
   if (!target) return
   const prefix = route.query.build ? 'build' : route.query.deployment ? 'deployment' : 'pr'
+  if (prefix === 'build') expandedBuild.value = target
   void nextTick(() => {
     const element = document.getElementById(`${prefix}-${target}`)
     if (!element) return
@@ -132,6 +135,39 @@ function buildTitle(build: Build): string {
 function buildRunLabel(build: Build): string {
   const runNumber = String(build.metadata?.run_number ?? build.number ?? '').trim()
   return runNumber ? `Run #${runNumber}` : shortId(build.commit_sha)
+}
+
+function toggleBuild(build: Build): void {
+  expandedBuild.value = expandedBuild.value === build.id ? '' : build.id
+}
+
+function buildPullRequestLabel(build: Build): string {
+  const pullRequest = pullRequests.value.find((entry) => entry.id === build.pull_request_id)
+  return pullRequest ? `PR #${pullRequest.number}` : ''
+}
+
+function formatDurationMS(value: number | null | undefined): string {
+  if (!value || value <= 0) return '-'
+  const seconds = Math.round(value / 1000)
+  if (seconds < 60) return `${seconds}s`
+  const minutes = Math.floor(seconds / 60)
+  const rest = seconds % 60
+  if (minutes < 60) return rest ? `${minutes}m ${rest}s` : `${minutes}m`
+  const hours = Math.floor(minutes / 60)
+  const remaining = minutes % 60
+  return remaining ? `${hours}h ${remaining}m` : `${hours}h`
+}
+
+function formatBytes(value: number): string {
+  if (!value || value <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB']
+  let size = value
+  let unit = 0
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024
+    unit += 1
+  }
+  return `${size.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`
 }
 
 function deploymentSource(deployment: Deployment): string {
@@ -1007,20 +1043,113 @@ async function addException(): Promise<void> {
           </span>
         </div>
         <div v-if="builds.length" class="divide-y divide-slate-100">
-          <div v-for="build in builds" :key="build.id" :id="`build-${build.id}`" data-testid="build-row" class="flex scroll-mt-24 flex-wrap items-center gap-3 px-5 py-3 transition-shadow">
-            <span class="flex h-8 w-8 items-center justify-center rounded-lg" :class="build.status === 'success' ? 'bg-emerald-50 text-emerald-700' : build.status === 'failure' ? 'bg-red-50 text-red-600' : 'bg-sky-50 text-sky-700'">
-              <AppIcon name="server" :size="14" />
-            </span>
-            <div class="min-w-0 flex-1">
-              <p class="truncate text-xs font-semibold text-slate-800">
-                {{ buildTitle(build) }}
-                <span class="font-normal text-slate-600">- {{ build.branch || 'No branch' }}</span>
-              </p>
-              <p class="mt-0.5 truncate text-[10px] text-slate-600">
-                {{ buildRunLabel(build) }} - {{ repositoryName(build.repository_id) }} - {{ timeAgo(build.updated_at) }}
+          <div v-for="build in builds" :key="build.id" :id="`build-${build.id}`" data-testid="build-row" class="scroll-mt-24">
+            <button
+              type="button"
+              class="flex w-full flex-wrap items-center gap-3 px-5 py-3 text-left transition hover:bg-slate-50"
+              :aria-expanded="expandedBuild === build.id"
+              @click="toggleBuild(build)"
+            >
+              <span class="flex h-8 w-8 items-center justify-center rounded-lg" :class="build.status === 'success' ? 'bg-emerald-50 text-emerald-700' : build.status === 'failure' ? 'bg-red-50 text-red-600' : 'bg-sky-50 text-sky-700'">
+                <AppIcon name="server" :size="14" />
+              </span>
+              <div class="min-w-0 flex-1">
+                <p class="truncate text-xs font-semibold text-slate-800">
+                  {{ buildTitle(build) }}
+                  <span class="font-normal text-slate-600">- {{ build.branch || 'No branch' }}</span>
+                </p>
+                <p class="mt-0.5 truncate text-[10px] text-slate-600">
+                  {{ buildRunLabel(build) }}<span v-if="build.attempt > 1"> · attempt {{ build.attempt }}</span><span v-if="build.trigger_event"> · {{ build.trigger_event }}</span>
+                  - {{ repositoryName(build.repository_id) }} - {{ timeAgo(build.updated_at) }}
+                </p>
+                <p v-if="build.jobs.length || build.artifacts.length" class="mt-0.5 truncate text-[10px] text-slate-500">
+                  {{ build.jobs.length }} job{{ build.jobs.length === 1 ? '' : 's' }} · {{ build.artifacts.length }} artifact{{ build.artifacts.length === 1 ? '' : 's' }} · {{ formatDurationMS(build.duration_ms) }}
+                </p>
+              </div>
+              <StatusPill :status="build.status" />
+              <AppIcon :name="expandedBuild === build.id ? 'chevronDown' : 'chevronRight'" :size="14" class="text-slate-400" />
+            </button>
+            <div v-if="expandedBuild === build.id" data-testid="build-evidence" class="border-t border-slate-100 bg-slate-50/60 px-5 py-4">
+              <div class="grid gap-3 text-[11px] text-slate-600 sm:grid-cols-2 lg:grid-cols-4">
+                <div>
+                  <p class="font-semibold text-slate-800">Attempt</p>
+                  <p>{{ build.attempt }}</p>
+                </div>
+                <div>
+                  <p class="font-semibold text-slate-800">Trigger</p>
+                  <p>{{ build.trigger_event || '-' }}<span v-if="build.trigger_actor"> by {{ build.trigger_actor }}</span></p>
+                </div>
+                <div>
+                  <p class="font-semibold text-slate-800">Duration</p>
+                  <p>{{ formatDurationMS(build.duration_ms) }}</p>
+                </div>
+                <div>
+                  <p class="font-semibold text-slate-800">Started</p>
+                  <p>{{ build.started_at ? formatDateTime(build.started_at) : '-' }}</p>
+                </div>
+                <div>
+                  <p class="font-semibold text-slate-800">Pull request</p>
+                  <p>{{ buildPullRequestLabel(build) || '-' }}</p>
+                </div>
+                <div>
+                  <p class="font-semibold text-slate-800">Work item</p>
+                  <p>{{ workItemKey(build.work_item_id) }}</p>
+                </div>
+                <div>
+                  <p class="font-semibold text-slate-800">Evidence synced</p>
+                  <p>{{ build.evidence_synced_at ? timeAgo(build.evidence_synced_at) : 'Pending' }}</p>
+                </div>
+                <div>
+                  <p class="font-semibold text-slate-800">Commit</p>
+                  <p class="font-mono">{{ shortId(build.commit_sha, 12) }}</p>
+                </div>
+              </div>
+              <div class="mt-3 flex flex-wrap gap-3 text-[11px] font-semibold">
+                <a v-if="build.logs_url" :href="build.logs_url" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-indigo-700 hover:text-indigo-800">
+                  Open run <AppIcon name="external" :size="11" />
+                </a>
+              </div>
+
+              <div v-if="build.jobs.length" class="mt-4">
+                <h4 class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Jobs</h4>
+                <div class="mt-2 space-y-2">
+                  <div v-for="job in build.jobs" :key="job.id" data-testid="build-job" class="rounded-lg border border-slate-200 bg-white px-3 py-2">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <StatusPill :status="job.status" />
+                      <span class="text-xs font-semibold text-slate-800">{{ job.name || `Job ${job.external_id}` }}</span>
+                      <span v-if="job.runner_name" class="text-[10px] text-slate-500">{{ job.runner_name }}</span>
+                      <span class="ml-auto text-[10px] text-slate-500">{{ formatDurationMS(job.duration_ms) }}</span>
+                      <a v-if="job.logs_url" :href="job.logs_url" target="_blank" rel="noopener noreferrer" class="text-[10px] font-semibold text-indigo-700 hover:text-indigo-800">Logs</a>
+                    </div>
+                    <ol v-if="job.steps.length" class="mt-2 space-y-1 border-t border-slate-100 pt-2">
+                      <li v-for="step in job.steps" :key="step.id" data-testid="build-step" class="flex flex-wrap items-center gap-2 text-[11px]">
+                        <span class="w-5 text-right text-slate-400">{{ step.number }}</span>
+                        <StatusPill :status="step.status" />
+                        <span class="text-slate-700">{{ step.name }}</span>
+                        <span class="ml-auto text-slate-500">{{ formatDurationMS(step.duration_ms) }}</span>
+                      </li>
+                    </ol>
+                  </div>
+                </div>
+              </div>
+
+              <div v-if="build.artifacts.length" class="mt-4">
+                <h4 class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Artifacts</h4>
+                <ul class="mt-2 space-y-1">
+                  <li v-for="artifact in build.artifacts" :key="artifact.id" data-testid="build-artifact" class="flex flex-wrap items-center gap-2 text-[11px]">
+                    <AppIcon name="download" :size="12" class="text-slate-500" />
+                    <span class="font-semibold text-slate-800">{{ artifact.name }}</span>
+                    <span class="text-slate-500">{{ formatBytes(artifact.size_bytes) }}</span>
+                    <span v-if="artifact.expired" class="text-amber-700">Expired</span>
+                    <a v-if="artifact.download_url && !artifact.expired" :href="artifact.download_url" target="_blank" rel="noopener noreferrer" class="ml-auto font-semibold text-indigo-700 hover:text-indigo-800">Download</a>
+                  </li>
+                </ul>
+              </div>
+
+              <p v-if="!build.jobs.length && !build.artifacts.length" class="mt-3 text-[11px] text-slate-500">
+                Provider evidence for jobs and artifacts appears here as the run progresses.
               </p>
             </div>
-            <StatusPill :status="build.status" />
           </div>
         </div>
         <div v-else class="p-5">

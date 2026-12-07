@@ -411,14 +411,21 @@ func (h *GiteaHandler) handlePullRequestReview(ctx context.Context, body []byte)
 type WorkflowRunPayload struct {
 	Action      string `json:"action"`
 	WorkflowRun struct {
-		ID         int64  `json:"id"`
-		RunNumber  int    `json:"run_number"`
-		Name       string `json:"name"`
-		Status     string `json:"status"`
-		Conclusion string `json:"conclusion"`
-		HeadSHA    string `json:"head_sha"`
-		HeadBranch string `json:"head_branch"`
-		HTMLURL    string `json:"html_url"`
+		ID           int64      `json:"id"`
+		RunNumber    int        `json:"run_number"`
+		RunAttempt   int        `json:"run_attempt"`
+		Name         string     `json:"name"`
+		Status       string     `json:"status"`
+		Conclusion   string     `json:"conclusion"`
+		HeadSHA      string     `json:"head_sha"`
+		HeadBranch   string     `json:"head_branch"`
+		Event        string     `json:"event"`
+		HTMLURL      string     `json:"html_url"`
+		StartedAt    *time.Time `json:"started_at"`
+		CompletedAt  *time.Time `json:"completed_at"`
+		TriggerActor struct {
+			Login string `json:"login"`
+		} `json:"trigger_actor"`
 	} `json:"workflow_run"`
 	Repository struct {
 		Name     string `json:"name"`
@@ -458,7 +465,12 @@ func (h *GiteaHandler) handleWorkflowRun(ctx context.Context, body []byte) error
 			Status: payload.WorkflowRun.Status, Conclusion: payload.WorkflowRun.Conclusion,
 			ExternalID: fmt.Sprintf("%d", payload.WorkflowRun.ID), Number: fmt.Sprintf("%d", payload.WorkflowRun.RunNumber),
 			LogsURL: payload.WorkflowRun.HTMLURL, Provider: "gitea-actions",
-			Metadata: map[string]interface{}{"workflow": payload.WorkflowRun.Name, "action": payload.Action},
+			Metadata:     map[string]interface{}{"workflow": payload.WorkflowRun.Name, "action": payload.Action},
+			Attempt:      payload.WorkflowRun.RunAttempt,
+			TriggerEvent: payload.WorkflowRun.Event,
+			TriggerActor: payload.WorkflowRun.TriggerActor.Login,
+			StartedAt:    payload.WorkflowRun.StartedAt,
+			CompletedAt:  payload.WorkflowRun.CompletedAt,
 		}); err != nil {
 			return err
 		}

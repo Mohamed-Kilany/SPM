@@ -710,31 +710,43 @@ func (s *Store) loadDelivery(ctx context.Context, projectID uuid.UUID, w *Worksp
 		SELECT id, project_id, COALESCE(repository_id::text, ''), commit_sha, branch, provider,
 		       COALESCE(external_id, ''), COALESCE(number, ''), status, COALESCE(logs_url, ''),
 		       COALESCE(triggered_by::text, ''), COALESCE(metadata, '{}'::jsonb), started_at,
-		       completed_at, created_at, updated_at
+		       completed_at, created_at, updated_at, COALESCE(pull_request_id::text, ''),
+		       COALESCE(work_item_id::text, ''), attempt, trigger_event, trigger_actor,
+		       COALESCE(duration_ms, 0), last_seen_at, evidence_synced_at
 		FROM builds WHERE project_id = $1 ORDER BY created_at DESC`, projectID)
 	if err != nil {
 		return err
 	}
 	defer buildRows.Close()
 	w.Builds = []Build{}
+	buildIndex := map[uuid.UUID]int{}
 	for buildRows.Next() {
 		var b Build
-		var repo, triggered string
+		var repo, triggered, pullRequest, workItem string
 		var metadata []byte
 		if err := buildRows.Scan(&b.ID, &b.ProjectID, &repo, &b.CommitSHA, &b.Branch, &b.Provider,
 			&b.ExternalID, &b.Number, &b.Status, &b.LogsURL, &triggered, &metadata, &b.StartedAt,
-			&b.CompletedAt, &b.CreatedAt, &b.UpdatedAt); err != nil {
+			&b.CompletedAt, &b.CreatedAt, &b.UpdatedAt, &pullRequest, &workItem, &b.Attempt,
+			&b.TriggerEvent, &b.TriggerActor, &b.DurationMS, &b.LastSeenAt, &b.EvidenceSyncedAt); err != nil {
 			return err
 		}
 		b.RepositoryID = parseUUIDPtr(repo)
 		b.TriggeredBy = parseUUIDPtr(triggered)
+		b.PullRequestID = parseUUIDPtr(pullRequest)
+		b.WorkItemID = parseUUIDPtr(workItem)
 		b.Metadata = map[string]interface{}{}
 		if len(metadata) > 0 {
 			_ = json.Unmarshal(metadata, &b.Metadata)
 		}
+		b.Jobs = []BuildJob{}
+		b.Artifacts = []BuildArtifact{}
+		buildIndex[b.ID] = len(w.Builds)
 		w.Builds = append(w.Builds, b)
 	}
 	if err := buildRows.Err(); err != nil {
+		return err
+	}
+	if err := s.loadBuildEvidence(ctx, w, buildIndex); err != nil {
 		return err
 	}
 
@@ -855,6 +867,97 @@ func (s *Store) loadLinksAndActivity(ctx context.Context, projectID uuid.UUID, w
 		w.Activity = append(w.Activity, a)
 	}
 	return activityRows.Err()
+}
+
+// loadBuildEvidence attaches provider jobs, steps and artifacts with one query
+// per table rather than a per-build fan-out.
+func (s *Store) loadBuildEvidence(ctx context.Context, w *Workspace, buildIndex map[uuid.UUID]int) error {
+	if len(w.Builds) == 0 {
+		return nil
+	}
+	buildIDs := make([]string, 0, len(w.Builds))
+	for _, build := range w.Builds {
+		buildIDs = append(buildIDs, build.ID.String())
+	}
+
+	jobRows, err := s.db.Query(ctx, `
+		SELECT id, build_id, external_id, name, status, conclusion, runner_name, head_sha, logs_url,
+		       started_at, completed_at, COALESCE(duration_ms, 0)
+		FROM build_jobs WHERE build_id = ANY($1::uuid[]) ORDER BY created_at, external_id`, buildIDs)
+	if err != nil {
+		return err
+	}
+	defer jobRows.Close()
+	jobs := []BuildJob{}
+	for jobRows.Next() {
+		var job BuildJob
+		job.Steps = []BuildStep{}
+		if err := jobRows.Scan(&job.ID, &job.BuildID, &job.ExternalID, &job.Name, &job.Status,
+			&job.Conclusion, &job.RunnerName, &job.HeadSHA, &job.LogsURL, &job.StartedAt,
+			&job.CompletedAt, &job.DurationMS); err != nil {
+			return err
+		}
+		jobs = append(jobs, job)
+	}
+	if err := jobRows.Err(); err != nil {
+		return err
+	}
+
+	if len(jobs) > 0 {
+		jobIDs := make([]string, 0, len(jobs))
+		jobSlots := map[uuid.UUID]int{}
+		for index, job := range jobs {
+			jobIDs = append(jobIDs, job.ID.String())
+			jobSlots[job.ID] = index
+		}
+		stepRows, err := s.db.Query(ctx, `
+			SELECT id, job_id, number, name, status, conclusion, started_at, completed_at,
+			       COALESCE(duration_ms, 0)
+			FROM build_steps WHERE job_id = ANY($1::uuid[]) ORDER BY job_id, number`, jobIDs)
+		if err != nil {
+			return err
+		}
+		defer stepRows.Close()
+		for stepRows.Next() {
+			var step BuildStep
+			if err := stepRows.Scan(&step.ID, &step.JobID, &step.Number, &step.Name, &step.Status,
+				&step.Conclusion, &step.StartedAt, &step.CompletedAt, &step.DurationMS); err != nil {
+				return err
+			}
+			if slot, ok := jobSlots[step.JobID]; ok {
+				jobs[slot].Steps = append(jobs[slot].Steps, step)
+			}
+		}
+		if err := stepRows.Err(); err != nil {
+			return err
+		}
+	}
+	for _, job := range jobs {
+		if slot, ok := buildIndex[job.BuildID]; ok {
+			w.Builds[slot].Jobs = append(w.Builds[slot].Jobs, job)
+		}
+	}
+
+	artifactRows, err := s.db.Query(ctx, `
+		SELECT id, build_id, external_id, name, size_bytes, download_url, expired, expires_at,
+		       created_at, updated_at
+		FROM build_artifacts WHERE build_id = ANY($1::uuid[]) ORDER BY created_at, external_id`, buildIDs)
+	if err != nil {
+		return err
+	}
+	defer artifactRows.Close()
+	for artifactRows.Next() {
+		var artifact BuildArtifact
+		if err := artifactRows.Scan(&artifact.ID, &artifact.BuildID, &artifact.ExternalID, &artifact.Name,
+			&artifact.SizeBytes, &artifact.DownloadURL, &artifact.Expired, &artifact.ExpiresAt,
+			&artifact.CreatedAt, &artifact.UpdatedAt); err != nil {
+			return err
+		}
+		if slot, ok := buildIndex[artifact.BuildID]; ok {
+			w.Builds[slot].Artifacts = append(w.Builds[slot].Artifacts, artifact)
+		}
+	}
+	return artifactRows.Err()
 }
 
 func computeMetrics(w Workspace) Metrics {

@@ -617,6 +617,120 @@ func workflowRunTime(run WorkflowRun) time.Time {
 	return run.CreatedAt
 }
 
+// WorkflowRunDetail is the authoritative run record used for attempt, PR and
+// trigger traceability. The Gitea Actions API exposes it separately from the
+// task list so SPM never invents attempt or pull-request data.
+type WorkflowRunDetail struct {
+	ID           int64      `json:"id"`
+	RunNumber    int        `json:"run_number"`
+	RunAttempt   int        `json:"run_attempt"`
+	Name         string     `json:"name"`
+	DisplayTitle string     `json:"display_title"`
+	Status       string     `json:"status"`
+	Conclusion   string     `json:"conclusion"`
+	HeadSHA      string     `json:"head_sha"`
+	HeadBranch   string     `json:"head_branch"`
+	Event        string     `json:"event"`
+	HTMLURL      string     `json:"html_url"`
+	URL          string     `json:"url"`
+	Path         string     `json:"path"`
+	StartedAt    *time.Time `json:"started_at"`
+	CompletedAt  *time.Time `json:"completed_at"`
+	CreatedAt    *time.Time `json:"created_at"`
+	UpdatedAt    *time.Time `json:"updated_at"`
+	TriggerActor struct {
+		Login string `json:"login"`
+	} `json:"trigger_actor"`
+	PullRequests []struct {
+		Number int64  `json:"number"`
+		URL    string `json:"url"`
+	} `json:"pull_requests"`
+}
+
+// WorkflowJob is one job in a workflow run. Gitea returns the ordered steps
+// inline, so a single request covers job and step evidence.
+type WorkflowJob struct {
+	ID          int64          `json:"id"`
+	RunID       int64          `json:"run_id"`
+	RunAttempt  int            `json:"run_attempt"`
+	Name        string         `json:"name"`
+	Status      string         `json:"status"`
+	Conclusion  string         `json:"conclusion"`
+	RunnerName  string         `json:"runner_name"`
+	HeadSHA     string         `json:"head_sha"`
+	HeadBranch  string         `json:"head_branch"`
+	HTMLURL     string         `json:"html_url"`
+	URL         string         `json:"url"`
+	StartedAt   *time.Time     `json:"started_at"`
+	CompletedAt *time.Time     `json:"completed_at"`
+	CreatedAt   *time.Time     `json:"created_at"`
+	Steps       []WorkflowStep `json:"steps"`
+}
+
+// WorkflowStep is one step of a workflow job.
+type WorkflowStep struct {
+	Number      int        `json:"number"`
+	Name        string     `json:"name"`
+	Status      string     `json:"status"`
+	Conclusion  string     `json:"conclusion"`
+	StartedAt   *time.Time `json:"started_at"`
+	CompletedAt *time.Time `json:"completed_at"`
+}
+
+// WorkflowArtifact is one artifact uploaded by a workflow run.
+type WorkflowArtifact struct {
+	ID                 int64      `json:"id"`
+	Name               string     `json:"name"`
+	SizeInBytes        int64      `json:"size_in_bytes"`
+	ArchiveDownloadURL string     `json:"archive_download_url"`
+	Expired            bool       `json:"expired"`
+	ExpiresAt          *time.Time `json:"expires_at"`
+	CreatedAt          *time.Time `json:"created_at"`
+	UpdatedAt          *time.Time `json:"updated_at"`
+}
+
+// GetWorkflowRun reads one run's attempt, trigger and pull-request links. A 404
+// means the provider build predates the richer Actions API; callers keep the
+// task-list evidence instead of failing the whole reconciliation.
+func (c *Client) GetWorkflowRun(ctx context.Context, repoName string, runID int64) (WorkflowRunDetail, error) {
+	var run WorkflowRunDetail
+	if runID <= 0 {
+		return run, fmt.Errorf("gitengine: invalid workflow run id %d", runID)
+	}
+	err := c.getJSON(ctx, c.repoAPIPath(repoName, fmt.Sprintf("/actions/runs/%d", runID)), &run)
+	return run, err
+}
+
+// ListWorkflowJobs reads jobs and their inline steps for one run.
+func (c *Client) ListWorkflowJobs(ctx context.Context, repoName string, runID int64) ([]WorkflowJob, error) {
+	if runID <= 0 {
+		return nil, fmt.Errorf("gitengine: invalid workflow run id %d", runID)
+	}
+	var payload struct {
+		Jobs  []WorkflowJob `json:"jobs"`
+		Total int64         `json:"total_count"`
+	}
+	if err := c.getJSON(ctx, c.repoAPIPath(repoName, fmt.Sprintf("/actions/runs/%d/jobs?limit=100", runID)), &payload); err != nil {
+		return nil, err
+	}
+	return payload.Jobs, nil
+}
+
+// ListWorkflowArtifacts reads uploaded artifacts for one run.
+func (c *Client) ListWorkflowArtifacts(ctx context.Context, repoName string, runID int64) ([]WorkflowArtifact, error) {
+	if runID <= 0 {
+		return nil, fmt.Errorf("gitengine: invalid workflow run id %d", runID)
+	}
+	var payload struct {
+		Artifacts []WorkflowArtifact `json:"artifacts"`
+		Total     int64              `json:"total_count"`
+	}
+	if err := c.getJSON(ctx, c.repoAPIPath(repoName, fmt.Sprintf("/actions/runs/%d/artifacts", runID)), &payload); err != nil {
+		return nil, err
+	}
+	return payload.Artifacts, nil
+}
+
 func sortRepositoryEntries(entries []RepositoryContentEntry) {
 	for i := 1; i < len(entries); i++ {
 		for j := i; j > 0; j-- {

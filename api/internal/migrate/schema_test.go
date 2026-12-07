@@ -51,8 +51,8 @@ func TestEmbeddedMigrationsAreUniqueAndOrdered(t *testing.T) {
 	if len(names) == 0 {
 		t.Fatal("no embedded migrations found")
 	}
-	if names[len(names)-1] != "025_webhook_hardening.sql" {
-		t.Fatalf("latest migration = %q, want 025_webhook_hardening.sql", names[len(names)-1])
+	if names[len(names)-1] != "026_build_evidence.sql" {
+		t.Fatalf("latest migration = %q, want 026_build_evidence.sql", names[len(names)-1])
 	}
 
 	seenVersions := map[string]string{}
@@ -626,6 +626,67 @@ func TestWebhookHardeningMigrationIsComplete(t *testing.T) {
 	} {
 		if !strings.Contains(body, fragment) {
 			t.Errorf("025 rollback is missing %q", fragment)
+		}
+	}
+}
+
+func TestBuildEvidenceMigrationIsComplete(t *testing.T) {
+	forward := readMigration(t, "026_build_evidence.sql")
+	for _, fragment := range []string{
+		"ADD COLUMN IF NOT EXISTS pull_request_id UUID REFERENCES pull_requests(id) ON DELETE SET NULL",
+		"ADD COLUMN IF NOT EXISTS work_item_id UUID REFERENCES work_items(id) ON DELETE SET NULL",
+		"ADD COLUMN IF NOT EXISTS attempt INTEGER NOT NULL DEFAULT 1 CHECK (attempt > 0)",
+		"ADD COLUMN IF NOT EXISTS trigger_event VARCHAR(64) NOT NULL DEFAULT ''",
+		"ADD COLUMN IF NOT EXISTS trigger_actor VARCHAR(255) NOT NULL DEFAULT ''",
+		"ADD COLUMN IF NOT EXISTS duration_ms BIGINT",
+		"ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ",
+		"ADD COLUMN IF NOT EXISTS evidence_synced_at TIMESTAMPTZ",
+		"ADD COLUMN IF NOT EXISTS evidence_status VARCHAR(20) NOT NULL DEFAULT ''",
+		"builds_pull_request_idx",
+		"builds_work_item_idx",
+		"builds_repository_external_idx",
+		"builds_last_seen_idx",
+		"CREATE TABLE IF NOT EXISTS build_jobs",
+		"UNIQUE (build_id, external_id)",
+		"CHECK (status IN ('queued', 'running', 'success', 'failure', 'cancelled', 'timed_out'))",
+		"CREATE TABLE IF NOT EXISTS build_steps",
+		"UNIQUE (job_id, number)",
+		"CREATE TABLE IF NOT EXISTS build_artifacts",
+		"expired     BOOLEAN NOT NULL DEFAULT FALSE",
+		"build_artifacts_job_idx",
+	} {
+		if !strings.Contains(forward, fragment) {
+			t.Errorf("026 is missing %q", fragment)
+		}
+	}
+
+	rollback, err := os.ReadFile("rollback/026_build_evidence.sql")
+	if err != nil {
+		t.Fatalf("read build evidence rollback companion: %v", err)
+	}
+	body := string(rollback)
+	for _, table := range []string{"build_artifacts", "build_steps", "build_jobs"} {
+		if !strings.Contains(body, "DROP TABLE IF EXISTS "+table+";") {
+			t.Errorf("rollback does not drop %s", table)
+		}
+	}
+	for _, fragment := range []string{
+		"DROP INDEX IF EXISTS builds_last_seen_idx;",
+		"DROP INDEX IF EXISTS builds_repository_external_idx;",
+		"DROP INDEX IF EXISTS builds_work_item_idx;",
+		"DROP INDEX IF EXISTS builds_pull_request_idx;",
+		"DROP COLUMN IF EXISTS evidence_status",
+		"DROP COLUMN IF EXISTS evidence_synced_at",
+		"DROP COLUMN IF EXISTS last_seen_at",
+		"DROP COLUMN IF EXISTS duration_ms",
+		"DROP COLUMN IF EXISTS trigger_actor",
+		"DROP COLUMN IF EXISTS trigger_event",
+		"DROP COLUMN IF EXISTS attempt",
+		"DROP COLUMN IF EXISTS work_item_id",
+		"DROP COLUMN IF EXISTS pull_request_id",
+	} {
+		if !strings.Contains(body, fragment) {
+			t.Errorf("026 rollback is missing %q", fragment)
 		}
 	}
 }
