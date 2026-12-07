@@ -6,6 +6,9 @@ package server
 import (
 	"context"
 	"net/http"
+	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -70,11 +73,27 @@ type Handlers struct {
 // token verification. observability.RateLimit is in-process, so a multi-replica
 // deployment must also enforce these limits at the edge.
 const (
-	loginRateLimit   = 30
 	refreshRateLimit = 60
 	searchRateLimit  = 120
 	webhookRateLimit = 300
 )
+
+// loginRateLimit is the per-IP login budget. The integration stack shares one
+// client IP across the whole suite, so docker-compose.test.yml raises it
+// through SPM_LOGIN_RATE_LIMIT. A missing or invalid value keeps the default.
+var loginRateLimit = envPositiveInt("SPM_LOGIN_RATE_LIMIT", 30)
+
+func envPositiveInt(name string, fallback int) int {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value <= 0 {
+		return fallback
+	}
+	return value
+}
 
 // Register binds every HTTP route to the supplied handlers.
 func Register(r *gin.Engine, h Handlers) {

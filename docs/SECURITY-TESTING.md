@@ -81,13 +81,15 @@ A source guard reads every `.vue` file and fails if `v-html`, `innerHTML`, `oute
 
 | Surface | Budget | Key |
 |---|---|---|
-| `POST /api/v1/auth/login` | 30/minute | client IP |
+| `POST /api/v1/auth/login` | 30/minute (default; `SPM_LOGIN_RATE_LIMIT`) | client IP |
 | `POST /api/v1/auth/refresh` | 60/minute | client IP |
 | `GET /api/v1/search` | 120/minute | client IP |
 | All five webhook routes | 300/minute, shared | client IP |
 
 The limiter is in-process and fixed-window. A multi-replica deployment must enforce the same
-budgets at the ingress; the API limiter remains a backstop. Tests exhaust the real registered
+budgets at the ingress; the API limiter remains a backstop. The integration stack sets
+`SPM_LOGIN_RATE_LIMIT=300` because the whole suite logs in from one container address; the
+production default remains 30. Tests exhaust the real registered
 route and assert `429` with `Retry-After`; the webhook test rotates providers after exhaustion to
 prove the budget is shared. The OpenAPI contract documents `429` on every rate-limited route and
 `TestOpenAPIContractMatchesRouter` fails if that documentation drifts.

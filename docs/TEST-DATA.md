@@ -99,6 +99,10 @@ factory records the last change and `Scenario.Login` waits out that boundary
 before the first sign-in. Tests should call `scenario.Login` rather than logging
 in directly.
 
+Every fixture shares the integration runner's client IP, so the test stack sets
+`SPM_LOGIN_RATE_LIMIT=300` in `docker-compose.test.yml`. The production default
+remains 30 logins per minute per IP.
+
 The `owner` fixture creates the main project. This is deliberate: adding an
 `owner` demotes the previous owner and invalidates their tokens, and the shared
 admin session must stay valid for the rest of the suite. The shared admin uses

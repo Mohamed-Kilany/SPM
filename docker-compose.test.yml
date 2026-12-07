@@ -151,6 +151,9 @@ services:
       NATS_EVENT_RETENTION_DAYS: "1"
       JWT_SECRET:                "ci-jwt-secret-not-for-prod"
       JWT_EXPIRY_HOURS:          "24"
+      # The whole integration suite shares one client IP. Raise the per-IP
+      # login budget so role fixtures cannot exhaust it for later tests.
+      SPM_LOGIN_RATE_LIMIT:      "300"
       GITEA_BASE_URL:            "http://test_gitea:3000"
       GITEA_API_TOKEN:           "${GITEA_API_TOKEN:-ci-gitea-api-token}"
       GITEA_ORG:                 "spm"
