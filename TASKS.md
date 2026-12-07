@@ -4463,18 +4463,29 @@ its loading, empty, error, partial, permission-denied and responsive states exis
   regression section.
 
 #### QAT-08 · Test data factories and deterministic fixtures
-- **Status:** TODO · **Priority:** P1 · **Estimate:** M · **Branch:** `test/data-factories`
+- **Status:** IN PROGRESS · **Priority:** P1 · **Estimate:** M · **Branch:** `test/data-factories`
 - **Depends on:** QAT-02
 - **Scope:** Build factories/fixtures for users, projects, planning, tests, code, builds and
   deployments with deterministic seeds, cleanup and no production data.
 - **Acceptance criteria:**
-  - [ ] Tests create isolated data with one call.
-  - [ ] Fixtures cover every role and capability.
-  - [ ] Seeds are reproducible and documented.
-  - [ ] Cleanup is automatic and safe.
-  - [ ] No real customer/PII data is used.
-- **Tests/evidence:** Factory tests, parallel isolation test.
-- **Docs/telemetry:** Test data guide.
+  - [x] Tests create isolated data with one call.
+  - [x] Fixtures cover every role and capability.
+  - [x] Seeds are reproducible and documented.
+  - [x] Cleanup is automatic and safe.
+  - [x] No real customer/PII data is used.
+- **Tests/evidence:** `api/tests/integration/factory.go` creates a project, six role fixtures
+  (the global viewer owns a dedicated second project because SPM permits one owner per project),
+  and planning, test, code, build and deployment artifacts through the real HTTP API. Builds and
+  deployments arrive through signed CI/CD webhooks using the repository token, so normalization
+  and traceability run end to end. `api/tests/integration/factory_test.go` covers one-call artifact
+  completeness, the `/auth/me` capability matrix plus representative handler denials, seed
+  reproducibility, scoped cleanup, synthetic/PII policy and parallel cross-project isolation.
+  Local `gofmt` and `go vet -tags integration ./tests/integration/` pass; the
+  `Integration: real dependencies` job remains the runtime authority and this card stays IN
+  PROGRESS until its required contexts are green.
+- **Docs/telemetry:** `docs/TEST-DATA.md` documents the factory API, `SPM_TEST_SEED`,
+  `SPM_TEST_RUN_ID`, `SPM_TEST_KEEP_DATA`, role fixtures, cleanup safety, PII policy and parallel
+  use.
 
 #### QAT-09 · Flake detection and quarantine policy
 - **Status:** TODO · **Priority:** P2 · **Estimate:** S · **Branch:** `docs/flake-policy`
@@ -5504,8 +5515,8 @@ labels must exist in the repository.
 | 6 — Search and analytics | `SRH`, `ANL` | 11 | 0 | 0 | 11 |
 | 7 — AI | `AI` | 9 | 0 | 0 | 9 |
 | 8 - Observability and operations | `OBS`, `OPS` | 20 | 3 | 0 | 17 |
-| 9 — Quality and certification | `QAT` | 10 | 3 | 0 | 7 |
-| **Total** | - | **128** | **30** | **0** | **98** |
+| 9 — Quality and certification | `QAT` | 10 | 3 | 1 | 6 |
+| **Total** | - | **128** | **30** | **1** | **97** |
 
 ### C.2 Card index by phase
 
