@@ -3665,19 +3665,47 @@ its loading, empty, error, partial, permission-denied and responsive states exis
   `docs/OBSERVABILITY.md`.
 
 #### DEL-02 · Argo CD reconciliation and health
-- **Status:** IN PROGRESS · **Priority:** P1 · **Estimate:** L · **Branch:** `feature/delivery-argocd`
+- **Status:** DONE · **Priority:** P1 · **Estimate:** L · **Branch:** `feature/delivery-argocd`
 - **Depends on:** COD-08
 - **Scope:** Reconcile Argo CD applications, sync status, health, revision, history and drift;
   link deployments to environments, commits, builds and work items. Support webhook and
   polling reconciliation.
 - **Acceptance criteria:**
-  - [ ] Environment shows app sync/health/revision/history.
-  - [ ] Drift and degraded health are visible with evidence.
-  - [ ] Reconciliation is idempotent and survives provider downtime.
-  - [ ] Deployment history links to the exact revision/manifest.
-  - [ ] No manual deployment entry is the normal path.
-- **Tests/evidence:** Mock Argo tests, reconciliation test, Playwright delivery.
-- **Docs/telemetry:** Argo runbook + sync/health metrics.
+  - [x] Environment shows app sync/health/revision/history.
+  - [x] Drift and degraded health are visible with evidence.
+  - [x] Reconciliation is idempotent and survives provider downtime.
+  - [x] Deployment history links to the exact revision/manifest.
+  - [x] No manual deployment entry is the normal path.
+- **Tests/evidence:** Migration `027` plus rollback adds `sync_status`, `target_revision`,
+  `source_repo_url`, `source_path`, `images`, `last_observed_at`/`observed_via` and the
+  append-only `deployment_syncs` table. `syncArgo` is the only deployment writer: a
+  per-application advisory lock serializes webhook/poll races, freshness advances on every
+  observation, and history/activity/SSE are written only on a provider state change. Polling
+  reads the full Application (sync, health, target revision, repo/path/chart, images,
+  operation timings and resources); the Argo webhook parses the same object and resolves the
+  project/environment from explicit labels or the notification. Drift is a first-class
+  `unknown`/`synced`/`out_of_sync` state, and only drift/degraded resources and deduped images
+  (50 each) are retained as evidence. The workspace snapshot and delivery room show per
+  environment sync/health, live and target revisions, manifest source, last observation,
+  drift/history/evidence dialogs and a commit deep-link; a contract test rejects manual
+  deployment/health writes. Provider fixtures and unit tests cover sync normalization, bounded
+  evidence and the Argo gauges; `api/tests/integration/delivery_argocd_test.go` proves polling
+  idempotency/freshness, drift/degraded evidence, provider downtime, recovery with a new
+  revision/build link and webhook idempotency against real PostgreSQL; the linked-SDLC
+  Playwright spec asserts the healthy card/history, simulated drift and recovery, evidence
+  modal and axe. The final code head `08e32c2` passed all 11 required contexts in run
+  [48274117338](https://github.com/Mohamed-Kilany/SPM/actions/runs/48274117338):
+  `Go: fmt, vet, test, build` in 2m54s, `UI: typecheck, test, build` in 34s,
+  `Integration: real dependencies` in 4m2s and `E2E: Playwright and axe` in 6m43s, with CodeQL
+  run [48274117407](https://github.com/Mohamed-Kilany/SPM/actions/runs/48274117407),
+  dependency review, Compose, images and pytest green. The E2E Argo surface is the deterministic
+  API double, not a real Argo CD control plane. Merged as PR #87.
+- **Docs/telemetry:** `docs/DELIVERY-ARGOCD.md` is the reconciliation/health runbook (identity,
+  evidence model, drift, downtime, operator queries); `docs/DELIVERY-INGESTION.md` links build
+  evidence to the deployment projection, and `docs/ARCHITECTURE.md`/`k8s/argocd/README.md`
+  describe the read-only source. `docs/OBSERVABILITY.md` documents
+  `spm_delivery_argocd_applications`, `..._drift` and `..._degraded` alongside the shared
+  `spm_delivery_reconcile_*` metrics.
 
 #### DEL-03 · Promotion, approvals and rollback
 - **Status:** TODO · **Priority:** P1 · **Estimate:** L · **Branch:** `feature/delivery-promotion-rollback`
@@ -5567,12 +5595,12 @@ labels must exist in the repository.
 | 2 — Design system and shell | `UX` | 16 | 0 | 0 | 16 |
 | 3 — Screen redesigns | `UI` | 16 | 0 | 0 | 16 |
 | 4 - Planning, board, test depth | `PLN`, `BRD`, `TST` | 13 | 11 | 0 | 2 |
-| 5 — Code and delivery | `COD`, `DEL` | 12 | 2 | 0 | 10 |
+| 5 — Code and delivery | `COD`, `DEL` | 12 | 3 | 0 | 9 |
 | 6 — Search and analytics | `SRH`, `ANL` | 11 | 0 | 0 | 11 |
 | 7 — AI | `AI` | 9 | 0 | 0 | 9 |
 | 8 - Observability and operations | `OBS`, `OPS` | 20 | 3 | 0 | 17 |
 | 9 - Quality and certification | `QAT` | 10 | 4 | 0 | 6 |
-| **Total** | - | **128** | **33** | **0** | **95** |
+| **Total** | - | **128** | **34** | **0** | **94** |
 
 ### C.2 Card index by phase
 
@@ -5643,6 +5671,7 @@ labels must exist in the repository.
 | 2026-12-07 | Closed QAT-08: deterministic test data factories now create an isolated project, six role fixtures and a complete planning/test/code/build/deployment graph in one call, with seed-derived content, signed CI/CD webhooks, scoped automatic cleanup and a parallel-isolation proof. The final code head `d3ce5ea` passed all 11 required contexts in run [47797362752](https://github.com/Mohamed-Kilany/SPM/actions/runs/47797362752): `Go: fmt, vet, test, build` in 2m0s, `UI: typecheck, test, build` in 26s, `Integration: real dependencies` in 2m56s and `E2E: Playwright and axe` in 5m47s, with CodeQL, dependency review, Compose, images and pytest green. The gate exposed a missing suite revision and a shared-IP login budget; the factory now sends the suite revision and the integration stack raises `SPM_LOGIN_RATE_LIMIT` to 300 while production keeps 30. Merged as PR #81 | Maintainer |
 | 2026-12-07 | Closed COD-08: hardened every inbound webhook with a durable delivery ledger (attempt accounting, audit-only event ids, crash reclaim and a `dead` state), an optional timestamp replay window, constant-time signature/token checks, repository-token rotation with a bounded overlap and `*_PREVIOUS` shared-secret fallbacks, admin delivery visibility with keyset pagination and audited requeue, and bounded `spm_webhook_*` metrics. The final code head `2829e39` passed all 11 required contexts in run [47804817111](https://github.com/Mohamed-Kilany/SPM/actions/runs/47804817111): `Go: fmt, vet, test, build` in 2m32s, `UI: typecheck, test, build` in 36s, `Integration: real dependencies` in 3m44s and `E2E: Playwright and axe` in 5m53s, with CodeQL run [47804817223](https://github.com/Mohamed-Kilany/SPM/actions/runs/47804817223), dependency review, Compose, images and pytest green. The gate exposed a misformatted `workspace_sync.go` and an unquoted OpenAPI description, both fixed before the green run. Merged as PR #82; DEL-01 and DEL-02 are unblocked | Maintainer |
 | 2026-12-09 | Closed DEL-01: Gitea Actions runs are now the only build evidence source. Migration `026` adds PR/work-item links, attempt, trigger identity, duration, freshness columns and normalized `build_jobs`/`build_steps`/`build_artifacts`; the reconciler reads the task list plus 1.25+ run detail, jobs and artifacts, keys one build per `(repository_id, external_id)`, keeps terminal results against late observations, replaces evidence on re-runs and times out stale in-flight runs. The workspace snapshot and delivery UI show attempt, trigger, jobs, inline steps, artifacts and log/run links. Added provider fixtures, real-PostgreSQL rerun/stale integration coverage, Playwright job/step assertions, `docs/DELIVERY-INGESTION.md` and the `spm_delivery_reconcile_*` metrics. The final code head `16d59f6` passed all 11 required contexts in run [48255834857](https://github.com/Mohamed-Kilany/SPM/actions/runs/48255834857): `Go: fmt, vet, test, build` in 2m25s, `UI: typecheck, test, build` in 35s, `Integration: real dependencies` in 4m48s and `E2E: Playwright and axe` in 5m43s, with CodeQL run [48255834917](https://github.com/Mohamed-Kilany/SPM/actions/runs/48255834917), dependency review, Compose, images and pytest green. The gate exposed an unmapped `completed` status reaching `builds_status_check` and Gitea 1.24 lacking the run-detail/jobs routes; status normalization, run-detail reconciliation and Gitea 1.27.3 fixed both. Merged as PR #83 | Maintainer |
+| 2026-12-09 | Closed DEL-02: Argo CD is now the only deployment-state source. Migration `027` adds sync status, live/target revision, manifest source, images, observation freshness and the append-only `deployment_syncs` history; `syncArgo` serializes webhook/poll observations with an advisory lock, advances freshness on every pass and writes history/activity/SSE only on a real state change. Polling reads the full Application and the webhook parses the same object, resolving project/environment from explicit labels. Drift is a first-class `out_of_sync` state with bounded resource evidence; provider downtime keeps the last known projection. The delivery room shows per-environment sync/health, revisions, manifest, last observation, drift alerts, history and evidence dialogs; a contract test rejects manual deployment/health writes. Added the `argo-stub` status simulation, unit/provider fixtures, real-PostgreSQL idempotency/drift/downtime/recovery integration coverage, Playwright drift/recovery and axe assertions, `docs/DELIVERY-ARGOCD.md` and the three Argo gauges. The final code head `08e32c2` passed all 11 required contexts in run [48274117338](https://github.com/Mohamed-Kilany/SPM/actions/runs/48274117338): `Go: fmt, vet, test, build` in 2m54s, `UI: typecheck, test, build` in 34s, `Integration: real dependencies` in 4m2s and `E2E: Playwright and axe` in 6m43s, with CodeQL run [48274117407](https://github.com/Mohamed-Kilany/SPM/actions/runs/48274117407), dependency review, Compose, images and pytest green. The E2E Argo surface is the deterministic API double; no real Argo CD control-plane claim is made. Merged as PR #87 | Maintainer |
 
 > **Maintenance rule:** when a task moves to `DONE`, update its card status, the totals in
 > C.1, and (if a P0) mark it closed in C.3 in the same PR. `TASKS.md` is reviewed at every
