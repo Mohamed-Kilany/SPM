@@ -4,6 +4,15 @@
 `docs/ENTERPRISE_SPEC.md`, runtime topology in `docs/ARCHITECTURE.md`, and the HTTP
 contract in `docs/openapi.yaml`.
 
+## Session handoff
+
+1. Read the active card in `TASKS.md` and the current state at the end of this file.
+2. Run `git status`, `git branch --show-current`, `gh pr list --state open` and
+   `gh pr checks <n>` before editing. Continue only the active branch/PR.
+3. Keep the worktree clean; finish the card's `TASKS.md` evidence before merging.
+4. At the end of the task, rewrite the current-state section and leave the next
+   concrete step explicit.
+
 ## Repository shape
 
 - `api/` — Go 1.27 Gin API. Entrypoint `api/cmd/api`; domain packages are under
@@ -58,9 +67,16 @@ Full local gates: `powershell -File scripts/verify.ps1` (Docker-based),
 - CI checks `gofmt -l internal cmd`, not the whole repo. With `core.autocrlf=true`
   untouched files show as unformatted; format only files you edited.
 - Go integration tests use the `integration` build tag and require `DATABASE_URL`
-  and `NATS_URL`. Without them they skip; a local skip is not evidence. Integration
-  and E2E are required CI contexts and are path-aware (`api/`, `ui/`, `ai/`, test
-  Compose files, live scripts).
+  and `NATS_URL`. Without them they skip; a local skip is not evidence. Required
+  live contexts are path-aware: integration runs for API/test-stack changes, E2E
+  runs for API/UI/AI/edge/test-stack changes.
+- Every mutation is authorized server-side, audited and streamed; UI hiding is not
+  a security control. The platform is offline-first: no external telemetry,
+  analytics or runtime network calls. The production UI is built by
+  `ui/Dockerfile`; host `ui/dist` is not a runtime dependency.
+- The E2E Argo CD surface is a deterministic API double. It exercises SPM's real
+  client/reconciler, not a real Argo CD control plane; do not claim full Argo
+  control-plane evidence from E2E.
 - Migrations are embedded and applied at API startup in lexical order. Forward
   files are expand-only; contract/drop statements belong in
   `api/internal/migrate/rollback/NNN_*.sql` (never embedded). Update
@@ -109,9 +125,12 @@ Full local gates: `powershell -File scripts/verify.ps1` (Docker-based),
 - `master`: `0584129` — PR #84 merged the `glob@14.0.8` override for Dependabot
   alerts #20/#22. Open Dependabot alerts: **0**.
 - Active PR: **#83** `feature/delivery-gitea-actions` — DEL-01 Gitea Actions
-  ingestion. Head `4dd95fb` fixes the unknown-status DB constraint failure and
-  upgrades the stack to Gitea 1.27.3 for job/step evidence. PR is `BEHIND master`
-  after #84; update the branch if GitHub requires it, then re-watch checks.
+  ingestion. Head `16d59f6` merges `master` into the fix head, so the Gitea 1.27.3
+  upgrade and the status-normalization fix now include the glob override. PR gate
+  and CodeQL were restarted after that merge; watch `E2E: Playwright and axe` and
+  `Integration: real dependencies` first.
+- Docs PR: **#85** `docs/agents-md` adds this file. Keep it open until #83 lands,
+  then refresh this snapshot and squash-merge it.
 - After #83 is green: set DEL-01 to DONE in `TASKS.md`, Phase 5 totals to 2 done /
   10 todo, overall to 33 done / 95 todo, add the changelog row, squash-merge, then
   sync `master`.
