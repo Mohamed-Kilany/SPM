@@ -713,6 +713,17 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   const branchBuild = page.getByTestId('build-row').filter({ hasText: BRANCH_NAME }).first()
   await expect(branchBuild).toContainText('Passed', { timeout: 150_000 })
 
+  // Build evidence is a provider projection: expanding the run shows the
+  // attempt/trigger summary, the real Gitea job, its steps and the log link.
+  await branchBuild.locator('button').first().click()
+  const buildEvidence = branchBuild.getByTestId('build-evidence')
+  await expect(buildEvidence).toBeVisible()
+  await expect(buildEvidence).toContainText('Attempt')
+  await expect(buildEvidence).toContainText('Evidence synced')
+  await expect(buildEvidence.getByTestId('build-job').first()).toBeVisible({ timeout: 90_000 })
+  await expect(buildEvidence.getByTestId('build-step').first()).toBeVisible()
+  await expect(buildEvidence.getByRole('link', { name: /Open run/ })).toBeVisible()
+
   await page.getByRole('button', { name: 'PR', exact: true }).first().click()
   const prDialog = page.getByRole('dialog', { name: 'Open pull request' })
   await prDialog.locator('#pr-title').fill(`Implement ${FEATURE_TITLE}`)

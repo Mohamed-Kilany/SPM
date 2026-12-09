@@ -82,9 +82,9 @@ services:
 
   # â”€â”€ Gitea â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   gitea:
-    # Gitea 1.24+ is required for the stable Actions runs API that SPM uses
-    # to reconcile CI results without manual status entry.
-    image: gitea/gitea:1.24.7
+    # Gitea 1.27+ is required for the Actions run detail and jobs API that SPM
+    # uses to ingest job/step/artifact evidence without manual status entry.
+    image: gitea/gitea:1.27.3
     restart: unless-stopped
     environment:
       USER_UID:                        "1000"

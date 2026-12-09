@@ -714,6 +714,57 @@ export interface Build {
   completed_at: string | null
   created_at: string
   updated_at: string
+  pull_request_id: string | null
+  work_item_id: string | null
+  attempt: number
+  trigger_event: string
+  trigger_actor: string
+  duration_ms: number
+  last_seen_at: string | null
+  evidence_synced_at: string | null
+  jobs: BuildJob[]
+  artifacts: BuildArtifact[]
+}
+
+export interface BuildJob {
+  id: string
+  build_id: string
+  external_id: string
+  name: string
+  status: string
+  conclusion: string
+  runner_name: string
+  head_sha: string
+  logs_url: string
+  started_at: string | null
+  completed_at: string | null
+  duration_ms: number
+  steps: BuildStep[]
+}
+
+export interface BuildStep {
+  id: string
+  job_id: string
+  number: number
+  name: string
+  status: string
+  conclusion: string
+  started_at: string | null
+  completed_at: string | null
+  duration_ms: number
+}
+
+export interface BuildArtifact {
+  id: string
+  build_id: string
+  external_id: string
+  name: string
+  size_bytes: number
+  download_url: string
+  expired: boolean
+  expires_at: string | null
+  created_at: string
+  updated_at: string
 }
 
 export interface Deployment {

@@ -3627,18 +3627,42 @@ its loading, empty, error, partial, permission-denied and responsive states exis
   `docs/SECURITY-TESTING.md` maps the regression coverage.
 
 #### DEL-01 · Gitea Actions ingestion and build evidence
-- **Status:** TODO · **Priority:** P1 · **Estimate:** L · **Branch:** `feature/delivery-gitea-actions`
+- **Status:** DONE · **Priority:** P1 · **Estimate:** L · **Branch:** `feature/delivery-gitea-actions`
 - **Depends on:** COD-08
 - **Scope:** Ingest workflow runs, jobs, steps, artifacts, logs links, durations, commit/PR and
   trigger identity. Model build status transitions and link to work items.
 - **Acceptance criteria:**
-  - [ ] Builds are created/updated only from provider evidence, not manual entry.
-  - [ ] Jobs/steps/status/duration/log links are visible.
-  - [ ] Re-runs update the same build identity or create a linked attempt.
-  - [ ] Builds link to commit, PR, work item and deployment.
-  - [ ] Stale/in-flight builds reconcile after restart.
-- **Tests/evidence:** Provider fixtures, reconciliation test, Playwright build detail.
-- **Docs/telemetry:** Build model + ingestion runbook.
+  - [x] Builds are created/updated only from provider evidence, not manual entry.
+  - [x] Jobs/steps/status/duration/log links are visible.
+  - [x] Re-runs update the same build identity or create a linked attempt.
+  - [x] Builds link to commit, PR, work item and deployment.
+  - [x] Stale/in-flight builds reconcile after restart.
+- **Tests/evidence:** Migration `026` plus rollback adds `pull_request_id`, `work_item_id`, `attempt`,
+  trigger identity, `duration_ms`, `last_seen_at`, `evidence_synced_at`/`status` and the normalized
+  `build_jobs`/`build_steps`/`build_artifacts` tables. `gitengine` reads `/actions/tasks` for run
+  identity and the 1.25+ `/actions/runs/{id}`, `/jobs` and `/artifacts` endpoints for attempt,
+  trigger, PR links, jobs, inline steps and artifacts. `syncBuild` keys builds by
+  `(repository_id, external_id)`, keeps terminal results against late observations, starts a new
+  lifecycle for a higher attempt and clears old evidence; the reconciler links PRs and work items,
+  marks stale in-flight runs `timed_out`, and refreshes evidence on status transitions. The
+  workspace snapshot exposes nested build evidence and the delivery UI expands jobs, steps and log
+  links. Provider fixtures cover run detail/jobs/artifacts and the rerun/stale cases;
+  `api/tests/integration/delivery_ingestion_test.go` proves attempt replacement, PR/work-item links
+  and the stale sweep against real PostgreSQL, and the linked-SDLC Playwright spec asserts a real
+  Gitea job, steps and run link. The final code head `16d59f6` passed all 11 required contexts in run
+  [48255834857](https://github.com/Mohamed-Kilany/SPM/actions/runs/48255834857):
+  `Go: fmt, vet, test, build` in 2m25s, `UI: typecheck, test, build` in 35s,
+  `Integration: real dependencies` in 4m48s and `E2E: Playwright and axe` in 5m43s, with CodeQL run
+  [48255834917](https://github.com/Mohamed-Kilany/SPM/actions/runs/48255834917), dependency review,
+  Compose, images and pytest green. The gate exposed an unmapped `completed` status reaching
+  `builds_status_check` and Gitea 1.24 missing the run-detail/jobs routes; `normalizeBuildStatus` now
+  returns only normalized values, reconciliation uses run-detail status, and the stack pins Gitea
+  1.27.3. Merged as PR #83.
+- **Docs/telemetry:** `docs/DELIVERY-INGESTION.md` documents build identity, evidence, reconciliation
+  and failure behaviour; `spm_delivery_reconcile_runs_total`,
+  `spm_delivery_reconcile_duration_seconds` and
+  `spm_delivery_reconcile_last_success_timestamp_seconds` are documented in
+  `docs/OBSERVABILITY.md`.
 
 #### DEL-02 · Argo CD reconciliation and health
 - **Status:** TODO · **Priority:** P1 · **Estimate:** L · **Branch:** `feature/delivery-argocd`
@@ -5543,12 +5567,12 @@ labels must exist in the repository.
 | 2 — Design system and shell | `UX` | 16 | 0 | 0 | 16 |
 | 3 — Screen redesigns | `UI` | 16 | 0 | 0 | 16 |
 | 4 - Planning, board, test depth | `PLN`, `BRD`, `TST` | 13 | 11 | 0 | 2 |
-| 5 — Code and delivery | `COD`, `DEL` | 12 | 1 | 0 | 11 |
+| 5 — Code and delivery | `COD`, `DEL` | 12 | 2 | 0 | 10 |
 | 6 — Search and analytics | `SRH`, `ANL` | 11 | 0 | 0 | 11 |
 | 7 — AI | `AI` | 9 | 0 | 0 | 9 |
 | 8 - Observability and operations | `OBS`, `OPS` | 20 | 3 | 0 | 17 |
 | 9 - Quality and certification | `QAT` | 10 | 4 | 0 | 6 |
-| **Total** | - | **128** | **32** | **0** | **96** |
+| **Total** | - | **128** | **33** | **0** | **95** |
 
 ### C.2 Card index by phase
 
@@ -5618,6 +5642,7 @@ labels must exist in the repository.
 | 2026-11-30 | Closed QAT-07: the real-router authorization suite, header-only/CSRF checks, capability and admin gates, IDOR coverage extended to comments/labels/custom fields/saved filters/links, XSS rendering and raw-HTML sink guards, API rate limits for search and webhooks, webhook replay/no-cookie/secret-leak tests and the SSRF path boundary are all green. The final code head `a901494` passed all required contexts in run [46495030537](https://github.com/Mohamed-Kilany/SPM/actions/runs/46495030537): `Go: fmt, vet, test, build` in 2m34s, `UI: typecheck, test, build` in 31s, `Integration: real dependencies` in 2m40s and `E2E: Playwright and axe` in 4m58s, with CodeQL, dependency review, Compose, images and pytest green. The gate exposed a private saved-filter fixture and a single-occurrence `replace` in the XSS guard, both fixed before the green run. Merged as PR #74. Self-approval coverage remains with `GOV-03`/`COD-03` and is not claimed | Maintainer |
 | 2026-12-07 | Closed QAT-08: deterministic test data factories now create an isolated project, six role fixtures and a complete planning/test/code/build/deployment graph in one call, with seed-derived content, signed CI/CD webhooks, scoped automatic cleanup and a parallel-isolation proof. The final code head `d3ce5ea` passed all 11 required contexts in run [47797362752](https://github.com/Mohamed-Kilany/SPM/actions/runs/47797362752): `Go: fmt, vet, test, build` in 2m0s, `UI: typecheck, test, build` in 26s, `Integration: real dependencies` in 2m56s and `E2E: Playwright and axe` in 5m47s, with CodeQL, dependency review, Compose, images and pytest green. The gate exposed a missing suite revision and a shared-IP login budget; the factory now sends the suite revision and the integration stack raises `SPM_LOGIN_RATE_LIMIT` to 300 while production keeps 30. Merged as PR #81 | Maintainer |
 | 2026-12-07 | Closed COD-08: hardened every inbound webhook with a durable delivery ledger (attempt accounting, audit-only event ids, crash reclaim and a `dead` state), an optional timestamp replay window, constant-time signature/token checks, repository-token rotation with a bounded overlap and `*_PREVIOUS` shared-secret fallbacks, admin delivery visibility with keyset pagination and audited requeue, and bounded `spm_webhook_*` metrics. The final code head `2829e39` passed all 11 required contexts in run [47804817111](https://github.com/Mohamed-Kilany/SPM/actions/runs/47804817111): `Go: fmt, vet, test, build` in 2m32s, `UI: typecheck, test, build` in 36s, `Integration: real dependencies` in 3m44s and `E2E: Playwright and axe` in 5m53s, with CodeQL run [47804817223](https://github.com/Mohamed-Kilany/SPM/actions/runs/47804817223), dependency review, Compose, images and pytest green. The gate exposed a misformatted `workspace_sync.go` and an unquoted OpenAPI description, both fixed before the green run. Merged as PR #82; DEL-01 and DEL-02 are unblocked | Maintainer |
+| 2026-12-09 | Closed DEL-01: Gitea Actions runs are now the only build evidence source. Migration `026` adds PR/work-item links, attempt, trigger identity, duration, freshness columns and normalized `build_jobs`/`build_steps`/`build_artifacts`; the reconciler reads the task list plus 1.25+ run detail, jobs and artifacts, keys one build per `(repository_id, external_id)`, keeps terminal results against late observations, replaces evidence on re-runs and times out stale in-flight runs. The workspace snapshot and delivery UI show attempt, trigger, jobs, inline steps, artifacts and log/run links. Added provider fixtures, real-PostgreSQL rerun/stale integration coverage, Playwright job/step assertions, `docs/DELIVERY-INGESTION.md` and the `spm_delivery_reconcile_*` metrics. The final code head `16d59f6` passed all 11 required contexts in run [48255834857](https://github.com/Mohamed-Kilany/SPM/actions/runs/48255834857): `Go: fmt, vet, test, build` in 2m25s, `UI: typecheck, test, build` in 35s, `Integration: real dependencies` in 4m48s and `E2E: Playwright and axe` in 5m43s, with CodeQL run [48255834917](https://github.com/Mohamed-Kilany/SPM/actions/runs/48255834917), dependency review, Compose, images and pytest green. The gate exposed an unmapped `completed` status reaching `builds_status_check` and Gitea 1.24 lacking the run-detail/jobs routes; status normalization, run-detail reconciliation and Gitea 1.27.3 fixed both. Merged as PR #83 | Maintainer |
 
 > **Maintenance rule:** when a task moves to `DONE`, update its card status, the totals in
 > C.1, and (if a P0) mark it closed in C.3 in the same PR. `TASKS.md` is reviewed at every

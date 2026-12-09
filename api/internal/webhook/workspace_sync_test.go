@@ -15,7 +15,8 @@ func TestNormalizeBuildStatus(t *testing.T) {
 		{"completed", "timed_out", "timed_out"},
 		{"completed", "cancelled", "cancelled"},
 		{"FAILED", "", "failure"},
-		{"unknown", "", "unknown"},
+		{"completed", "", ""},
+		{"unknown", "", ""},
 	}
 	for _, test := range tests {
 		if got := normalizeBuildStatus(test.status, test.conclusion); got != test.want {
