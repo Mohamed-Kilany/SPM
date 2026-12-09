@@ -283,6 +283,9 @@ because those values are unbounded.
 | `spm_delivery_reconcile_duration_seconds` | histogram | `source` | Reconciliation latency |
 | `spm_delivery_reconcile_last_success_timestamp_seconds` | gauge | `source` | Last successful run |
 
+Build identity, evidence tables, stale-build policy and failure behaviour are
+documented in [`DELIVERY-INGESTION.md`](DELIVERY-INGESTION.md).
+
 ### Runtime
 
 The registry also exports the standard Go collector (`go_*`) and process

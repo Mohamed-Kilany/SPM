@@ -511,24 +511,79 @@ type PullRequest struct {
 	MergedAt       *time.Time `json:"merged_at"`
 }
 
-// Build is a CI execution.
+// Build is a CI execution. Every field is projected from provider evidence;
+// there is no manual build-result endpoint.
 type Build struct {
-	ID           uuid.UUID              `json:"id"`
-	ProjectID    uuid.UUID              `json:"project_id"`
-	RepositoryID *uuid.UUID             `json:"repository_id"`
-	CommitSHA    string                 `json:"commit_sha"`
-	Branch       string                 `json:"branch"`
-	Provider     string                 `json:"provider"`
-	ExternalID   string                 `json:"external_id"`
-	Number       string                 `json:"number"`
-	Status       string                 `json:"status"`
-	LogsURL      string                 `json:"logs_url"`
-	TriggeredBy  *uuid.UUID             `json:"triggered_by"`
-	Metadata     map[string]interface{} `json:"metadata"`
-	StartedAt    *time.Time             `json:"started_at"`
-	CompletedAt  *time.Time             `json:"completed_at"`
-	CreatedAt    time.Time              `json:"created_at"`
-	UpdatedAt    time.Time              `json:"updated_at"`
+	ID               uuid.UUID              `json:"id"`
+	ProjectID        uuid.UUID              `json:"project_id"`
+	RepositoryID     *uuid.UUID             `json:"repository_id"`
+	CommitSHA        string                 `json:"commit_sha"`
+	Branch           string                 `json:"branch"`
+	Provider         string                 `json:"provider"`
+	ExternalID       string                 `json:"external_id"`
+	Number           string                 `json:"number"`
+	Status           string                 `json:"status"`
+	LogsURL          string                 `json:"logs_url"`
+	TriggeredBy      *uuid.UUID             `json:"triggered_by"`
+	Metadata         map[string]interface{} `json:"metadata"`
+	StartedAt        *time.Time             `json:"started_at"`
+	CompletedAt      *time.Time             `json:"completed_at"`
+	CreatedAt        time.Time              `json:"created_at"`
+	UpdatedAt        time.Time              `json:"updated_at"`
+	PullRequestID    *uuid.UUID             `json:"pull_request_id"`
+	WorkItemID       *uuid.UUID             `json:"work_item_id"`
+	Attempt          int                    `json:"attempt"`
+	TriggerEvent     string                 `json:"trigger_event"`
+	TriggerActor     string                 `json:"trigger_actor"`
+	DurationMS       int64                  `json:"duration_ms"`
+	LastSeenAt       *time.Time             `json:"last_seen_at"`
+	EvidenceSyncedAt *time.Time             `json:"evidence_synced_at"`
+	Jobs             []BuildJob             `json:"jobs"`
+	Artifacts        []BuildArtifact        `json:"artifacts"`
+}
+
+// BuildJob is one job of a provider workflow run.
+type BuildJob struct {
+	ID          uuid.UUID   `json:"id"`
+	BuildID     uuid.UUID   `json:"build_id"`
+	ExternalID  string      `json:"external_id"`
+	Name        string      `json:"name"`
+	Status      string      `json:"status"`
+	Conclusion  string      `json:"conclusion"`
+	RunnerName  string      `json:"runner_name"`
+	HeadSHA     string      `json:"head_sha"`
+	LogsURL     string      `json:"logs_url"`
+	StartedAt   *time.Time  `json:"started_at"`
+	CompletedAt *time.Time  `json:"completed_at"`
+	DurationMS  int64       `json:"duration_ms"`
+	Steps       []BuildStep `json:"steps"`
+}
+
+// BuildStep is one step of a provider workflow job.
+type BuildStep struct {
+	ID          uuid.UUID  `json:"id"`
+	JobID       uuid.UUID  `json:"job_id"`
+	Number      int        `json:"number"`
+	Name        string     `json:"name"`
+	Status      string     `json:"status"`
+	Conclusion  string     `json:"conclusion"`
+	StartedAt   *time.Time `json:"started_at"`
+	CompletedAt *time.Time `json:"completed_at"`
+	DurationMS  int64      `json:"duration_ms"`
+}
+
+// BuildArtifact is an artifact uploaded by a provider workflow run.
+type BuildArtifact struct {
+	ID          uuid.UUID  `json:"id"`
+	BuildID     uuid.UUID  `json:"build_id"`
+	ExternalID  string     `json:"external_id"`
+	Name        string     `json:"name"`
+	SizeBytes   int64      `json:"size_bytes"`
+	DownloadURL string     `json:"download_url"`
+	Expired     bool       `json:"expired"`
+	ExpiresAt   *time.Time `json:"expires_at"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
 }
 
 // Deployment is a CD execution against an environment.

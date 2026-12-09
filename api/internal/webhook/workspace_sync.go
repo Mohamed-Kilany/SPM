@@ -261,25 +261,82 @@ func syncBuild(ctx context.Context, db *pgxpool.Pool, eventsClient *events.Clien
 		status = "queued"
 	}
 	var buildID uuid.UUID
+	var currentStatus string
+	var currentAttempt int
 	var found bool
 	if in.ExternalID != "" {
-		err := db.QueryRow(ctx, `SELECT id FROM builds WHERE project_id=$1 AND external_id=$2 ORDER BY created_at DESC LIMIT 1`, repo.ProjectID, in.ExternalID).Scan(&buildID)
+		err := db.QueryRow(ctx, `SELECT id, status, attempt FROM builds
+			WHERE repository_id=$1 AND external_id=$2 ORDER BY created_at DESC LIMIT 1`,
+			repo.RepositoryID, in.ExternalID).Scan(&buildID, &currentStatus, &currentAttempt)
 		found = err == nil
 	}
 	if !found && in.CommitSHA != "" {
-		err := db.QueryRow(ctx, `SELECT id FROM builds WHERE project_id=$1 AND commit_sha=$2 ORDER BY created_at DESC LIMIT 1`, repo.ProjectID, in.CommitSHA).Scan(&buildID)
+		err := db.QueryRow(ctx, `SELECT id, status, attempt FROM builds
+			WHERE project_id=$1 AND commit_sha=$2 AND COALESCE(external_id,'')=''
+			ORDER BY created_at DESC LIMIT 1`, repo.ProjectID, in.CommitSHA).Scan(&buildID, &currentStatus, &currentAttempt)
 		found = err == nil
 	}
-	metadata, _ := json.Marshal(in.Metadata)
+	attempt := in.Attempt
+	if attempt <= 0 {
+		attempt = 1
+	}
+	// Provider events can arrive out of order. A terminal result wins over a
+	// late queued/running observation of the same attempt, while a new attempt
+	// starts a fresh lifecycle.
+	if found && attempt < currentAttempt {
+		return buildID, nil
+	}
+	if found && attempt == currentAttempt && isTerminalBuildStatus(currentStatus) && !isTerminalBuildStatus(status) {
+		status = currentStatus
+	}
+	metadata := []byte("{}")
+	if len(in.Metadata) > 0 {
+		metadata, _ = json.Marshal(in.Metadata)
+	}
+	startedAt := in.StartedAt
+	completedAt := in.CompletedAt
+	if completedAt == nil && isTerminalBuildStatus(status) && (!found || !isTerminalBuildStatus(currentStatus)) {
+		// Only the transition into a terminal state gets the observation time.
+		// A repeated terminal observation keeps the first completion timestamp.
+		now := time.Now().UTC()
+		completedAt = &now
+	}
+	if startedAt == nil && (status == "running" || isTerminalBuildStatus(status)) && !found {
+		// The provider did not expose a start time; the first observation is
+		// the only honest timestamp available.
+		now := time.Now().UTC()
+		startedAt = &now
+	}
+	durationMS := int64(0)
+	if startedAt != nil && completedAt != nil && completedAt.After(*startedAt) {
+		durationMS = completedAt.Sub(*startedAt).Milliseconds()
+	} else if in.DurationMS > 0 {
+		durationMS = in.DurationMS
+	}
+	statusChanged := !found || status != currentStatus || attempt != currentAttempt
 	if found {
 		_, err := db.Exec(ctx, `
 			UPDATE builds SET status=$2::varchar, logs_url=COALESCE(NULLIF($3,''), logs_url),
 				external_id=COALESCE(NULLIF($4,''), external_id), number=COALESCE(NULLIF($5,''), number),
-				provider=COALESCE(NULLIF($6,''), provider), metadata=CASE WHEN $7::jsonb='{}'::jsonb THEN metadata ELSE $7 END,
-				started_at=COALESCE(started_at, CASE WHEN $2::varchar IN ('running','success','failure') THEN NOW() END),
-				completed_at=CASE WHEN $2::varchar IN ('success','failure','cancelled','timed_out') THEN COALESCE(completed_at,NOW()) ELSE completed_at END,
-				updated_at=NOW()
-			WHERE id=$1`, buildID, status, in.LogsURL, in.ExternalID, in.Number, in.Provider, metadata)
+				provider=COALESCE(NULLIF($6,''), provider),
+				metadata=builds.metadata || $7::jsonb,
+				attempt=$8,
+				trigger_event=CASE WHEN $8 > attempt THEN $9::varchar ELSE COALESCE(NULLIF($9,''), trigger_event) END,
+				trigger_actor=CASE WHEN $8 > attempt THEN $10::varchar ELSE COALESCE(NULLIF($10,''), trigger_actor) END,
+				pull_request_id=COALESCE($11, pull_request_id),
+				work_item_id=COALESCE($12, work_item_id),
+				started_at=CASE WHEN $8 > attempt THEN $13 ELSE COALESCE($13, started_at,
+					CASE WHEN $2::varchar IN ('running','success','failure','cancelled','timed_out') THEN NOW() END) END,
+				completed_at=CASE WHEN $8 > attempt THEN $14 ELSE COALESCE($14, completed_at,
+					CASE WHEN $2::varchar IN ('success','failure','cancelled','timed_out') THEN NOW() END) END,
+				duration_ms=CASE WHEN $8 > attempt THEN NULLIF($15::bigint,0)
+					ELSE COALESCE(NULLIF($15::bigint,0), duration_ms) END,
+				evidence_synced_at=CASE WHEN $8 > attempt THEN NULL ELSE evidence_synced_at END,
+				evidence_status=CASE WHEN $8 > attempt THEN '' ELSE evidence_status END,
+				last_seen_at=NOW(), updated_at=NOW()
+			WHERE id=$1`, buildID, status, in.LogsURL, in.ExternalID, in.Number, in.Provider, metadata,
+			attempt, in.TriggerEvent, in.TriggerActor, in.PullRequestID, in.WorkItemID,
+			startedAt, completedAt, durationMS)
 		if err != nil {
 			return uuid.Nil, err
 		}
@@ -290,32 +347,50 @@ func syncBuild(ctx context.Context, db *pgxpool.Pool, eventsClient *events.Clien
 		}
 		err := db.QueryRow(ctx, `
 			INSERT INTO builds (project_id, repository_id, commit_sha, branch, provider, external_id, number,
-				status, logs_url, metadata, started_at, completed_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8::varchar,$9,$10,
-				CASE WHEN $8::varchar IN ('running','success','failure') THEN NOW() END,
-				CASE WHEN $8::varchar IN ('success','failure','cancelled','timed_out') THEN NOW() END)
+				status, logs_url, metadata, started_at, completed_at, attempt, trigger_event, trigger_actor,
+				pull_request_id, work_item_id, duration_ms, last_seen_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8::varchar,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,NOW())
 			RETURNING id`, repo.ProjectID, repo.RepositoryID, in.CommitSHA, in.Branch, provider,
-			in.ExternalID, in.Number, status, in.LogsURL, metadata).Scan(&buildID)
+			in.ExternalID, in.Number, status, in.LogsURL, metadata, startedAt, completedAt, attempt,
+			in.TriggerEvent, in.TriggerActor, in.PullRequestID, in.WorkItemID, durationMS).Scan(&buildID)
 		if err != nil {
 			return uuid.Nil, err
 		}
 	}
-	workspaceNotify(ctx, db, eventsClient, repo.ProjectID, "build", &buildID, "status_changed",
-		"Build "+status, map[string]interface{}{"status": status, "commit_sha": in.CommitSHA, "branch": in.Branch})
+	if statusChanged {
+		workspaceNotify(ctx, db, eventsClient, repo.ProjectID, "build", &buildID, "status_changed",
+			"Build "+status, map[string]interface{}{"status": status, "commit_sha": in.CommitSHA, "branch": in.Branch, "attempt": attempt})
+	}
 	// Deployment records are written only by the Argo CD reconciliation path.
 	return buildID, nil
 }
 
+func isTerminalBuildStatus(status string) bool {
+	switch status {
+	case "success", "failure", "cancelled", "timed_out":
+		return true
+	}
+	return false
+}
+
 type ciSyncInput struct {
-	CommitSHA  string
-	Branch     string
-	Status     string
-	Conclusion string
-	ExternalID string
-	Number     string
-	LogsURL    string
-	Provider   string
-	Metadata   map[string]interface{}
+	CommitSHA     string
+	Branch        string
+	Status        string
+	Conclusion    string
+	ExternalID    string
+	Number        string
+	LogsURL       string
+	Provider      string
+	Metadata      map[string]interface{}
+	Attempt       int
+	TriggerEvent  string
+	TriggerActor  string
+	PullRequestID *uuid.UUID
+	WorkItemID    *uuid.UUID
+	StartedAt     *time.Time
+	CompletedAt   *time.Time
+	DurationMS    int64
 }
 
 type argoSyncInput struct {
@@ -450,7 +525,10 @@ func normalizeBuildStatus(status, conclusion string) string {
 	case "cancelled":
 		return "cancelled"
 	}
-	return status
+	// Never leak an unmapped provider vocabulary into the builds table: its
+	// status check only accepts the normalized lifecycle values. Callers treat
+	// an empty result as "not observed yet" and apply their own default.
+	return ""
 }
 
 func mapArgoStatus(syncStatus, healthStatus string) (string, string) {
