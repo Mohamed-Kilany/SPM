@@ -186,6 +186,64 @@ func TestGetUnknownApplication(t *testing.T) {
 	}
 }
 
+func TestStatusOverrideSimulatesDriftAndRecovery(t *testing.T) {
+	handler := newHandler()
+	created := decodeApplication(t, do(t, handler, http.MethodPost, "/api/v1/applications?upsert=true", testApplication))
+
+	drift := `{
+	  "sync": {"status": "OutOfSync"},
+	  "health": {"status": "Degraded", "message": "ConfigMap checksum mismatch"},
+	  "operationState": {"phase": "Failed", "message": "one resource is out of sync"},
+	  "summary": {"images": ["spm/api:abc1234"]},
+	  "resources": [{"kind": "ConfigMap", "namespace": "spm-atlas", "name": "checkout-config",
+	    "status": "OutOfSync", "health": {"status": "Degraded", "message": "checksum mismatch"}}]
+	}`
+	recorder := do(t, handler, http.MethodPost, "/api/v1/applications/atlas/status", drift)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status override = %d, want 200 (body %s)", recorder.Code, recorder.Body.String())
+	}
+	app := decodeApplication(t, recorder)
+	if app.Status.Sync.Status != "OutOfSync" || app.Status.Health.Status != "Degraded" {
+		t.Fatalf("status = %s/%s, want OutOfSync/Degraded", app.Status.Sync.Status, app.Status.Health.Status)
+	}
+	if app.Status.Sync.Revision != created.Status.Sync.Revision {
+		t.Fatalf("revision = %q, want the stored revision %q", app.Status.Sync.Revision, created.Status.Sync.Revision)
+	}
+	if len(app.Status.Resources) != 1 || app.Status.Resources[0].Kind != "ConfigMap" {
+		t.Fatalf("resources = %#v, want one ConfigMap drift resource", app.Status.Resources)
+	}
+
+	recovered := `{
+	  "sync": {"status": "Synced"},
+	  "health": {"status": "Healthy", "message": "all resources healthy"},
+	  "operationState": {"phase": "Succeeded", "message": "synced"},
+	  "resources": []
+	}`
+	app = decodeApplication(t, do(t, handler, http.MethodPost, "/api/v1/applications/atlas/status", recovered))
+	if app.Status.Sync.Status != "Synced" || app.Status.Health.Status != "Healthy" {
+		t.Fatalf("recovered status = %s/%s, want Synced/Healthy", app.Status.Sync.Status, app.Status.Health.Status)
+	}
+	if len(app.Status.Resources) != 0 {
+		t.Fatalf("recovered resources = %#v, want none", app.Status.Resources)
+	}
+}
+
+func TestStatusOverrideUnknownApplication(t *testing.T) {
+	recorder := do(t, newHandler(), http.MethodPost, "/api/v1/applications/missing/status", `{"sync":{"status":"OutOfSync"}}`)
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", recorder.Code)
+	}
+}
+
+func TestStatusOverrideRejectsInvalidJSON(t *testing.T) {
+	handler := newHandler()
+	do(t, handler, http.MethodPost, "/api/v1/applications?upsert=true", testApplication)
+	recorder := do(t, handler, http.MethodPost, "/api/v1/applications/atlas/status", `{"sync":`)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", recorder.Code)
+	}
+}
+
 func TestUpsertRequiresName(t *testing.T) {
 	recorder := do(t, newHandler(), http.MethodPost, "/api/v1/applications?upsert=true", `{"metadata":{}}`)
 	if recorder.Code != http.StatusBadRequest {

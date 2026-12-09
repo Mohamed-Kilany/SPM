@@ -69,6 +69,14 @@ after the configured window. A stale closure records
   overlap safely because every write is an idempotent upsert keyed by provider
   IDs.
 
+## Deployment state
+
+Build evidence stops at CI. Deployment sync, health, drift and revision history
+come from Argo CD and are documented in
+[`DELIVERY-ARGOCD.md`](DELIVERY-ARGOCD.md). A deployment links back to its build
+through `deployments.build_id`; a new live revision creates a separate history
+row with the exact manifest source.
+
 ## Telemetry
 
 - `spm_delivery_reconcile_runs_total{source="gitea-actions",result=...}`
@@ -78,4 +86,6 @@ after the configured window. A stale closure records
 A `result="error"` sample means at least one repository failed to reconcile in
 that pass; the API log names the repository and the failing provider call.
 Alert when the last-success timestamp is older than three reconciliation
-intervals.
+intervals. The Argo CD source exports the same reconcile metrics plus bounded
+application/drift/degraded counts; see
+[`DELIVERY-ARGOCD.md`](DELIVERY-ARGOCD.md#telemetry).

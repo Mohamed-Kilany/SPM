@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import BaseModal from '../BaseModal.vue'
 import AppIcon from '../AppIcon.vue'
 import StatusPill from './StatusPill.vue'
@@ -9,14 +9,24 @@ import { useWorkspaceStore } from '../../stores/workspaceStore'
 import { useAuthStore } from '../../stores/authStore'
 import { useToastStore } from '../../stores/toastStore'
 import { api, isRevisionConflict, revisionConflictMessage } from '../../api/client'
-import { dateInputValue } from '../../lib/workspace'
+import { dateInputValue, statusLabel } from '../../lib/workspace'
 import { formatDateTime, shortId, timeAgo } from '../../lib/format'
-import type { Build, Deployment, GitRepository, ProjectSettings, PullRequest, Release, ReleaseReadiness, ReleaseScopeException } from '../../types/workspace'
+import type { Build, Deployment, Environment, GitRepository, ProjectSettings, PullRequest, Release, ReleaseReadiness, ReleaseScopeException } from '../../types/workspace'
 
 const store = useWorkspaceStore()
 const auth = useAuthStore()
 const toast = useToastStore()
 const route = useRoute()
+const router = useRouter()
+
+type DriftResource = {
+  kind?: string
+  namespace?: string
+  name?: string
+  status?: string
+  message?: string
+  health?: { status?: string; message?: string }
+}
 
 const expandedBuild = ref('')
 
@@ -71,13 +81,23 @@ const healthyEnvironments = computed(
   () => environments.value.filter((environment) => latestDeployment(environment.id)?.health_status === 'healthy').length,
 )
 
-const latestDeploymentMap = computed(() => {
-  const map = new Map<string, Deployment>()
+const deploymentsByEnvironment = computed(() => {
+  const map = new Map<string, Deployment[]>()
   const sorted = [...deployments.value].sort(
     (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
   )
   for (const deployment of sorted) {
-    if (!map.has(deployment.environment_id)) map.set(deployment.environment_id, deployment)
+    const bucket = map.get(deployment.environment_id) ?? []
+    bucket.push(deployment)
+    map.set(deployment.environment_id, bucket)
+  }
+  return map
+})
+
+const latestDeploymentMap = computed(() => {
+  const map = new Map<string, Deployment>()
+  for (const [environmentId, history] of deploymentsByEnvironment.value) {
+    if (history[0]) map.set(environmentId, history[0])
   }
   return map
 })
@@ -93,8 +113,36 @@ const latestHealthMap = computed(() => {
   return map
 })
 
+const currentDeployments = computed(() =>
+  environments.value
+    .map((environment) => latestDeployment(environment.id))
+    .filter((deployment): deployment is Deployment => Boolean(deployment)),
+)
+
+const reconciliationAlerts = computed(() =>
+  currentDeployments.value.filter(
+    (deployment) => isDrifted(deployment) || ['degraded', 'unhealthy'].includes(deployment.health_status),
+  ),
+)
+
+const driftedDeployments = computed(() => currentDeployments.value.filter(isDrifted))
+
 function latestDeployment(environmentId: string): Deployment | undefined {
   return latestDeploymentMap.value.get(environmentId)
+}
+
+function environmentDeployments(environmentId: string): Deployment[] {
+  return deploymentsByEnvironment.value.get(environmentId) ?? []
+}
+
+function latestIsDrifted(environmentId: string): boolean {
+  const deployment = latestDeployment(environmentId)
+  return deployment ? isDrifted(deployment) : false
+}
+
+function latestDriftMessage(environmentId: string): string {
+  const deployment = latestDeployment(environmentId)
+  return deployment ? driftMessage(deployment) : ''
 }
 
 function latestHealth(deploymentId: string) {
@@ -176,6 +224,121 @@ function deploymentSource(deployment: Deployment): string {
 
 function deploymentHealthMessage(deployment: Deployment): string {
   return String(deployment.metadata?.health_message ?? deployment.metadata?.operation_message ?? '').trim()
+}
+
+function isDrifted(deployment: Deployment): boolean {
+  return deployment.sync_status === 'out_of_sync'
+}
+
+function isHexRevision(revision: string | null | undefined): boolean {
+  return Boolean(revision && /^[0-9a-f]{40}$/i.test(revision)) || Boolean(revision && /^[0-9a-f]{64}$/i.test(revision))
+}
+
+function revisionLabel(revision: string | null | undefined): string {
+  if (!revision) return '-'
+  return revision.length > 12 ? revision.slice(0, 12) : revision
+}
+
+function revisionHref(revision: string | null | undefined): string {
+  if (!isHexRevision(revision)) return ''
+  return router.resolve({
+    name: 'workspace',
+    params: { id: store.projectId },
+    query: { tab: 'code', commit: revision },
+  }).href
+}
+
+function repositoryLabel(url: string): string {
+  const trimmed = url.trim().replace(/\.git$/, '')
+  if (!trimmed) return ''
+  const parts = trimmed.split('/').filter(Boolean)
+  return parts.slice(-2).join('/') || trimmed
+}
+
+function manifestLabel(deployment: Deployment): string {
+  const repo = repositoryLabel(deployment.source_repo_url)
+  const path = deployment.source_path.trim()
+  if (repo && path) return `${repo}/${path}`
+  return repo || path || 'Not reported'
+}
+
+function observedViaLabel(value: string): string {
+  switch (value) {
+    case 'argocd-api':
+      return 'Argo CD polling'
+    case 'argocd-webhook':
+      return 'Argo CD webhook'
+    case 'generic-webhook':
+      return 'Provider webhook'
+    default:
+      return value || 'Argo CD'
+  }
+}
+
+function evidenceDetails(deployment: Deployment): Record<string, unknown> {
+  const latest = deployment.syncs?.[0]?.details ?? {}
+  return { ...latest, ...deployment.metadata }
+}
+
+function driftResources(deployment: Deployment): DriftResource[] {
+  const raw = evidenceDetails(deployment).drift_resources
+  return Array.isArray(raw) ? (raw as DriftResource[]) : []
+}
+
+function deploymentImages(deployment: Deployment): string[] {
+  if (deployment.images?.length) return deployment.images
+  const raw = evidenceDetails(deployment).images
+  return Array.isArray(raw) ? raw.filter((image): image is string => typeof image === 'string') : []
+}
+
+function deploymentProviderMessage(deployment: Deployment): string {
+  return deploymentHealthMessage(deployment) ||
+    String(evidenceDetails(deployment).operation_message ?? evidenceDetails(deployment).message ?? '').trim()
+}
+
+function driftMessage(deployment: Deployment): string {
+  const message = deploymentHealthMessage(deployment)
+  if (message) return message
+  if (!isDrifted(deployment)) return ''
+  if (deployment.target_revision && deployment.target_revision !== deployment.argo_revision) {
+    return `Desired ${revisionLabel(deployment.target_revision)} differs from live ${revisionLabel(deployment.argo_revision)}.`
+  }
+  return 'Argo CD reports the application is out of sync with its desired state.'
+}
+
+// ---------------------------------------------------------------------------
+// Read-only deployment evidence and history dialogs. These are projections of
+// Argo CD state; there is deliberately no deployment write action here.
+// ---------------------------------------------------------------------------
+
+const evidenceOpen = ref(false)
+const evidenceDeploymentId = ref('')
+const evidenceDeployment = computed(
+  () => deployments.value.find((deployment) => deployment.id === evidenceDeploymentId.value) ?? null,
+)
+
+function openEvidence(deployment: Deployment): void {
+  evidenceDeploymentId.value = deployment.id
+  evidenceOpen.value = true
+}
+
+const historyOpen = ref(false)
+const historyEnvironmentId = ref('')
+const historyEnvironment = computed(
+  () => environments.value.find((environment) => environment.id === historyEnvironmentId.value) ?? null,
+)
+const historyDeployments = computed(() =>
+  historyEnvironment.value ? environmentDeployments(historyEnvironment.value.id) : [],
+)
+
+function openEnvironmentHistory(environment: Environment): void {
+  historyEnvironmentId.value = environment.id
+  historyOpen.value = true
+}
+
+function openEvidenceFromHistory(deployment: Deployment): void {
+  historyOpen.value = false
+  openEvidence(deployment)
 }
 
 // ---------------------------------------------------------------------------
@@ -869,7 +1032,7 @@ async function addException(): Promise<void> {
           <div>
             <p class="text-xs font-semibold uppercase tracking-wide text-slate-600">Argo CD</p>
             <p class="mt-2 text-3xl font-semibold text-slate-900">{{ deployments.length }}</p>
-            <p class="mt-1 text-xs text-slate-600">{{ healthyEnvironments }}/{{ environments.length }} environments healthy</p>
+            <p class="mt-1 text-xs text-slate-600">{{ healthyEnvironments }}/{{ environments.length }} environments healthy · {{ driftedDeployments.length }} drifted</p>
           </div>
           <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700"><AppIcon name="rocket" :size="19" /></span>
         </div>
@@ -886,6 +1049,41 @@ async function addException(): Promise<void> {
       </article>
     </section>
 
+    <section
+      v-if="reconciliationAlerts.length"
+      class="card border-amber-200 bg-amber-50/70 p-5"
+      data-testid="delivery-reconciliation-alerts"
+      aria-labelledby="delivery-alert-title"
+    >
+      <div class="flex items-start gap-3">
+        <span class="mt-0.5 flex h-9 w-9 flex-none items-center justify-center rounded-xl bg-amber-100 text-amber-700">
+          <AppIcon name="alert" :size="17" />
+        </span>
+        <div class="min-w-0">
+          <h3 id="delivery-alert-title" class="text-sm font-semibold text-amber-900">Reconciliation needs attention</h3>
+          <p class="mt-1 text-xs text-amber-800">
+            Drift and degraded health are reported by Argo CD. Open an observation to see the exact revision, manifest and provider message.
+          </p>
+          <ul class="mt-3 space-y-2">
+            <li v-for="deployment in reconciliationAlerts" :key="deployment.id">
+              <button
+                type="button"
+                class="flex w-full flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-white/80 px-3 py-2 text-left text-xs text-amber-900 hover:bg-white"
+                @click="openEvidence(deployment)"
+              >
+                <span class="font-semibold">{{ environmentName(deployment.environment_id) }}</span>
+                <span class="text-amber-700">{{ deployment.argo_app }}</span>
+                <StatusPill :status="deployment.sync_status" />
+                <StatusPill :status="deployment.health_status" />
+                <span class="min-w-0 flex-1 truncate text-amber-800">{{ driftMessage(deployment) }}</span>
+                <span class="text-[10px] font-semibold uppercase tracking-wide text-amber-700">Evidence</span>
+              </button>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
     <section class="card overflow-hidden">
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-4">
         <div>
@@ -900,6 +1098,7 @@ async function addException(): Promise<void> {
           v-for="environment in environments"
           :key="environment.id"
           class="rounded-xl border border-slate-200 bg-slate-50/60 p-4"
+          data-testid="environment-card"
         >
           <div class="flex items-start justify-between gap-2">
             <div class="flex items-center gap-2">
@@ -911,20 +1110,66 @@ async function addException(): Promise<void> {
                 <p class="text-[10px] capitalize text-slate-600">{{ environment.type }} - {{ environment.deploy_strategy }}</p>
               </div>
             </div>
-            <StatusPill :status="latestDeployment(environment.id)?.health_status || 'unknown'" />
+            <div class="flex flex-col items-end gap-1">
+              <StatusPill :status="latestDeployment(environment.id)?.sync_status || 'unknown'" />
+              <StatusPill :status="latestDeployment(environment.id)?.health_status || 'unknown'" />
+            </div>
           </div>
-          <div class="mt-3 rounded-lg bg-white p-2.5 ring-1 ring-slate-100">
-            <p class="text-[10px] uppercase tracking-wide text-slate-600">Current revision</p>
-            <p class="mt-0.5 truncate font-mono text-xs font-semibold text-slate-800">
-              {{ latestDeployment(environment.id)?.version || 'Not observed yet' }}
-            </p>
-            <p class="mt-0.5 text-[10px] text-slate-600">
-              {{ latestDeployment(environment.id) ? timeAgo(latestDeployment(environment.id)?.updated_at) : 'Waiting for Argo CD' }}
-            </p>
-          </div>
-          <div class="mt-3 flex items-center gap-1.5 text-[10px] text-slate-500">
-            <AppIcon name="check-circle" :size="12" />
-            Read-only from Argo CD
+          <dl class="mt-3 space-y-1.5 rounded-lg bg-white p-2.5 text-[10px] ring-1 ring-slate-100">
+            <div class="flex items-baseline justify-between gap-2">
+              <dt class="text-slate-500">Argo application</dt>
+              <dd
+                class="truncate font-mono font-semibold text-slate-800"
+                :title="latestDeployment(environment.id)?.argo_app || ''"
+              >{{ latestDeployment(environment.id)?.argo_app || 'Not observed' }}</dd>
+            </div>
+            <div class="flex items-baseline justify-between gap-2">
+              <dt class="text-slate-500">Live revision</dt>
+              <dd
+                class="truncate font-mono font-semibold text-slate-800"
+                :title="latestDeployment(environment.id)?.argo_revision || ''"
+              >{{ revisionLabel(latestDeployment(environment.id)?.argo_revision) }}</dd>
+            </div>
+            <div
+              v-if="latestIsDrifted(environment.id) && latestDeployment(environment.id)?.target_revision && latestDeployment(environment.id)?.target_revision !== latestDeployment(environment.id)?.argo_revision"
+              class="flex items-baseline justify-between gap-2"
+            >
+              <dt class="text-slate-500">Target revision</dt>
+              <dd
+                class="truncate font-mono font-semibold text-amber-700"
+                :title="latestDeployment(environment.id)?.target_revision || ''"
+              >{{ revisionLabel(latestDeployment(environment.id)?.target_revision) }}</dd>
+            </div>
+            <div class="flex items-baseline justify-between gap-2">
+              <dt class="text-slate-500">Last observed</dt>
+              <dd class="text-slate-600">
+                {{ latestDeployment(environment.id) ? timeAgo(latestDeployment(environment.id)?.last_observed_at ?? latestDeployment(environment.id)?.updated_at) : 'Waiting for Argo CD' }}
+              </dd>
+            </div>
+          </dl>
+          <p
+            v-if="latestIsDrifted(environment.id)"
+            data-testid="environment-drift"
+            class="mt-3 rounded-lg bg-amber-50 p-2 text-[10px] leading-relaxed text-amber-800 ring-1 ring-amber-200"
+          >
+            <span class="font-semibold">Out of sync.</span>
+            {{ latestDriftMessage(environment.id) }}
+          </p>
+          <div class="mt-3 flex items-center justify-between gap-2 text-[10px] text-slate-500">
+            <span class="inline-flex items-center gap-1.5">
+              <AppIcon name="check-circle" :size="12" />
+              Read-only from Argo CD
+            </span>
+            <button
+              v-if="environmentDeployments(environment.id).length"
+              type="button"
+              class="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:text-indigo-700"
+              data-testid="environment-history"
+              @click="openEnvironmentHistory(environment)"
+            >
+              <AppIcon name="history" :size="12" />
+              History ({{ environmentDeployments(environment.id).length }})
+            </button>
           </div>
         </article>
       </div>
@@ -1270,33 +1515,59 @@ async function addException(): Promise<void> {
       </div>
 
       <div v-if="deployments.length" class="overflow-x-auto">
-        <table class="w-full min-w-[900px] text-left">
+        <table class="w-full min-w-[1050px] text-left">
           <thead class="table-head">
             <tr>
               <th class="px-5 py-2.5">Environment</th>
               <th class="px-3 py-2.5">Argo application</th>
-              <th class="px-3 py-2.5">Revision</th>
+              <th class="px-3 py-2.5">Revision / manifest</th>
               <th class="px-3 py-2.5">Build / release</th>
               <th class="px-3 py-2.5">Sync</th>
               <th class="px-3 py-2.5">Health</th>
-              <th class="px-5 py-2.5">When</th>
+              <th class="px-5 py-2.5">Evidence</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="deployment in deployments" :key="deployment.id" :id="`deployment-${deployment.id}`" data-testid="deployment-row" class="table-row scroll-mt-24 transition-shadow">
               <td class="px-5 py-3">
                 <p class="text-xs font-semibold capitalize text-slate-800">{{ environmentName(deployment.environment_id) }}</p>
-                <p class="mt-0.5 text-[10px] text-slate-600">{{ deploymentSource(deployment) }}</p>
+                <p class="mt-0.5 text-[10px] capitalize text-slate-600">{{ statusLabel(deployment.status) }} · {{ deploymentSource(deployment) }}</p>
               </td>
               <td class="px-3 py-3">
                 <p class="font-mono text-xs text-slate-700">{{ deployment.argo_app || '-' }}</p>
               </td>
-              <td class="px-3 py-3 font-mono text-[10px] text-slate-600">{{ deployment.argo_revision || deployment.version || '-' }}</td>
+              <td class="px-3 py-3">
+                <div class="space-y-0.5">
+                  <a
+                    v-if="revisionHref(deployment.argo_revision)"
+                    :href="revisionHref(deployment.argo_revision)"
+                    class="font-mono text-[10px] font-semibold text-indigo-600 underline decoration-dotted hover:text-indigo-700"
+                    :title="deployment.argo_revision"
+                  >{{ revisionLabel(deployment.argo_revision) }}</a>
+                  <p
+                    v-else
+                    class="font-mono text-[10px] font-semibold text-slate-700"
+                    :title="deployment.argo_revision"
+                  >{{ revisionLabel(deployment.argo_revision || deployment.version) }}</p>
+                  <p class="max-w-[240px] truncate text-[10px] text-slate-500" :title="deployment.source_repo_url">
+                    {{ manifestLabel(deployment) }}
+                  </p>
+                  <p
+                    v-if="isDrifted(deployment) && deployment.target_revision && deployment.target_revision !== deployment.argo_revision"
+                    class="text-[10px] font-semibold text-amber-700"
+                  >Target {{ revisionLabel(deployment.target_revision) }}</p>
+                </div>
+              </td>
               <td class="px-3 py-3">
                 <p class="text-[10px] text-slate-600">{{ deployment.build_id ? shortId(deployment.build_id) : 'No build' }}</p>
                 <p class="text-[10px] text-slate-600">{{ releaseLabel(deployment.release_id) }}</p>
               </td>
-              <td class="px-3 py-3"><StatusPill :status="deployment.status" /></td>
+              <td class="px-3 py-3">
+                <StatusPill :status="deployment.sync_status" />
+                <p v-if="isDrifted(deployment)" class="mt-1 max-w-[180px] truncate text-[10px] font-semibold text-amber-700" :title="driftMessage(deployment)">
+                  Drift detected
+                </p>
+              </td>
               <td class="px-3 py-3">
                 <StatusPill :status="deployment.health_status" />
                 <p v-if="deploymentHealthMessage(deployment)" class="mt-1 max-w-[220px] truncate text-[10px] text-slate-600" :title="deploymentHealthMessage(deployment)">
@@ -1306,7 +1577,19 @@ async function addException(): Promise<void> {
                   {{ latestHealth(deployment.id)?.status }}
                 </p>
               </td>
-              <td class="px-5 py-3 text-[10px] text-slate-600">{{ timeAgo(deployment.updated_at) }}</td>
+              <td class="px-5 py-3">
+                <button
+                  type="button"
+                  class="btn-ghost text-[10px]"
+                  data-testid="deployment-evidence"
+                  @click="openEvidence(deployment)"
+                >
+                  <AppIcon name="external" :size="12" /> Open
+                </button>
+                <p class="mt-1 text-[10px] text-slate-600">
+                  {{ timeAgo(deployment.last_observed_at ?? deployment.updated_at) }}
+                </p>
+              </td>
             </tr>
           </tbody>
         </table>
@@ -1728,6 +2011,136 @@ async function addException(): Promise<void> {
         <button type="button" class="btn-primary" @click="copyWebhook">
           <AppIcon name="link" :size="14" /> Copy configuration
         </button>
+      </template>
+    </BaseModal>
+
+    <!-- Deployment evidence modal. Every field is provider evidence; there is no edit action. -->
+    <BaseModal
+      v-model="evidenceOpen"
+      :title="evidenceDeployment ? `Deployment evidence · ${evidenceDeployment.argo_app || 'Argo CD'}` : 'Deployment evidence'"
+      max-width="lg"
+    >
+      <div v-if="evidenceDeployment" class="space-y-4">
+        <div class="grid gap-3 sm:grid-cols-2">
+          <div class="rounded-xl border border-slate-200 p-3">
+            <p class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Environment</p>
+            <p class="mt-1 text-sm font-semibold capitalize text-slate-900">{{ environmentName(evidenceDeployment.environment_id) }}</p>
+            <div class="mt-2 flex flex-wrap gap-1">
+              <StatusPill :status="evidenceDeployment.sync_status" />
+              <StatusPill :status="evidenceDeployment.health_status" />
+              <StatusPill :status="evidenceDeployment.status" />
+            </div>
+          </div>
+          <div class="rounded-xl border border-slate-200 p-3">
+            <p class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Manifest source</p>
+            <p class="mt-1 break-all font-mono text-xs font-semibold text-slate-800">{{ manifestLabel(evidenceDeployment) }}</p>
+            <p class="mt-1 break-all text-[10px] text-slate-500">{{ evidenceDeployment.source_repo_url || 'Repository URL not reported' }}</p>
+          </div>
+          <div class="rounded-xl border border-slate-200 p-3">
+            <p class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Live revision</p>
+            <a
+              v-if="revisionHref(evidenceDeployment.argo_revision)"
+              :href="revisionHref(evidenceDeployment.argo_revision)"
+              class="mt-1 block break-all font-mono text-xs font-semibold text-indigo-600 underline decoration-dotted hover:text-indigo-700"
+            >{{ evidenceDeployment.argo_revision }}</a>
+            <p v-else class="mt-1 break-all font-mono text-xs font-semibold text-slate-800">{{ evidenceDeployment.argo_revision || '-' }}</p>
+            <p v-if="evidenceDeployment.target_revision" class="mt-1 text-[10px] text-slate-500">
+              Target <span class="font-mono text-amber-700">{{ evidenceDeployment.target_revision }}</span>
+            </p>
+          </div>
+          <div class="rounded-xl border border-slate-200 p-3">
+            <p class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Last observed</p>
+            <p class="mt-1 text-xs font-semibold text-slate-800">{{ formatDateTime(evidenceDeployment.last_observed_at ?? evidenceDeployment.updated_at) }}</p>
+            <p class="mt-1 text-[10px] text-slate-500">{{ observedViaLabel(evidenceDeployment.observed_via) }} · {{ statusLabel(evidenceDeployment.status) }}</p>
+          </div>
+        </div>
+
+        <div v-if="deploymentImages(evidenceDeployment).length">
+          <p class="field-label">Images</p>
+          <ul class="mt-1 space-y-1">
+            <li
+              v-for="image in deploymentImages(evidenceDeployment)"
+              :key="image"
+              class="break-all rounded-lg bg-slate-50 px-3 py-1.5 font-mono text-[11px] text-slate-700"
+            >{{ image }}</li>
+          </ul>
+        </div>
+
+        <div v-if="driftResources(evidenceDeployment).length">
+          <p class="field-label">Drift evidence</p>
+          <ul class="mt-1 divide-y divide-amber-100 rounded-xl border border-amber-200 bg-amber-50/60">
+            <li v-for="(resource, index) in driftResources(evidenceDeployment)" :key="`${resource.kind}-${resource.namespace}-${resource.name}-${index}`" class="px-3 py-2">
+              <p class="text-xs font-semibold text-amber-900">
+                {{ resource.kind || 'Resource' }} {{ resource.namespace ? `${resource.namespace}/` : '' }}{{ resource.name || '' }}
+              </p>
+              <p class="mt-0.5 text-[10px] text-amber-800">
+                {{ resource.status || 'Unknown' }} / {{ resource.health?.status || 'Unknown' }}
+                <span v-if="resource.health?.message || resource.message">— {{ resource.health?.message || resource.message }}</span>
+              </p>
+            </li>
+          </ul>
+        </div>
+
+        <div v-if="deploymentProviderMessage(evidenceDeployment)">
+          <p class="field-label">Provider message</p>
+          <p class="mt-1 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700">{{ deploymentProviderMessage(evidenceDeployment) }}</p>
+        </div>
+
+        <div>
+          <p class="field-label">Sync history</p>
+          <ol v-if="evidenceDeployment.syncs.length" class="mt-1 space-y-2">
+            <li
+              v-for="sync in evidenceDeployment.syncs"
+              :key="sync.id"
+              class="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-[11px]"
+            >
+              <span class="font-semibold text-slate-700">{{ formatDateTime(sync.observed_at) }}</span>
+              <StatusPill :status="sync.sync_status" />
+              <StatusPill :status="sync.health_status" />
+              <span class="font-mono text-slate-600" :title="sync.revision">{{ revisionLabel(sync.revision) }}</span>
+              <span v-if="sync.target_revision && sync.target_revision !== sync.revision" class="text-amber-700">
+                target {{ revisionLabel(sync.target_revision) }}
+              </span>
+              <span class="ml-auto text-slate-500">{{ observedViaLabel(sync.observed_via) }}</span>
+            </li>
+          </ol>
+          <p v-else class="mt-1 text-xs text-slate-600">No state transitions observed yet.</p>
+        </div>
+      </div>
+      <p v-else class="text-sm text-slate-600">This observation is no longer in the workspace.</p>
+      <template #footer>
+        <button type="button" class="btn-secondary" @click="evidenceOpen = false">Close</button>
+      </template>
+    </BaseModal>
+
+    <!-- Per-environment deployment history. Revisions are immutable Argo observations. -->
+    <BaseModal
+      v-model="historyOpen"
+      :title="historyEnvironment ? `${historyEnvironment.name} deployment history` : 'Deployment history'"
+      max-width="lg"
+    >
+      <div v-if="historyEnvironment" class="space-y-4">
+        <p class="text-xs text-slate-600">
+          Every row is an Argo CD observation with the exact live revision, manifest source and provider status.
+        </p>
+        <ol v-if="historyDeployments.length" class="divide-y divide-slate-100 rounded-xl border border-slate-200">
+          <li v-for="deployment in historyDeployments" :key="deployment.id" class="flex flex-wrap items-center gap-3 px-4 py-3">
+            <div class="min-w-0 flex-1">
+              <p class="font-mono text-xs font-semibold text-slate-800" :title="deployment.argo_revision">{{ revisionLabel(deployment.argo_revision) }}</p>
+              <p class="mt-0.5 text-[10px] text-slate-600">{{ manifestLabel(deployment) }}</p>
+              <p class="mt-0.5 text-[10px] text-slate-500">
+                {{ formatDateTime(deployment.last_observed_at ?? deployment.updated_at) }} · {{ observedViaLabel(deployment.observed_via) }}
+              </p>
+            </div>
+            <StatusPill :status="deployment.sync_status" />
+            <StatusPill :status="deployment.health_status" />
+            <button type="button" class="btn-ghost text-[10px]" @click="openEvidenceFromHistory(deployment)">Evidence</button>
+          </li>
+        </ol>
+        <EmptyState v-else compact title="No deployments observed" />
+      </div>
+      <template #footer>
+        <button type="button" class="btn-secondary" @click="historyOpen = false">Close</button>
       </template>
     </BaseModal>
   </div>

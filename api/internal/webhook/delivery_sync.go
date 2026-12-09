@@ -488,6 +488,8 @@ func (s *DeliverySyncer) reconcileArgo(ctx context.Context) {
 		log.Printf("delivery sync: Argo CD applications: %v", err)
 		return
 	}
+	total, drifted, degraded := argoApplicationCounts(apps)
+	metrics.Default().ObserveArgoApplications(total, drifted, degraded)
 
 	projectRows, err := s.db.Query(ctx, `SELECT id, app_name FROM projects WHERE COALESCE(app_name,'') <> ''`)
 	if err != nil {
@@ -522,6 +524,13 @@ func (s *DeliverySyncer) reconcileArgo(ctx context.Context) {
 		if projectID == "" {
 			continue
 		}
+		projectUUID, parseErr := uuid.Parse(projectID)
+		if parseErr != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("Argo application %s has an invalid project id %q", app.Metadata.Name, projectID)
+			}
+			continue
+		}
 		revision := firstNonEmpty(app.Status.Sync.Revision, app.Status.OperationState.SyncResult.Revision)
 		environment := firstNonEmpty(
 			app.Metadata.Labels["spm.io/environment"],
@@ -529,20 +538,24 @@ func (s *DeliverySyncer) reconcileArgo(ctx context.Context) {
 			app.Spec.Destination.Namespace,
 		)
 		details := map[string]interface{}{
-			"source":            "argocd-api",
-			"namespace":         app.Spec.Destination.Namespace,
-			"project":           app.Spec.Project,
-			"images":            app.Status.Summary.Images,
-			"operation_phase":   app.Status.OperationState.Phase,
-			"operation_message": app.Status.OperationState.Message,
-			"health_message":    app.Status.Health.Message,
-			"observed_via":      "argocd-api",
+			"source":      "argocd-api",
+			"namespace":   app.Spec.Destination.Namespace,
+			"project":     app.Spec.Project,
+			"destination": app.Spec.Destination.Name,
 		}
-		if _, err := syncArgo(ctx, s.db, s.events, argoSyncInput{
-			AppName: app.Metadata.Name, Environment: environment,
+		if _, _, err := syncArgo(ctx, s.db, s.events, argoSyncInput{
+			ProjectID: projectUUID, AppName: app.Metadata.Name, Environment: environment,
 			SyncStatus: app.Status.Sync.Status, HealthStatus: app.Status.Health.Status,
-			Revision: revision, CommitSHA: commitSHAFromRevision(revision),
-			Details: details,
+			Revision: revision, TargetRevision: app.Spec.Source.TargetRevision,
+			CommitSHA: commitSHAFromRevision(revision),
+			RepoURL:   app.Spec.Source.RepoURL, Path: app.Spec.Source.Path, Chart: app.Spec.Source.Chart,
+			Images:        app.Status.Summary.Images,
+			HealthMessage: app.Status.Health.Message, OperationPhase: app.Status.OperationState.Phase,
+			OperationMessage: app.Status.OperationState.Message,
+			Resources:        app.Status.Resources, Details: details, ObservedVia: "argocd-api",
+			ObservedAt:  time.Now().UTC(),
+			StartedAt:   parseArgoTime(app.Status.OperationState.StartedAt),
+			CompletedAt: parseArgoTime(app.Status.OperationState.FinishedAt),
 		}); err != nil && !strings.Contains(err.Error(), "no environment configured") {
 			if firstErr == nil {
 				firstErr = err
@@ -550,6 +563,37 @@ func (s *DeliverySyncer) reconcileArgo(ctx context.Context) {
 			log.Printf("delivery sync: Argo application %s: %v", app.Metadata.Name, err)
 		}
 	}
+}
+
+// argoApplicationCounts summarizes the provider state for the sync/health
+// gauges. Labels stay bounded because the source vocabulary is normalized.
+func argoApplicationCounts(apps []cdengine.ArgoApplication) (total, drifted, degraded int) {
+	for _, app := range apps {
+		total++
+		if normalizeArgoSyncStatus(app.Status.Sync.Status) == "out_of_sync" {
+			drifted++
+		}
+		switch strings.ToLower(strings.TrimSpace(app.Status.Health.Status)) {
+		case "degraded", "missing":
+			degraded++
+		}
+	}
+	return total, drifted, degraded
+}
+
+// parseArgoTime accepts the RFC3339 timestamps Argo CD emits. Invalid or empty
+// values are treated as not observed rather than corrupting deployment timing.
+func parseArgoTime(raw string) *time.Time {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	parsed, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return nil
+	}
+	utc := parsed.UTC()
+	return &utc
 }
 
 func commitSHAFromRevision(revision string) string {

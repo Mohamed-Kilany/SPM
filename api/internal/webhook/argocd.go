@@ -20,7 +20,6 @@ import (
 	"spm-platform/api/internal/cdengine"
 	"spm-platform/api/internal/events"
 	"spm-platform/api/internal/metrics"
-	"spm-platform/api/internal/models"
 )
 
 // ArgoCDHandler processes inbound webhooks from Argo CD.
@@ -144,8 +143,29 @@ func (h *ArgoCDHandler) process(ctx context.Context, body []byte) error {
 	if healthStatus == "" {
 		healthStatus = "Unknown"
 	}
+	revision := firstNonEmpty(
+		notification.Revision,
+		notification.App.Status.Sync.Revision,
+		notification.App.Status.OperationState.SyncResult.Revision,
+	)
+	commitSHA := firstNonEmpty(
+		notification.CommitSHA,
+		commitSHAFromRevision(revision),
+		commitSHAFromRevision(notification.App.Spec.Source.TargetRevision),
+	)
+	environment := firstNonEmpty(
+		notification.Environment,
+		notification.App.Metadata.Labels["spm.io/environment"],
+		notification.App.Metadata.Labels["environment"],
+		notification.App.Spec.Destination.Namespace,
+	)
 
-	project, err := h.resolveProject(ctx, notification.ProjectID, appName)
+	projectID := firstNonEmpty(
+		notification.ProjectID,
+		notification.App.Metadata.Labels["spm.io/project-id"],
+		notification.App.Metadata.Labels["spm.project/id"],
+	)
+	project, err := h.resolveProject(ctx, projectID, appName)
 	if err != nil {
 		return err
 	}
@@ -159,55 +179,44 @@ func (h *ArgoCDHandler) process(ctx context.Context, body []byte) error {
 	safeAppName = strings.ReplaceAll(safeAppName, "\r", "")
 
 	now := time.Now().UTC()
-	payloadMap := map[string]interface{}{
-		"app_name":      appName,
-		"sync_status":   syncStatus,
-		"health_status": healthStatus,
-		"commit_sha":    notification.CommitSHA,
-		"project_id":    project.ID.String(),
-		"updated_at":    now,
-	}
-	eventPayload, err := json.Marshal(payloadMap)
-	if err != nil {
-		return err
-	}
-
-	if _, err := h.events.Publish(ctx, models.EventEnvelope{
-		EventType: "deployment.status_changed", AggregateID: project.ID,
-		Payload: eventPayload, CreatedAt: now,
-	}, 0); err != nil {
-		return err
-	}
-
-	if strings.EqualFold(healthStatus, "Degraded") {
-		if _, err := h.events.Publish(ctx, models.EventEnvelope{
-			EventType: "deployment.health_degraded", AggregateID: project.ID,
-			Payload: eventPayload, CreatedAt: now,
-		}, 0); err != nil {
-			return err
-		}
-	}
-
 	if h.watchdog != nil && notification.CommitSHA != "" {
 		h.watchdog.Confirm(notification.CommitSHA)
 	}
 
-	if _, syncErr := syncArgo(ctx, h.db, h.events, argoSyncInput{
-		ProjectID: project.ID, AppName: appName, Environment: notification.Environment,
-		SyncStatus: syncStatus, HealthStatus: healthStatus, Revision: notification.Revision,
-		CommitSHA: notification.CommitSHA, Message: notification.Message,
-		Details: map[string]interface{}{"source": "argocd", "namespace": notification.App.Metadata.Namespace},
+	if _, _, syncErr := syncArgo(ctx, h.db, h.events, argoSyncInput{
+		ProjectID: project.ID, AppName: appName, Environment: environment,
+		SyncStatus: syncStatus, HealthStatus: healthStatus, Revision: revision,
+		TargetRevision:   notification.App.Spec.Source.TargetRevision,
+		CommitSHA:        commitSHA,
+		RepoURL:          notification.App.Spec.Source.RepoURL,
+		Path:             notification.App.Spec.Source.Path,
+		Chart:            notification.App.Spec.Source.Chart,
+		Images:           notification.App.Status.Summary.Images,
+		HealthMessage:    notification.App.Status.Health.Message,
+		OperationPhase:   notification.App.Status.OperationState.Phase,
+		OperationMessage: notification.App.Status.OperationState.Message,
+		Message:          notification.Message,
+		Resources:        notification.App.Status.Resources,
+		Details: map[string]interface{}{
+			"source": "argocd", "namespace": notification.App.Metadata.Namespace,
+			"project": notification.App.Spec.Project,
+		},
+		ObservedVia: "argocd-webhook", ObservedAt: now,
+		StartedAt:   parseArgoTime(notification.App.Status.OperationState.StartedAt),
+		CompletedAt: parseArgoTime(notification.App.Status.OperationState.FinishedAt),
 	}); syncErr != nil && !errors.Is(syncErr, ErrProjectNotFound) {
 		log.Printf("webhook: normalized Argo CD sync failed for %s: %v", safeAppName, syncErr)
+		return syncErr
 	}
 	if h.audit != nil {
 		entry := audit.Entry{
 			ActorRole: "system", Action: "deployment.observed", TargetType: "project",
 			TargetID: project.ID.String(), ProjectID: project.ID.String(), Result: "success",
 			After: map[string]any{
-				"app_name": appName, "environment": notification.Environment,
+				"app_name": appName, "environment": environment,
 				"sync_status": syncStatus, "health_status": healthStatus,
-				"revision": notification.Revision, "commit_sha": notification.CommitSHA,
+				"revision": revision, "target_revision": notification.App.Spec.Source.TargetRevision,
+				"commit_sha": commitSHA,
 			},
 		}
 		if strings.EqualFold(healthStatus, "Degraded") {
@@ -223,9 +232,10 @@ func (h *ArgoCDHandler) process(ctx context.Context, body []byte) error {
 
 // resolveProject resolves the project an Argo CD notification belongs to. The
 // application name is the primary identity because it is what Argo CD owns. A
-// caller-supplied project ID is accepted only to confirm that identity, never
-// to redirect an application event to a different project. When the payload
-// carries no application name, the ID is used as a compatibility fallback.
+// caller-supplied project ID (payload or Application label) confirms that
+// identity and may resolve an Application whose name is not a project app
+// name. It never redirects an application that names a different project. When
+// the payload carries no application name, the ID is the compatibility path.
 func (h *ArgoCDHandler) resolveProject(ctx context.Context, rawProjectID, appName string) (projectRef, error) {
 	var p projectRef
 	rawProjectID = strings.TrimSpace(rawProjectID)
@@ -250,19 +260,23 @@ func (h *ArgoCDHandler) resolveProject(ctx context.Context, rawProjectID, appNam
 		if err := rows.Err(); err != nil {
 			return projectRef{}, err
 		}
-		if len(matches) != 1 {
-			// Unknown or ambiguous application names must never be mapped to an
-			// arbitrary project.
+		if len(matches) > 1 {
+			// Ambiguous application names must never be mapped to an arbitrary
+			// project.
 			return projectRef{}, ErrProjectNotFound
 		}
-		p = matches[0]
-		if rawProjectID != "" {
-			id, err := uuid.Parse(rawProjectID)
-			if err != nil || id != p.ID {
-				return projectRef{}, ErrProjectMismatch
+		if len(matches) == 1 {
+			p = matches[0]
+			if rawProjectID != "" {
+				id, err := uuid.Parse(rawProjectID)
+				if err != nil || id != p.ID {
+					return projectRef{}, ErrProjectMismatch
+				}
 			}
+			return p, nil
 		}
-		return p, nil
+		// No project claims the application name. Fall through to an explicit
+		// label/payload project ID, which the k8s registration path supports.
 	}
 
 	if rawProjectID != "" {
@@ -281,25 +295,14 @@ func (h *ArgoCDHandler) resolveProject(ctx context.Context, rawProjectID, appNam
 	return projectRef{}, ErrProjectNotFound
 }
 
-// ArgoCDNotification is the JSON body posted by Argo CD Notifications.
+// ArgoCDNotification is the JSON body posted by Argo CD Notifications. The
+// provider sends the full Application object under "app", so the same struct
+// used by the polling client parses webhook evidence as well.
 type ArgoCDNotification struct {
-	App struct {
-		Metadata struct {
-			Name      string `json:"name"`
-			Namespace string `json:"namespace"`
-		} `json:"metadata"`
-		Status struct {
-			Sync struct {
-				Status string `json:"status"`
-			} `json:"sync"`
-			Health struct {
-				Status string `json:"status"`
-			} `json:"health"`
-		} `json:"status"`
-	} `json:"app"`
-	CommitSHA   string `json:"commit_sha"`
-	ProjectID   string `json:"project_id"`
-	Environment string `json:"environment"`
-	Revision    string `json:"revision"`
-	Message     string `json:"message"`
+	App         cdengine.ArgoApplication `json:"app"`
+	CommitSHA   string                   `json:"commit_sha"`
+	ProjectID   string                   `json:"project_id"`
+	Environment string                   `json:"environment"`
+	Revision    string                   `json:"revision"`
+	Message     string                   `json:"message"`
 }

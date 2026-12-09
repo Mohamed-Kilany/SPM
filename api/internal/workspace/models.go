@@ -586,7 +586,8 @@ type BuildArtifact struct {
 	UpdatedAt   time.Time  `json:"updated_at"`
 }
 
-// Deployment is a CD execution against an environment.
+// Deployment is a CD execution against an environment. Every field is a
+// read-only projection of the Argo CD Application state.
 type Deployment struct {
 	ID                   uuid.UUID              `json:"id"`
 	ProjectID            uuid.UUID              `json:"project_id"`
@@ -595,17 +596,45 @@ type Deployment struct {
 	ReleaseID            *uuid.UUID             `json:"release_id"`
 	Status               string                 `json:"status"`
 	HealthStatus         string                 `json:"health_status"`
+	SyncStatus           string                 `json:"sync_status"`
 	Version              string                 `json:"version"`
 	ArgoApp              string                 `json:"argo_app"`
 	ArgoRevision         string                 `json:"argo_revision"`
+	TargetRevision       string                 `json:"target_revision"`
+	SourceRepoURL        string                 `json:"source_repo_url"`
+	SourcePath           string                 `json:"source_path"`
+	Images               []string               `json:"images"`
 	Metadata             map[string]interface{} `json:"metadata"`
 	DeployedBy           *uuid.UUID             `json:"deployed_by"`
 	PreviousDeploymentID *uuid.UUID             `json:"previous_deployment_id"`
 	RollbackOfID         *uuid.UUID             `json:"rollback_of_id"`
+	LastObservedAt       *time.Time             `json:"last_observed_at"`
+	ObservedVia          string                 `json:"observed_via"`
 	StartedAt            *time.Time             `json:"started_at"`
 	CompletedAt          *time.Time             `json:"completed_at"`
 	CreatedAt            time.Time              `json:"created_at"`
 	UpdatedAt            time.Time              `json:"updated_at"`
+	Syncs                []DeploymentSync       `json:"syncs"`
+}
+
+// DeploymentSync is one immutable Argo CD sync/health observation. History is
+// appended only when the provider state changes, so a stable application does
+// not grow a row every reconciliation interval.
+type DeploymentSync struct {
+	ID             uuid.UUID              `json:"id"`
+	DeploymentID   uuid.UUID              `json:"deployment_id"`
+	AppName        string                 `json:"app_name"`
+	SyncStatus     string                 `json:"sync_status"`
+	HealthStatus   string                 `json:"health_status"`
+	Revision       string                 `json:"revision"`
+	TargetRevision string                 `json:"target_revision"`
+	SourceRepoURL  string                 `json:"source_repo_url"`
+	SourcePath     string                 `json:"source_path"`
+	Images         []string               `json:"images"`
+	Details        map[string]interface{} `json:"details"`
+	ObservedVia    string                 `json:"observed_via"`
+	ObservedAt     time.Time              `json:"observed_at"`
+	CreatedAt      time.Time              `json:"created_at"`
 }
 
 // HealthCheck is a point-in-time health observation for a deployment.
@@ -753,6 +782,7 @@ type Metrics struct {
 	DeploymentCount     int              `json:"deployment_count"`
 	HealthyDeployments  int              `json:"healthy_deployments"`
 	DegradedDeployments int              `json:"degraded_deployments"`
+	DriftedDeployments  int              `json:"drifted_deployments"`
 	UnlinkedFeatures    int              `json:"unlinked_features"`
 	UntestedFeatures    int              `json:"untested_features"`
 	FlakyTestCount      int              `json:"flaky_test_count"`

@@ -3665,7 +3665,7 @@ its loading, empty, error, partial, permission-denied and responsive states exis
   `docs/OBSERVABILITY.md`.
 
 #### DEL-02 · Argo CD reconciliation and health
-- **Status:** TODO · **Priority:** P1 · **Estimate:** L · **Branch:** `feature/delivery-argocd`
+- **Status:** IN PROGRESS · **Priority:** P1 · **Estimate:** L · **Branch:** `feature/delivery-argocd`
 - **Depends on:** COD-08
 - **Scope:** Reconcile Argo CD applications, sync status, health, revision, history and drift;
   link deployments to environments, commits, builds and work items. Support webhook and

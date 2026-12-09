@@ -145,6 +145,7 @@ func TestNilRegistryIsSafe(t *testing.T) {
 	registry.ObserveDependency("gitea", http.MethodGet, "200", time.Millisecond)
 	registry.ObserveAI("/ask", time.Millisecond, nil)
 	registry.ObserveReconcile("argocd", time.Millisecond, errors.New("boom"))
+	registry.ObserveArgoApplications(3, 1, 1)
 	registry.ObserveAuditWrite(time.Millisecond, nil)
 	registry.ObserveAuditVerification(true)
 	registry.ObserveAuditChecked(10)
@@ -192,6 +193,22 @@ func TestReconcileAndAIOutcomes(t *testing.T) {
 	}
 	if labelValue(lastSuccess.GetMetric()[0], "source") != "gitea-actions" {
 		t.Errorf("last success source = %q, want gitea-actions", labelValue(lastSuccess.GetMetric()[0], "source"))
+	}
+}
+
+func TestArgoApplicationGauges(t *testing.T) {
+	registry := newTestRegistry()
+	registry.ObserveArgoApplications(5, 2, 1)
+
+	for name, want := range map[string]float64{
+		"spm_delivery_argocd_applications":          5,
+		"spm_delivery_argocd_applications_drifted":  2,
+		"spm_delivery_argocd_applications_degraded": 1,
+	} {
+		metrics := family(t, registry, name).GetMetric()
+		if len(metrics) != 1 || metrics[0].GetGauge().GetValue() != want {
+			t.Errorf("%s = %+v, want %v", name, metrics, want)
+		}
 	}
 }
 

@@ -282,9 +282,16 @@ because those values are unbounded.
 | `spm_delivery_reconcile_runs_total` | counter | `source`, `result` | Reconciliation runs (`gitea-actions`, `argocd`) |
 | `spm_delivery_reconcile_duration_seconds` | histogram | `source` | Reconciliation latency |
 | `spm_delivery_reconcile_last_success_timestamp_seconds` | gauge | `source` | Last successful run |
+| `spm_delivery_argocd_applications` | gauge | none | Applications observed in the last successful Argo CD pass |
+| `spm_delivery_argocd_applications_drifted` | gauge | none | Observed Applications with `OutOfSync` |
+| `spm_delivery_argocd_applications_degraded` | gauge | none | Observed Applications whose health is `Degraded` or `Missing` |
 
-Build identity, evidence tables, stale-build policy and failure behaviour are
-documented in [`DELIVERY-INGESTION.md`](DELIVERY-INGESTION.md).
+The Argo gauges keep the last successful observation when the provider is
+unavailable; the reconcile last-success timestamp exposes staleness. Build
+identity, evidence tables, stale-build policy and failure behaviour are
+documented in [`DELIVERY-INGESTION.md`](DELIVERY-INGESTION.md); deployment
+identity, drift evidence and the operator queries are in
+[`DELIVERY-ARGOCD.md`](DELIVERY-ARGOCD.md).
 
 ### Runtime
 
@@ -325,6 +332,10 @@ sum by (dependency) (rate(spm_dependency_requests_total{status=~"error|5.."}[5m]
 
 # Stale reconciliation
 time() - spm_delivery_reconcile_last_success_timestamp_seconds > 300
+
+# Argo CD drift or degraded health observed in the last pass
+spm_delivery_argocd_applications_drifted > 0
+spm_delivery_argocd_applications_degraded > 0
 
 # Audit writes failing, or a broken audit chain
 sum(rate(spm_audit_writes_total{outcome="failure"}[5m])) > 0

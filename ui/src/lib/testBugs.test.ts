@@ -38,10 +38,12 @@ function result(overrides: Partial<TestResult> = {}): TestResult {
 function deployment(overrides: Partial<Deployment> = {}): Deployment {
   return {
     id: 'deployment-1', project_id: 'project-1', environment_id: 'env-1', build_id: 'build-1',
-    release_id: null, status: 'healthy', health_status: 'healthy', version: '', argo_app: '',
-    argo_revision: '', metadata: {}, deployed_by: null, previous_deployment_id: null,
-    rollback_of_id: null, started_at: null, completed_at: null,
-    created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z', ...overrides,
+    release_id: null, status: 'healthy', health_status: 'healthy', sync_status: 'synced', version: '',
+    argo_app: '', argo_revision: '', target_revision: '', source_repo_url: '', source_path: '',
+    images: [], metadata: {}, deployed_by: null, previous_deployment_id: null,
+    rollback_of_id: null, last_observed_at: null, observed_via: 'argocd-api',
+    started_at: null, completed_at: null,
+    created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z', syncs: [], ...overrides,
   }
 }
 

@@ -1,6 +1,10 @@
 package webhook
 
-import "testing"
+import (
+	"testing"
+
+	"spm-platform/api/internal/cdengine"
+)
 
 func TestNormalizeBuildStatus(t *testing.T) {
 	tests := []struct {
@@ -36,7 +40,9 @@ func TestMapArgoStatus(t *testing.T) {
 		{"OutOfSync", "Healthy", "degraded", "degraded"},
 		{"OutOfSync", "Unknown", "degraded", "degraded"},
 		{"Synced", "Unknown", "verifying", "unknown"},
-		{"", "Missing", "deploying", "unknown"},
+		{"Synced", "Missing", "degraded", "unhealthy"},
+		{"OutOfSync", "Missing", "degraded", "unhealthy"},
+		{"", "Missing", "degraded", "unhealthy"},
 	}
 	for _, test := range tests {
 		status, health := mapArgoStatus(test.sync, test.health)
@@ -44,6 +50,91 @@ func TestMapArgoStatus(t *testing.T) {
 			t.Errorf("mapArgoStatus(%q, %q) = (%q, %q), want (%q, %q)",
 				test.sync, test.health, status, health, test.wantStatus, test.wantHealth)
 		}
+	}
+}
+
+func TestNormalizeArgoSyncStatus(t *testing.T) {
+	tests := map[string]string{
+		"Synced":      "synced",
+		" synced ":    "synced",
+		"OutOfSync":   "out_of_sync",
+		"out_of_sync": "out_of_sync",
+		"Unknown":     "unknown",
+		"":            "unknown",
+		"Progressing": "unknown",
+	}
+	for raw, want := range tests {
+		if got := normalizeArgoSyncStatus(raw); got != want {
+			t.Errorf("normalizeArgoSyncStatus(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestArgoDriftResourcesKeepsOnlyDriftAndDegraded(t *testing.T) {
+	resource := func(kind, syncState, healthState string) cdengine.ArgoResource {
+		r := cdengine.ArgoResource{Kind: kind, Status: syncState}
+		r.Health.Status = healthState
+		return r
+	}
+	resources := []cdengine.ArgoResource{
+		resource("ConfigMap", "Synced", "Healthy"),
+		resource("Deployment", "OutOfSync", "Healthy"),
+		resource("Service", "Synced", "Degraded"),
+		resource("Secret", "Synced", ""),
+	}
+	drift := argoDriftResources(resources)
+	if len(drift) != 2 {
+		t.Fatalf("argoDriftResources() returned %d resources, want 2", len(drift))
+	}
+	if drift[0].Kind != "Deployment" || drift[1].Kind != "Service" {
+		t.Fatalf("argoDriftResources() = %#v", drift)
+	}
+}
+
+func TestArgoDriftResourcesIsBounded(t *testing.T) {
+	resources := make([]cdengine.ArgoResource, 0, 60)
+	for i := 0; i < 60; i++ {
+		resource := cdengine.ArgoResource{Kind: "ConfigMap", Status: "OutOfSync"}
+		resource.Health.Status = "Degraded"
+		resources = append(resources, resource)
+	}
+	if got := len(argoDriftResources(resources)); got != 50 {
+		t.Fatalf("argoDriftResources() kept %d resources, want 50", got)
+	}
+}
+
+func TestArgoEvidenceDetailsCarriesRevisionAndManifest(t *testing.T) {
+	resource := cdengine.ArgoResource{Kind: "Deployment", Namespace: "prod", Name: "api", Status: "OutOfSync"}
+	resource.Health.Status = "Degraded"
+	details := argoEvidenceDetails(argoSyncInput{
+		SyncStatus:     "OutOfSync",
+		HealthStatus:   "Degraded",
+		TargetRevision: "main",
+		RepoURL:        "http://gitea/spm/api.git",
+		Path:           "deploy",
+		Images:         []string{"api:abc123", "api:abc123", ""},
+		HealthMessage:  "deployment has 0/2 replicas",
+		Resources:      []cdengine.ArgoResource{resource},
+		ObservedVia:    "argocd-api",
+		Details:        map[string]interface{}{"source": "argocd-api"},
+	}, "abcdef123456")
+
+	if details["provider_sync_status"] != "OutOfSync" {
+		t.Fatalf("provider sync evidence = %v", details["provider_sync_status"])
+	}
+	if details["target_revision"] != "main" || details["source_path"] != "deploy" {
+		t.Fatalf("manifest evidence = %#v", details)
+	}
+	images, ok := details["images"].([]string)
+	if !ok || len(images) != 1 || images[0] != "api:abc123" {
+		t.Fatalf("images = %#v, want deduplicated list", details["images"])
+	}
+	if details["commit_sha"] != "abcdef123456" {
+		t.Fatalf("commit evidence = %v", details["commit_sha"])
+	}
+	drift, ok := details["drift_resources"].([]cdengine.ArgoResource)
+	if !ok || len(drift) != 1 {
+		t.Fatalf("drift evidence = %#v", details["drift_resources"])
 	}
 }
 

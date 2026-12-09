@@ -46,6 +46,10 @@ type Registry struct {
 	reconcileDuration    *prometheus.HistogramVec
 	reconcileLastSuccess *prometheus.GaugeVec
 
+	argocdApplications         prometheus.Gauge
+	argocdApplicationsDrifted  prometheus.Gauge
+	argocdApplicationsDegraded prometheus.Gauge
+
 	authzInvalidations *prometheus.CounterVec
 	planningConflicts  *prometheus.CounterVec
 	boardMoveFailures  *prometheus.CounterVec
@@ -132,6 +136,18 @@ func New(info BuildInfo) *Registry {
 			Name: "spm_delivery_reconcile_last_success_timestamp_seconds",
 			Help: "Unix timestamp of the last successful delivery reconciliation by source.",
 		}, []string{"source"}),
+		argocdApplications: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "spm_delivery_argocd_applications",
+			Help: "Argo CD Applications observed in the last successful reconciliation.",
+		}),
+		argocdApplicationsDrifted: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "spm_delivery_argocd_applications_drifted",
+			Help: "Observed Argo CD Applications whose sync status is OutOfSync.",
+		}),
+		argocdApplicationsDegraded: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "spm_delivery_argocd_applications_degraded",
+			Help: "Observed Argo CD Applications whose health is Degraded or Missing.",
+		}),
 		authzInvalidations: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "spm_authz_invalidations_total",
 			Help: "Authorization invalidations published by scope and reason.",
@@ -222,6 +238,9 @@ func New(info BuildInfo) *Registry {
 		metrics.reconcileRuns,
 		metrics.reconcileDuration,
 		metrics.reconcileLastSuccess,
+		metrics.argocdApplications,
+		metrics.argocdApplicationsDrifted,
+		metrics.argocdApplicationsDegraded,
 		metrics.authzInvalidations,
 		metrics.authSessionEvents,
 		metrics.planningConflicts,
@@ -310,6 +329,19 @@ func (r *Registry) ObserveReconcile(source string, elapsed time.Duration, err er
 	if err == nil {
 		r.reconcileLastSuccess.WithLabelValues(source).SetToCurrentTime()
 	}
+}
+
+// ObserveArgoApplications records the application counts from one successful
+// Argo CD reconciliation. Values stay at the last successful observation when
+// the provider is unavailable; the reconcile last-success timestamp exposes
+// staleness separately.
+func (r *Registry) ObserveArgoApplications(total, drifted, degraded int) {
+	if r == nil {
+		return
+	}
+	r.argocdApplications.Set(float64(total))
+	r.argocdApplicationsDrifted.Set(float64(drifted))
+	r.argocdApplicationsDegraded.Set(float64(degraded))
 }
 
 // ObserveAuthzInvalidation records one published authorization invalidation.

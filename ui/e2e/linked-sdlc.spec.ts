@@ -73,6 +73,10 @@ type WorkspaceDeployment = {
   argo_app: string
   status: string
   health_status: string
+  sync_status: string
+  argo_revision: string
+  target_revision: string
+  source_path: string
 }
 
 type WorkspaceSummary = {
@@ -272,6 +276,19 @@ async function waitForArgoHealthy(request: APIRequestContext, appName: string): 
       { timeout: 150_000, intervals: [2000, 3000, 5000] },
     )
     .toBe('Synced/Healthy')
+}
+
+async function setArgoStatus(
+  request: APIRequestContext,
+  appName: string,
+  status: Record<string, unknown>,
+): Promise<void> {
+  const argoUrl = envValue('E2E_ARGOCD_URL', 'http://localhost:9090')
+  const response = await request.post(
+    `${argoUrl}/api/v1/applications/${encodeURIComponent(appName)}/status`,
+    { data: status },
+  )
+  expect(response.ok(), await response.text()).toBeTruthy()
 }
 
 async function waitForDeployment(
@@ -800,6 +817,95 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   await expect(deploymentRow).toBeVisible({ timeout: 150_000 })
   await expect(deploymentRow).toContainText('Production')
   await expect(deploymentRow).toContainText('Healthy')
+  await expect(deploymentRow).toContainText('Synced')
+  await expect(deploymentRow).toContainText(mergeSHA.slice(0, 12))
+  await expectAccessible(page, 'delivery')
+
+  // The environment card exposes the exact Argo application, sync state,
+  // live revision and an immutable deployment history.
+  const environmentCard = page.getByTestId('environment-card').filter({ hasText: 'Production' }).first()
+  await expect(environmentCard).toContainText(appName)
+  await expect(environmentCard).toContainText('Synced')
+  await expect(environmentCard).toContainText('Healthy')
+  await expect(environmentCard).toContainText(mergeSHA.slice(0, 12))
+  await environmentCard.getByTestId('environment-history').click()
+  const historyDialog = page.getByRole('dialog', { name: /Production deployment history/ })
+  await expect(historyDialog).toContainText(appName)
+  await expect(historyDialog).toContainText(mergeSHA.slice(0, 12))
+  await historyDialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(historyDialog).toBeHidden()
+
+  // Simulate provider drift through the Argo double. SPM must project the
+  // OutOfSync/Degraded state, the resource evidence and the exact revision.
+  await setArgoStatus(request, appName, {
+    sync: { status: 'OutOfSync' },
+    health: { status: 'Degraded', message: 'ConfigMap checksum mismatch' },
+    operationState: { phase: 'Failed', message: 'one resource is out of sync' },
+    summary: { images: [`spm/${repoName}:${mergeSHA.slice(0, 7)}`] },
+    resources: [{
+      group: '',
+      version: 'v1',
+      kind: 'ConfigMap',
+      namespace: `spm-${RUN}`,
+      name: 'checkout-config',
+      status: 'OutOfSync',
+      health: { status: 'Degraded', message: 'checksum mismatch' },
+    }],
+  })
+  await expect
+    .poll(
+      async () => {
+        const workspace = await getWorkspace(request, project.id)
+        const deployment = workspace.deployments.find((entry) => entry.argo_app === appName)
+        return deployment ? `${deployment.sync_status}/${deployment.health_status}` : ''
+      },
+      { timeout: 150_000, intervals: [2000, 3000, 5000] },
+    )
+    .toBe('out_of_sync/degraded')
+
+  await page.reload()
+  await expect(page.getByTestId('workspace-tab-delivery')).toBeVisible({ timeout: 120_000 })
+  await openTab(page, 'delivery')
+  const driftedCard = page.getByTestId('environment-card').filter({ hasText: 'Production' }).first()
+  await expect(driftedCard.getByTestId('environment-drift')).toContainText('Out of sync')
+  await expect(driftedCard.getByTestId('environment-drift')).toContainText('ConfigMap checksum mismatch')
+  const reconciliationAlerts = page.getByTestId('delivery-reconciliation-alerts')
+  await expect(reconciliationAlerts).toBeVisible()
+  await expect(reconciliationAlerts).toContainText('ConfigMap checksum mismatch')
+
+  const driftedRow = page.getByTestId('deployment-row').filter({ hasText: appName }).first()
+  await expect(driftedRow).toContainText('Out of sync')
+  await driftedRow.getByTestId('deployment-evidence').click()
+  const evidenceDialog = page.getByRole('dialog', { name: new RegExp(`Deployment evidence.*${appName}`) })
+  await expect(evidenceDialog).toContainText('Out of sync')
+  await expect(evidenceDialog).toContainText('ConfigMap')
+  await expect(evidenceDialog).toContainText('checksum mismatch')
+  await expect(evidenceDialog).toContainText(mergeSHA)
+  await evidenceDialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(evidenceDialog).toBeHidden()
+
+  // Recovery is also a provider observation: sync and health return to normal
+  // without an SPM write.
+  await setArgoStatus(request, appName, {
+    sync: { status: 'Synced' },
+    health: { status: 'Healthy', message: 'all resources healthy' },
+    operationState: { phase: 'Succeeded', message: 'synced' },
+    resources: [],
+  })
+  await expect
+    .poll(
+      async () => {
+        const workspace = await getWorkspace(request, project.id)
+        const deployment = workspace.deployments.find((entry) => entry.argo_app === appName)
+        return deployment ? `${deployment.sync_status}/${deployment.health_status}` : ''
+      },
+      { timeout: 150_000, intervals: [2000, 3000, 5000] },
+    )
+    .toBe('synced/healthy')
+  await page.reload()
+  await expect(page.getByTestId('workspace-tab-delivery')).toBeVisible({ timeout: 120_000 })
+  await openTab(page, 'delivery')
+  await expect(page.getByTestId('deployment-row').filter({ hasText: appName }).first()).toContainText('Synced')
   await expectAccessible(page, 'delivery')
 
   // -----------------------------------------------------------------------

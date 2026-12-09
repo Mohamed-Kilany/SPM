@@ -258,7 +258,9 @@ func TestComputeMetrics(t *testing.T) {
 		ID: uuid.New(), TestCaseID: w.TestCases[0].ID, Status: TestFailed,
 	})
 	w.Deployments = append(w.Deployments, Deployment{
-		ID: uuid.New(), ProjectID: w.Project.ID, Status: "succeeded", HealthStatus: "degraded",
+		ID: uuid.New(), ProjectID: w.Project.ID, EnvironmentID: uuid.New(),
+		Status: "succeeded", HealthStatus: "degraded", SyncStatus: "out_of_sync",
+		CreatedAt: time.Now().UTC(),
 	})
 
 	metrics := computeMetrics(w)
@@ -273,5 +275,8 @@ func TestComputeMetrics(t *testing.T) {
 	}
 	if metrics.DeploymentCount != 2 || metrics.HealthyDeployments != 1 || metrics.DegradedDeployments != 1 {
 		t.Fatalf("deployment metrics = %#v", metrics)
+	}
+	if metrics.DriftedDeployments != 1 {
+		t.Fatalf("drifted deployments = %d, want 1", metrics.DriftedDeployments)
 	}
 }

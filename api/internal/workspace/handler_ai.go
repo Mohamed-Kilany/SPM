@@ -208,8 +208,9 @@ func artifactDocuments(workspace Workspace) []ai.Document {
 	for _, deployment := range workspace.Deployments {
 		add(ai.Document{
 			ID: deployment.ID.String(), Type: "deployment", Title: deployment.Version,
-			Text: fmt.Sprintf("Deployment %s, health %s, Argo app %s, revision %s",
-				deployment.Status, deployment.HealthStatus, deployment.ArgoApp, deployment.ArgoRevision),
+			Text: fmt.Sprintf("Deployment %s, health %s, sync %s, Argo app %s, live revision %s, target revision %s",
+				deployment.Status, deployment.HealthStatus, deployment.SyncStatus, deployment.ArgoApp,
+				deployment.ArgoRevision, deployment.TargetRevision),
 			Status: deployment.Status, URL: base + "?tab=delivery&deployment=" + deployment.ID.String(),
 			Metadata: map[string]interface{}{"health_status": deployment.HealthStatus, "argo_app": deployment.ArgoApp},
 		})
