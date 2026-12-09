@@ -122,18 +122,15 @@ Full local gates: `powershell -File scripts/verify.ps1` (Docker-based),
 
 **Snapshot:** 2026-12-09.
 
-- `master`: `0584129` — PR #84 merged the `glob@14.0.8` override for Dependabot
-  alerts #20/#22. Open Dependabot alerts: **0**.
-- Active PR: **#83** `feature/delivery-gitea-actions` — DEL-01 Gitea Actions
-  ingestion. Head `16d59f6` merges `master` into the fix head, so the Gitea 1.27.3
-  upgrade and the status-normalization fix now include the glob override. PR gate
-  and CodeQL were restarted after that merge; watch `E2E: Playwright and axe` and
-  `Integration: real dependencies` first.
-- Docs PR: **#85** `docs/agents-md` adds this file. Keep it open until #83 lands,
-  then refresh this snapshot and squash-merge it.
-- After #83 is green: set DEL-01 to DONE in `TASKS.md`, Phase 5 totals to 2 done /
-  10 todo, overall to 33 done / 95 todo, add the changelog row, squash-merge, then
-  sync `master`.
+- `master`: `630cd9d` — PR #83 merged DEL-01; PR #84 had already merged the
+  `glob@14.0.8` override. DEL-01 is DONE in `TASKS.md` with Phase 5 at 2 done /
+  10 todo and the overall plan at 33 done / 95 todo. Open Dependabot alerts: **0**.
+- Docs PR: **#85** `docs/agents-md` adds this file and is the only open PR. It has
+  merged `master` and is waiting for the refreshed snapshot to pass its final
+  checks, then squash-merge it.
+- Next ready card: **DEL-02** (Argo CD reconciliation and health, depends on the
+  merged COD-08). Start it from `master` on `feature/delivery-argocd`; keep the
+  existing read-only deployment projection and do not add manual deployment entry.
 - Blocked/deferred: `GOV-03` needs `COD-03`; `QAT-01` is at 22.2% Go coverage
   versus the 75%/90% target; `QAT-04/05/06/10` have TODO dependencies. `OPS-01`
   remains IN PROGRESS pending WAL/PITR, a real restore drill and measured RPO/RTO;
