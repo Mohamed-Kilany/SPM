@@ -578,8 +578,8 @@ type WorkflowRun struct {
 
 // ListWorkflowRuns reads the Gitea Actions task API (Gitea 1.24+). The
 // returned runs are newest-first and are reconciled into SPM builds. Gitea
-// exposes workflow runs through /actions/tasks; /actions/runs is not a public
-// API route.
+// exposes workflow runs through /actions/tasks; richer evidence (attempt,
+// jobs, steps) requires the 1.25+ run detail and jobs routes.
 func (c *Client) ListWorkflowRuns(ctx context.Context, repoName string, limit int) ([]WorkflowRun, error) {
 	if limit < 1 || limit > 100 {
 		limit = 50

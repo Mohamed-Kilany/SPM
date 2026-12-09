@@ -525,7 +525,10 @@ func normalizeBuildStatus(status, conclusion string) string {
 	case "cancelled":
 		return "cancelled"
 	}
-	return status
+	// Never leak an unmapped provider vocabulary into the builds table: its
+	// status check only accepts the normalized lifecycle values. Callers treat
+	// an empty result as "not observed yet" and apply their own default.
+	return ""
 }
 
 func mapArgoStatus(syncStatus, healthStatus string) (string, string) {

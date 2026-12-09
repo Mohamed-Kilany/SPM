@@ -182,9 +182,6 @@ func (s *DeliverySyncer) reconcileRepositoryActions(ctx context.Context, repo wo
 
 func (s *DeliverySyncer) reconcileRun(ctx context.Context, repo workspaceRepo, run gitengine.WorkflowRun) error {
 	status := normalizeBuildStatus(run.Status, run.Conclusion)
-	if status == "" {
-		status = "queued"
-	}
 	externalID := strconv.FormatInt(run.ID, 10)
 	number := ""
 	if run.RunNumber > 0 {
@@ -206,17 +203,25 @@ func (s *DeliverySyncer) reconcileRun(ctx context.Context, repo workspaceRepo, r
 	}
 	triggerEvent := firstNonEmpty(detail.Event, run.Event)
 	logsURL := firstNonEmpty(detail.HTMLURL, run.URL)
-	startedAt := run.StartedAt
-	completedAt := run.CompletedAt
+	startedAt := nonZeroTime(run.StartedAt)
+	completedAt := nonZeroTime(run.CompletedAt)
 	var pullRequestID, workItemID *uuid.UUID
 	if detailErr == nil {
-		if detail.StartedAt != nil {
+		// The task list does not expose a conclusion; the run detail is the
+		// authoritative status once the richer Actions API is available.
+		if detailStatus := normalizeBuildStatus(detail.Status, detail.Conclusion); detailStatus != "" {
+			status = detailStatus
+		}
+		if detail.StartedAt != nil && !detail.StartedAt.IsZero() {
 			startedAt = detail.StartedAt
 		}
-		if detail.CompletedAt != nil {
+		if detail.CompletedAt != nil && !detail.CompletedAt.IsZero() {
 			completedAt = detail.CompletedAt
 		}
 		pullRequestID, workItemID = s.resolveRunLinks(ctx, repo, detail)
+	}
+	if status == "" {
+		status = "queued"
 	}
 	metadata := map[string]interface{}{
 		"source":       "gitea-actions",
@@ -320,6 +325,8 @@ func (s *DeliverySyncer) syncBuildEvidence(ctx context.Context, repo workspaceRe
 		if jobStatus == "" {
 			jobStatus = "queued"
 		}
+		jobStarted := nonZeroTime(job.StartedAt)
+		jobCompleted := nonZeroTime(job.CompletedAt)
 		var jobID uuid.UUID
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO build_jobs (build_id, external_id, name, status, conclusion, runner_name, head_sha,
@@ -333,8 +340,8 @@ func (s *DeliverySyncer) syncBuildEvidence(ctx context.Context, repo workspaceRe
 				duration_ms=COALESCE(EXCLUDED.duration_ms, build_jobs.duration_ms),
 				updated_at=NOW()
 			RETURNING id`, buildID, externalID, job.Name, jobStatus, job.Conclusion, job.RunnerName,
-			job.HeadSHA, firstNonEmpty(job.HTMLURL, job.URL), job.StartedAt, job.CompletedAt,
-			buildDurationMS(job.StartedAt, job.CompletedAt)).Scan(&jobID); err != nil {
+			job.HeadSHA, firstNonEmpty(job.HTMLURL, job.URL), jobStarted, jobCompleted,
+			buildDurationMS(jobStarted, jobCompleted)).Scan(&jobID); err != nil {
 			return err
 		}
 
@@ -349,6 +356,8 @@ func (s *DeliverySyncer) syncBuildEvidence(ctx context.Context, repo workspaceRe
 			if stepStatus == "" {
 				stepStatus = "queued"
 			}
+			stepStarted := nonZeroTime(step.StartedAt)
+			stepCompleted := nonZeroTime(step.CompletedAt)
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO build_steps (job_id, number, name, status, conclusion, started_at, completed_at, duration_ms)
 				VALUES ($1,$2,$3,$4::varchar,$5,$6,$7,$8)
@@ -358,7 +367,7 @@ func (s *DeliverySyncer) syncBuildEvidence(ctx context.Context, repo workspaceRe
 					completed_at=COALESCE(EXCLUDED.completed_at, build_steps.completed_at),
 					duration_ms=COALESCE(EXCLUDED.duration_ms, build_steps.duration_ms),
 					updated_at=NOW()`, jobID, number, step.Name, stepStatus, step.Conclusion,
-				step.StartedAt, step.CompletedAt, buildDurationMS(step.StartedAt, step.CompletedAt)); err != nil {
+				stepStarted, stepCompleted, buildDurationMS(stepStarted, stepCompleted)); err != nil {
 				return err
 			}
 		}
@@ -383,7 +392,7 @@ func (s *DeliverySyncer) syncBuildEvidence(ctx context.Context, repo workspaceRe
 				name=EXCLUDED.name, size_bytes=EXCLUDED.size_bytes, download_url=EXCLUDED.download_url,
 				expired=EXCLUDED.expired, expires_at=EXCLUDED.expires_at, updated_at=NOW()`,
 			buildID, externalID, artifact.Name, artifact.SizeInBytes, artifact.ArchiveDownloadURL,
-			artifact.Expired, artifact.ExpiresAt); err != nil {
+			artifact.Expired, nonZeroTime(artifact.ExpiresAt)); err != nil {
 			return err
 		}
 	}
@@ -451,6 +460,17 @@ func buildDurationMS(startedAt, completedAt *time.Time) int64 {
 		return 0
 	}
 	return completedAt.Sub(*startedAt).Milliseconds()
+}
+
+// nonZeroTime converts a provider timestamp to UTC and treats Go's zero value
+// as absent. Gitea serializes time.Time fields unconditionally, so a queued job
+// or step can otherwise arrive as year 1 instead of a real observation.
+func nonZeroTime(value *time.Time) *time.Time {
+	if value == nil || value.IsZero() {
+		return nil
+	}
+	utc := value.UTC()
+	return &utc
 }
 
 func (s *DeliverySyncer) reconcileArgo(ctx context.Context) {

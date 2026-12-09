@@ -85,7 +85,8 @@ services:
 
   # â”€â”€ Gitea â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   test_gitea:
-    image: gitea/gitea:1.24.7
+    # Gitea 1.27+ exposes the run detail and jobs APIs used for build evidence.
+    image: gitea/gitea:1.27.3
     environment:
       USER_UID:                        "1000"
       USER_GID:                        "1000"

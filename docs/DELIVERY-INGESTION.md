@@ -60,7 +60,9 @@ after the configured window. A stale closure records
 - Provider downtime does not delete evidence. Jobs and artifacts are only
   replaced after a successful fetch.
 - A run detail request that returns 404 on older Gitea versions falls back to
-  task-list evidence; the build still updates.
+  task-list evidence; the build still updates, but job/step/artifact evidence
+  requires Gitea 1.25+. The bundled compose stack pins 1.27.3 so the delivery
+  room always has jobs and steps.
 - A failed evidence sync leaves `evidence_synced_at` null and retries on the
   next pass.
 - Reconciliation runs are single-flight per process. Multiple API replicas may
