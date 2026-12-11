@@ -47,6 +47,8 @@ export const statusLabels: Record<string, string> = {
   degraded: 'Degraded',
   unhealthy: 'Unhealthy',
   unknown: 'Unknown',
+  synced: 'Synced',
+  out_of_sync: 'Out of sync',
   rolled_back: 'Rolled back',
   open: 'Open',
   merged: 'Merged',
@@ -79,6 +81,7 @@ export function statusTone(status: string | null | undefined): string {
     case 'passed':
     case 'success':
     case 'healthy':
+    case 'synced':
     case 'merged':
     case 'released':
     case 'approved':
@@ -90,6 +93,8 @@ export function statusTone(status: string | null | undefined): string {
     case 'degraded':
     case 'timed_out':
       return red
+    case 'out_of_sync':
+      return amber
     case 'in_progress':
     case 'running':
     case 'deploying':

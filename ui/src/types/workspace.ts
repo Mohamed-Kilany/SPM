@@ -767,6 +767,23 @@ export interface BuildArtifact {
   updated_at: string
 }
 
+export interface DeploymentSync {
+  id: string
+  deployment_id: string
+  app_name: string
+  sync_status: string
+  health_status: string
+  revision: string
+  target_revision: string
+  source_repo_url: string
+  source_path: string
+  images: string[]
+  details: Record<string, unknown>
+  observed_via: string
+  observed_at: string
+  created_at: string
+}
+
 export interface Deployment {
   id: string
   project_id: string
@@ -775,17 +792,25 @@ export interface Deployment {
   release_id: string | null
   status: string
   health_status: string
+  sync_status: string
   version: string
   argo_app: string
   argo_revision: string
+  target_revision: string
+  source_repo_url: string
+  source_path: string
+  images: string[]
   metadata: Record<string, unknown>
   deployed_by: string | null
   previous_deployment_id: string | null
   rollback_of_id: string | null
+  last_observed_at: string | null
+  observed_via: string
   started_at: string | null
   completed_at: string | null
   created_at: string
   updated_at: string
+  syncs: DeploymentSync[]
 }
 
 export interface HealthCheck {
@@ -847,6 +872,7 @@ export interface WorkspaceMetrics {
   deployment_count: number
   healthy_deployments: number
   degraded_deployments: number
+  drifted_deployments: number
   unlinked_features: number
   untested_features: number
   flaky_test_count: number

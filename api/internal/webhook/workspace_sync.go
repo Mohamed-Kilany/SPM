@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"spm-platform/api/internal/cdengine"
 	"spm-platform/api/internal/events"
 	"spm-platform/api/internal/models"
 )
@@ -394,18 +395,38 @@ type ciSyncInput struct {
 }
 
 type argoSyncInput struct {
-	ProjectID    uuid.UUID
-	AppName      string
-	Environment  string
-	SyncStatus   string
-	HealthStatus string
-	Revision     string
-	CommitSHA    string
-	Message      string
-	Details      map[string]interface{}
+	ProjectID        uuid.UUID
+	AppName          string
+	Environment      string
+	SyncStatus       string
+	HealthStatus     string
+	Revision         string
+	TargetRevision   string
+	CommitSHA        string
+	RepoURL          string
+	Path             string
+	Chart            string
+	Images           []string
+	HealthMessage    string
+	OperationPhase   string
+	OperationMessage string
+	Message          string
+	Resources        []cdengine.ArgoResource
+	Details          map[string]interface{}
+	ObservedVia      string
+	ObservedAt       time.Time
+	StartedAt        *time.Time
+	CompletedAt      *time.Time
 }
 
-func syncArgo(ctx context.Context, db *pgxpool.Pool, eventsClient *events.Client, in argoSyncInput) (uuid.UUID, error) {
+// syncArgo records one observation of an Argo CD Application. It is the only
+// writer of deployment state: callers pass provider values, never a user edit.
+//
+// The write is idempotent. A per-application advisory lock serializes webhook
+// and polling observations, last_observed_at advances on every successful
+// pass, and activity events plus the append-only deployment_syncs history are
+// written only when the provider state actually changed.
+func syncArgo(ctx context.Context, db *pgxpool.Pool, eventsClient *events.Client, in argoSyncInput) (uuid.UUID, bool, error) {
 	var projectID uuid.UUID
 	if in.ProjectID != uuid.Nil {
 		projectID = in.ProjectID
@@ -413,9 +434,9 @@ func syncArgo(ctx context.Context, db *pgxpool.Pool, eventsClient *events.Client
 		_ = db.QueryRow(ctx, `SELECT id FROM projects WHERE app_name=$1 LIMIT 1`, in.AppName).Scan(&projectID)
 	}
 	if projectID == uuid.Nil {
-		return uuid.Nil, ErrProjectNotFound
+		return uuid.Nil, false, ErrProjectNotFound
 	}
-	appName := in.AppName
+	appName := strings.TrimSpace(in.AppName)
 	if appName == "" {
 		_ = db.QueryRow(ctx, `SELECT app_name FROM projects WHERE id=$1`, projectID).Scan(&appName)
 	}
@@ -428,73 +449,297 @@ func syncArgo(ctx context.Context, db *pgxpool.Pool, eventsClient *events.Client
 		_ = db.QueryRow(ctx, `SELECT id FROM environments WHERE project_id=$1 ORDER BY position DESC LIMIT 1`, projectID).Scan(&envID)
 	}
 	if envID == uuid.Nil {
-		return uuid.Nil, fmt.Errorf("no environment configured for project %s", projectID)
+		return uuid.Nil, false, fmt.Errorf("no environment configured for project %s", projectID)
 	}
+
+	liveRevision := strings.TrimSpace(in.Revision)
+	if liveRevision == "" {
+		liveRevision = strings.TrimSpace(in.CommitSHA)
+	}
+	targetRevision := strings.TrimSpace(in.TargetRevision)
+	if targetRevision == "" {
+		targetRevision = liveRevision
+	}
+	commitSHA := firstNonEmpty(in.CommitSHA, commitSHAFromRevision(liveRevision), commitSHAFromRevision(targetRevision))
 	var buildID *uuid.UUID
-	if in.CommitSHA != "" {
+	if commitSHA != "" {
 		var id uuid.UUID
-		if err := db.QueryRow(ctx, `SELECT id FROM builds WHERE project_id=$1 AND commit_sha=$2 ORDER BY created_at DESC LIMIT 1`, projectID, in.CommitSHA).Scan(&id); err == nil {
+		if err := db.QueryRow(ctx, `SELECT id FROM builds WHERE project_id=$1 AND commit_sha=$2 ORDER BY created_at DESC LIMIT 1`, projectID, commitSHA).Scan(&id); err == nil {
 			buildID = &id
 		}
 	}
+
 	status, health := mapArgoStatus(in.SyncStatus, in.HealthStatus)
-	revision := in.Revision
-	if revision == "" {
-		revision = in.CommitSHA
+	syncStatus := normalizeArgoSyncStatus(in.SyncStatus)
+	observedAt := in.ObservedAt
+	if observedAt.IsZero() {
+		observedAt = time.Now().UTC()
 	}
+	version := liveRevision
+	if len(version) > 12 {
+		version = version[:12]
+	}
+	if version == "" {
+		version = truncateText(targetRevision, 12)
+	}
+	details := argoEvidenceDetails(in, commitSHA)
+	detailsJSON, _ := json.Marshal(details)
+	imagesJSON, _ := json.Marshal(normalizeArgoImages(in.Images))
+
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return uuid.Nil, false, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+
+	// Serialize observations of the same application revision across replicas.
+	// A webhook and a poll can arrive at the same time; without this lock both
+	// would see no row and create duplicate deployment history.
+	lockKey := projectID.String() + "|" + envID.String() + "|" + appName + "|" + liveRevision
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, lockKey); err != nil {
+		return uuid.Nil, false, err
+	}
+
 	var deploymentID uuid.UUID
-	err := db.QueryRow(ctx, `
-		SELECT id FROM deployments WHERE project_id=$1 AND (
-			($2::text <> '' AND argo_app=$2::text AND argo_revision=$3::text) OR
-			($4::uuid IS NOT NULL AND build_id=$4::uuid)
-		) ORDER BY created_at DESC LIMIT 1`, projectID, appName, revision, buildID).Scan(&deploymentID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		version := revision
-		if len(version) > 12 {
-			version = version[:12]
-		}
-		details, _ := json.Marshal(in.Details)
-		err = db.QueryRow(ctx, `
-			INSERT INTO deployments (project_id, environment_id, build_id, status, health_status, version,
-				argo_app, argo_revision, metadata, started_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW()) RETURNING id`,
-			projectID, envID, buildID, status, health, version, appName, revision, details).Scan(&deploymentID)
-	} else if err == nil {
-		details, _ := json.Marshal(in.Details)
-		_, err = db.Exec(ctx, `
-			UPDATE deployments SET status=$2::varchar, health_status=$3::varchar, argo_app=$4, argo_revision=$5,
-				build_id=COALESCE($6::uuid, build_id),
-				metadata=CASE WHEN $7::jsonb='{}'::jsonb THEN metadata ELSE $7 END,
-				completed_at=CASE WHEN $2::varchar IN ('healthy','degraded','failed','rolled_back','cancelled') THEN COALESCE(completed_at,NOW()) ELSE completed_at END,
-				updated_at=NOW() WHERE id=$1`, deploymentID, status, health, appName, revision, buildID, details)
+	var prevStatus, prevHealth, prevSync, prevRevision, prevTarget string
+	baseQuery := `SELECT id, status, health_status, sync_status, COALESCE(argo_revision,''), COALESCE(target_revision,'')
+		FROM deployments WHERE project_id=$1 AND environment_id=$2`
+	var scanErr error
+	switch {
+	case liveRevision != "":
+		scanErr = tx.QueryRow(ctx, baseQuery+` AND argo_app=$3 AND argo_revision=$4
+			ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, projectID, envID, appName, liveRevision).
+			Scan(&deploymentID, &prevStatus, &prevHealth, &prevSync, &prevRevision, &prevTarget)
+	case buildID != nil:
+		scanErr = tx.QueryRow(ctx, baseQuery+` AND (argo_app=$3 OR build_id=$4)
+			ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, projectID, envID, appName, *buildID).
+			Scan(&deploymentID, &prevStatus, &prevHealth, &prevSync, &prevRevision, &prevTarget)
+	default:
+		scanErr = tx.QueryRow(ctx, baseQuery+` AND argo_app=$3
+			ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, projectID, envID, appName).
+			Scan(&deploymentID, &prevStatus, &prevHealth, &prevSync, &prevRevision, &prevTarget)
+	}
+
+	isNew := errors.Is(scanErr, pgx.ErrNoRows)
+	if scanErr != nil && !isNew {
+		return uuid.Nil, false, scanErr
+	}
+	changed := isNew
+	if isNew {
+		err = tx.QueryRow(ctx, `
+			INSERT INTO deployments (project_id, environment_id, build_id, status, health_status, sync_status,
+				version, argo_app, argo_revision, target_revision, source_repo_url, source_path, images,
+				metadata, started_at, completed_at, last_observed_at, observed_via)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15,$16,$17,$18)
+			RETURNING id`,
+			projectID, envID, buildID, status, health, syncStatus, version, appName, liveRevision,
+			targetRevision, in.RepoURL, in.Path, imagesJSON, detailsJSON,
+			in.StartedAt, in.CompletedAt, observedAt, in.ObservedVia).Scan(&deploymentID)
+	} else {
+		changed = prevStatus != status || prevHealth != health || prevSync != syncStatus ||
+			prevRevision != liveRevision || prevTarget != targetRevision
+		_, err = tx.Exec(ctx, `
+			UPDATE deployments SET status=$2::varchar, health_status=$3::varchar, sync_status=$4::varchar,
+				version=CASE WHEN $5::text <> '' THEN $5::text ELSE version END,
+				argo_app=CASE WHEN $6::text <> '' THEN $6::text ELSE argo_app END,
+				argo_revision=CASE WHEN $7::text <> '' THEN $7::text ELSE argo_revision END,
+				target_revision=CASE WHEN $8::text <> '' THEN $8::text ELSE target_revision END,
+				source_repo_url=CASE WHEN $9::text <> '' THEN $9::text ELSE source_repo_url END,
+				source_path=CASE WHEN $10::text <> '' THEN $10::text ELSE source_path END,
+				images=$11::jsonb,
+				metadata=metadata || $12::jsonb,
+				build_id=COALESCE($13::uuid, build_id),
+				started_at=COALESCE($14, started_at),
+				completed_at=CASE WHEN $2::varchar IN ('healthy','degraded','failed','rolled_back','cancelled')
+					THEN COALESCE($15, completed_at, NOW()) ELSE COALESCE($15, completed_at) END,
+				last_observed_at=$16,
+				observed_via=CASE WHEN $17::text <> '' THEN $17::text ELSE observed_via END,
+				updated_at=NOW()
+			WHERE id=$1`, deploymentID, status, health, syncStatus, version, appName, liveRevision,
+			targetRevision, in.RepoURL, in.Path, imagesJSON, detailsJSON, buildID,
+			in.StartedAt, in.CompletedAt, observedAt, in.ObservedVia)
 	}
 	if err != nil {
-		return uuid.Nil, err
+		return uuid.Nil, false, err
 	}
+
+	// Append an immutable sync observation only when the provider state
+	// changed. Repeated polling of a stable application adds no history rows.
+	var lastSync, lastHealth, lastRevision, lastTarget string
+	historyErr := tx.QueryRow(ctx, `
+		SELECT sync_status, health_status, revision, target_revision
+		FROM deployment_syncs WHERE deployment_id=$1
+		ORDER BY observed_at DESC, created_at DESC LIMIT 1`, deploymentID).
+		Scan(&lastSync, &lastHealth, &lastRevision, &lastTarget)
+	if errors.Is(historyErr, pgx.ErrNoRows) ||
+		(historyErr == nil && (lastSync != syncStatus || lastHealth != health ||
+			lastRevision != liveRevision || lastTarget != targetRevision)) {
+		_, err = tx.Exec(ctx, `
+			INSERT INTO deployment_syncs (deployment_id, app_name, sync_status, health_status, revision,
+				target_revision, source_repo_url, source_path, images, details, observed_via, observed_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11,$12)`,
+			deploymentID, appName, syncStatus, health, liveRevision, targetRevision, in.RepoURL,
+			in.Path, imagesJSON, detailsJSON, in.ObservedVia, observedAt)
+	} else if historyErr != nil {
+		return uuid.Nil, false, historyErr
+	}
+	if err != nil {
+		return uuid.Nil, false, err
+	}
+
 	if in.HealthStatus != "" {
 		var latestStatus string
-		_ = db.QueryRow(ctx, `
+		_ = tx.QueryRow(ctx, `
 			SELECT status FROM health_checks WHERE deployment_id=$1
 			ORDER BY checked_at DESC LIMIT 1`, deploymentID).Scan(&latestStatus)
 		if latestStatus != health {
 			httpStatus := 200
-			if strings.EqualFold(in.HealthStatus, "Degraded") || strings.EqualFold(in.HealthStatus, "Missing") {
+			if strings.EqualFold(in.HealthStatus, "Degraded") || strings.EqualFold(in.HealthStatus, "Missing") ||
+				syncStatus == "out_of_sync" {
 				httpStatus = 503
 			}
-			details, _ := json.Marshal(in.Details)
-			_, _ = db.Exec(ctx, `
-				INSERT INTO health_checks (deployment_id, url, status, http_status, details)
-				VALUES ($1,$2,$3,$4,$5)`, deploymentID, "", health, httpStatus, details)
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO health_checks (deployment_id, url, status, http_status, details, checked_at)
+				VALUES ($1,$2,$3,$4,$5::jsonb,$6)`, deploymentID, "", health, httpStatus, detailsJSON, observedAt); err != nil {
+				return uuid.Nil, false, err
+			}
 		}
 	}
-	workspaceNotify(ctx, db, eventsClient, projectID, "deployment", &deploymentID, "argo_synced",
-		"Argo CD "+appName+": "+in.SyncStatus+"/"+in.HealthStatus, map[string]interface{}{
-			"app_name": appName, "sync_status": in.SyncStatus, "health_status": in.HealthStatus,
-			"revision": revision, "commit_sha": in.CommitSHA,
-		})
+
+	if err := tx.Commit(ctx); err != nil {
+		return uuid.Nil, false, err
+	}
+	if changed {
+		workspaceNotify(ctx, db, eventsClient, projectID, "deployment", &deploymentID, "argo_synced",
+			"Argo CD "+appName+": "+in.SyncStatus+"/"+in.HealthStatus, map[string]interface{}{
+				"app_name": appName, "sync_status": syncStatus, "health_status": in.HealthStatus,
+				"revision": liveRevision, "target_revision": targetRevision, "commit_sha": commitSHA,
+				"observed_via": in.ObservedVia,
+			})
+		if eventsClient != nil {
+			payload, _ := json.Marshal(map[string]interface{}{
+				"app_name": appName, "sync_status": syncStatus, "health_status": in.HealthStatus,
+				"environment": in.Environment, "revision": liveRevision,
+				"target_revision": targetRevision, "commit_sha": commitSHA,
+				"project_id": projectID.String(), "updated_at": observedAt,
+			})
+			_, _ = eventsClient.Publish(ctx, models.EventEnvelope{
+				EventType: "deployment.status_changed", AggregateID: projectID,
+				Payload: payload, CreatedAt: observedAt,
+			}, 0)
+			if strings.EqualFold(in.HealthStatus, "Degraded") {
+				_, _ = eventsClient.Publish(ctx, models.EventEnvelope{
+					EventType: "deployment.health_degraded", AggregateID: projectID,
+					Payload: payload, CreatedAt: observedAt,
+				}, 0)
+			}
+		}
+	}
 	// Argo CD owns rollback decisions and execution. SPM only records the
 	// observed health and never creates a synthetic rollback deployment.
-	return deploymentID, nil
+	return deploymentID, changed, nil
+}
+
+// normalizeArgoSyncStatus maps the provider vocabulary onto the bounded set the
+// database accepts. Drift is a first-class state, not a health guess.
+func normalizeArgoSyncStatus(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "synced":
+		return "synced"
+	case "outofsync", "out_of_sync":
+		return "out_of_sync"
+	default:
+		return "unknown"
+	}
+}
+
+// argoEvidenceDetails keeps the provider evidence attached to both the current
+// deployment and its sync history. Only drift/degraded resources are retained
+// so an application with hundreds of resources cannot bloat the snapshot.
+func argoEvidenceDetails(in argoSyncInput, commitSHA string) map[string]interface{} {
+	details := map[string]interface{}{}
+	for key, value := range in.Details {
+		if value != nil {
+			details[key] = value
+		}
+	}
+	details["observed_via"] = in.ObservedVia
+	details["provider_sync_status"] = strings.TrimSpace(in.SyncStatus)
+	details["provider_health_status"] = strings.TrimSpace(in.HealthStatus)
+	if in.TargetRevision != "" {
+		details["target_revision"] = in.TargetRevision
+	}
+	if in.RepoURL != "" {
+		details["source_repo_url"] = in.RepoURL
+	}
+	if in.Path != "" {
+		details["source_path"] = in.Path
+	}
+	if in.Chart != "" {
+		details["source_chart"] = in.Chart
+	}
+	if in.HealthMessage != "" {
+		details["health_message"] = in.HealthMessage
+	}
+	if in.OperationPhase != "" {
+		details["operation_phase"] = in.OperationPhase
+	}
+	if in.OperationMessage != "" {
+		details["operation_message"] = in.OperationMessage
+	}
+	if in.Message != "" {
+		details["message"] = in.Message
+	}
+	if commitSHA != "" {
+		details["commit_sha"] = commitSHA
+	}
+	if images := normalizeArgoImages(in.Images); len(images) > 0 {
+		details["images"] = images
+	}
+	if drift := argoDriftResources(in.Resources); len(drift) > 0 {
+		details["drift_resources"] = drift
+	}
+	return details
+}
+
+func normalizeArgoImages(images []string) []string {
+	normalized := make([]string, 0, len(images))
+	seen := map[string]bool{}
+	for _, image := range images {
+		image = strings.TrimSpace(image)
+		if image == "" || seen[image] {
+			continue
+		}
+		seen[image] = true
+		normalized = append(normalized, image)
+		if len(normalized) == 50 {
+			break
+		}
+	}
+	return normalized
+}
+
+func argoDriftResources(resources []cdengine.ArgoResource) []cdengine.ArgoResource {
+	drift := make([]cdengine.ArgoResource, 0)
+	for _, resource := range resources {
+		syncState := strings.ToLower(strings.TrimSpace(resource.Status))
+		healthState := strings.ToLower(strings.TrimSpace(resource.Health.Status))
+		if syncState == "synced" && (healthState == "" || healthState == "healthy") {
+			continue
+		}
+		drift = append(drift, resource)
+		if len(drift) == 50 {
+			break
+		}
+	}
+	return drift
+}
+
+func truncateText(value string, limit int) string {
+	if limit <= 0 || len(value) <= limit {
+		return value
+	}
+	return value[:limit]
 }
 
 func normalizeBuildStatus(status, conclusion string) string {
@@ -534,6 +779,11 @@ func normalizeBuildStatus(status, conclusion string) string {
 func mapArgoStatus(syncStatus, healthStatus string) (string, string) {
 	health := strings.ToLower(strings.TrimSpace(healthStatus))
 	sync := strings.ToLower(strings.TrimSpace(syncStatus))
+	if health == "missing" {
+		// Missing resources are unhealthy regardless of the sync flag; do not
+		// hide them behind a generic "deploying" state.
+		return "degraded", "unhealthy"
+	}
 	if sync == "outofsync" || sync == "out_of_sync" {
 		return "degraded", "degraded"
 	}
@@ -542,7 +792,7 @@ func mapArgoStatus(syncStatus, healthStatus string) (string, string) {
 		return "healthy", "healthy"
 	case "degraded":
 		return "degraded", "degraded"
-	case "missing", "unknown":
+	case "unknown":
 		if sync == "synced" {
 			return "verifying", "unknown"
 		}

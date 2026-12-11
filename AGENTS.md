@@ -122,18 +122,19 @@ Full local gates: `powershell -File scripts/verify.ps1` (Docker-based),
 
 **Snapshot:** 2026-12-09.
 
-- `master` contains DEL-01 (`630cd9d`) and this guide (`10378b3` at publication).
-  DEL-01 is DONE in `TASKS.md`; Phase 5 is 2 done / 10 todo and the overall plan is
-  33 done / 95 todo. Open Dependabot alerts: **0**. Run `git log -1` for the exact
+- `master` contains DEL-01 (`630cd9d`) and DEL-02 (PR #87, code head `08e32c2`).
+  Both are DONE in `TASKS.md`; Phase 5 is 3 done / 9 todo and the overall plan is
+  34 done / 94 todo. Open Dependabot alerts: **0**. Run `git log -1` for the exact
   current head.
-- No pull requests were open at snapshot time. Next ready card: **DEL-02** (Argo CD
-  reconciliation and health, depends on the merged COD-08). Start it from `master`
-  on `feature/delivery-argocd`; keep the read-only deployment projection and do not
-  add manual deployment entry.
-- Blocked/deferred: `GOV-03` needs `COD-03`; `QAT-01` is at 22.2% Go coverage
-  versus the 75%/90% target; `QAT-04/05/06/10` have TODO dependencies. `OPS-01`
-  remains IN PROGRESS pending WAL/PITR, a real restore drill and measured RPO/RTO;
-  `OPS-02`, `OPS-03`, `OPS-11` depend on it.
+- No other pull requests are open. Next ready card: **COD-01** (repository
+  inventory and synchronization, depends on the merged GOV-01). Start it from
+  `master` on `feature/code-repo-sync`; keep provider synchronization paginated,
+  idempotent and audited. **DEL-03** is not ready: it also needs `GOV-03`, which
+  still depends on `COD-03`; `DEL-04` needs DEL-03.
+- Blocked/deferred: `GOV-03` needs `COD-03`; `COD-02`/`COD-03` depend on COD-01;
+  `QAT-01` is at 22.2% Go coverage versus the 75%/90% target; `QAT-04/05/06/10`
+  have TODO dependencies. `OPS-01` remains IN PROGRESS pending WAL/PITR, a real
+  restore drill and measured RPO/RTO; `OPS-02`, `OPS-03`, `OPS-11` depend on it.
 - Local environment: Docker/PostgreSQL are not available, so live integration,
   E2E, backup and restore runs are CI/operator work here. `api/tests/integration`
   skips without `DATABASE_URL`/`NATS_URL`.

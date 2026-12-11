@@ -335,13 +335,37 @@ func (h *GenericHandler) HandleCD(c *gin.Context) {
 		getString(payload, "target_revision"), getString(payload, "status", "sync", "revision"),
 		getString(payload, "app", "status", "sync", "revision"),
 	)
+	targetRevision := firstNonEmpty(
+		getString(payload, "target_revision"),
+		getString(payload, "spec", "source", "targetRevision"),
+		getString(payload, "app", "spec", "source", "targetRevision"),
+		getString(payload, "application", "spec", "source", "targetRevision"),
+	)
+	repoURL := firstNonEmpty(
+		getString(payload, "repo_url"), getString(payload, "repository", "url"),
+		getString(payload, "spec", "source", "repoURL"),
+		getString(payload, "app", "spec", "source", "repoURL"),
+	)
+	sourcePath := firstNonEmpty(
+		getString(payload, "source_path"),
+		getString(payload, "spec", "source", "path"),
+		getString(payload, "app", "spec", "source", "path"),
+	)
 	if syncStatus == "" && healthStatus == "" {
 		syncStatus = firstNonEmpty(getString(payload, "status"), getString(payload, "state"))
 	}
-	deploymentID, err := syncArgo(c.Request.Context(), h.db, h.events, argoSyncInput{
+	deploymentID, _, err := syncArgo(c.Request.Context(), h.db, h.events, argoSyncInput{
 		ProjectID: repo.ProjectID, AppName: appName, Environment: environment, SyncStatus: syncStatus,
-		HealthStatus: healthStatus, Revision: revision, CommitSHA: firstNonEmpty(getString(payload, "commit_sha"), revision),
+		HealthStatus: healthStatus, Revision: revision, TargetRevision: targetRevision,
+		CommitSHA: firstNonEmpty(getString(payload, "commit_sha"), revision),
+		RepoURL:   repoURL, Path: sourcePath,
+		HealthMessage:  firstNonEmpty(getString(payload, "health_message"), getString(payload, "health", "message")),
+		OperationPhase: getString(payload, "operation_phase"),
+		OperationMessage: firstNonEmpty(
+			getString(payload, "operation_message"), getString(payload, "message"),
+		),
 		Message: getString(payload, "message"), Details: map[string]interface{}{"source": provider},
+		ObservedVia: "generic-webhook", ObservedAt: time.Now().UTC(),
 	})
 	if err != nil {
 		_ = h.store.Release(c.Request.Context(), "generic", deliveryID, err)

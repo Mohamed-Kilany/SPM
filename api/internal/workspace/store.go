@@ -752,9 +752,11 @@ func (s *Store) loadDelivery(ctx context.Context, projectID uuid.UUID, w *Worksp
 
 	deployRows, err := s.db.Query(ctx, `
 		SELECT id, project_id, environment_id, COALESCE(build_id::text, ''), COALESCE(release_id::text, ''),
-		       status, health_status, COALESCE(version, ''), COALESCE(argo_app, ''),
-		       COALESCE(argo_revision, ''), COALESCE(metadata, '{}'::jsonb), COALESCE(deployed_by::text, ''),
-		       COALESCE(previous_deployment_id::text, ''), COALESCE(rollback_of_id::text, ''),
+		       status, health_status, sync_status, COALESCE(version, ''), COALESCE(argo_app, ''),
+		       COALESCE(argo_revision, ''), COALESCE(target_revision, ''), COALESCE(source_repo_url, ''),
+		       COALESCE(source_path, ''), COALESCE(images, '[]'::jsonb), COALESCE(metadata, '{}'::jsonb),
+		       COALESCE(deployed_by::text, ''), COALESCE(previous_deployment_id::text, ''),
+		       COALESCE(rollback_of_id::text, ''), last_observed_at, COALESCE(observed_via, ''),
 		       started_at, completed_at, created_at, updated_at
 		FROM deployments WHERE project_id = $1 ORDER BY created_at DESC`, projectID)
 	if err != nil {
@@ -762,13 +764,15 @@ func (s *Store) loadDelivery(ctx context.Context, projectID uuid.UUID, w *Worksp
 	}
 	defer deployRows.Close()
 	w.Deployments = []Deployment{}
+	deployIndex := map[uuid.UUID]int{}
 	for deployRows.Next() {
 		var d Deployment
 		var build, release, deployedBy, previous, rollback string
-		var metadata []byte
+		var metadata, images []byte
 		if err := deployRows.Scan(&d.ID, &d.ProjectID, &d.EnvironmentID, &build, &release, &d.Status,
-			&d.HealthStatus, &d.Version, &d.ArgoApp, &d.ArgoRevision, &metadata, &deployedBy,
-			&previous, &rollback, &d.StartedAt, &d.CompletedAt, &d.CreatedAt, &d.UpdatedAt); err != nil {
+			&d.HealthStatus, &d.SyncStatus, &d.Version, &d.ArgoApp, &d.ArgoRevision, &d.TargetRevision,
+			&d.SourceRepoURL, &d.SourcePath, &images, &metadata, &deployedBy, &previous, &rollback,
+			&d.LastObservedAt, &d.ObservedVia, &d.StartedAt, &d.CompletedAt, &d.CreatedAt, &d.UpdatedAt); err != nil {
 			return err
 		}
 		d.BuildID = parseUUIDPtr(build)
@@ -776,13 +780,25 @@ func (s *Store) loadDelivery(ctx context.Context, projectID uuid.UUID, w *Worksp
 		d.DeployedBy = parseUUIDPtr(deployedBy)
 		d.PreviousDeploymentID = parseUUIDPtr(previous)
 		d.RollbackOfID = parseUUIDPtr(rollback)
+		d.Images = []string{}
+		if len(images) > 0 {
+			_ = json.Unmarshal(images, &d.Images)
+		}
+		if d.Images == nil {
+			d.Images = []string{}
+		}
 		d.Metadata = map[string]interface{}{}
 		if len(metadata) > 0 {
 			_ = json.Unmarshal(metadata, &d.Metadata)
 		}
+		d.Syncs = []DeploymentSync{}
+		deployIndex[d.ID] = len(w.Deployments)
 		w.Deployments = append(w.Deployments, d)
 	}
 	if err := deployRows.Err(); err != nil {
+		return err
+	}
+	if err := s.loadDeploymentSyncs(ctx, projectID, w, deployIndex); err != nil {
 		return err
 	}
 
@@ -960,6 +976,53 @@ func (s *Store) loadBuildEvidence(ctx context.Context, w *Workspace, buildIndex 
 	return artifactRows.Err()
 }
 
+// deploymentSyncHistoryLimit bounds the per-deployment evidence returned in
+// the workspace snapshot. Older observations remain in the database for audit
+// and can be added to an export later without inflating every page load.
+const deploymentSyncHistoryLimit = 20
+
+func (s *Store) loadDeploymentSyncs(ctx context.Context, projectID uuid.UUID, w *Workspace, deployIndex map[uuid.UUID]int) error {
+	rows, err := s.db.Query(ctx, `
+		SELECT s.id, s.deployment_id, s.app_name, s.sync_status, s.health_status, s.revision,
+		       s.target_revision, s.source_repo_url, s.source_path, s.images, s.details,
+		       s.observed_via, s.observed_at, s.created_at
+		FROM deployment_syncs s
+		JOIN deployments d ON d.id = s.deployment_id
+		WHERE d.project_id = $1
+		ORDER BY s.observed_at DESC, s.created_at DESC`, projectID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sync DeploymentSync
+		var images, details []byte
+		if err := rows.Scan(&sync.ID, &sync.DeploymentID, &sync.AppName, &sync.SyncStatus,
+			&sync.HealthStatus, &sync.Revision, &sync.TargetRevision, &sync.SourceRepoURL,
+			&sync.SourcePath, &images, &details, &sync.ObservedVia, &sync.ObservedAt,
+			&sync.CreatedAt); err != nil {
+			return err
+		}
+		sync.Images = []string{}
+		if len(images) > 0 {
+			_ = json.Unmarshal(images, &sync.Images)
+		}
+		if sync.Images == nil {
+			sync.Images = []string{}
+		}
+		sync.Details = map[string]interface{}{}
+		if len(details) > 0 {
+			_ = json.Unmarshal(details, &sync.Details)
+		}
+		slot, ok := deployIndex[sync.DeploymentID]
+		if !ok || len(w.Deployments[slot].Syncs) >= deploymentSyncHistoryLimit {
+			continue
+		}
+		w.Deployments[slot].Syncs = append(w.Deployments[slot].Syncs, sync)
+	}
+	return rows.Err()
+}
+
 func computeMetrics(w Workspace) Metrics {
 	m := Metrics{
 		PRDCount:        len(w.PRDs),
@@ -1012,12 +1075,21 @@ func computeMetrics(w Workspace) Metrics {
 	if len(w.Features) > 0 {
 		m.CoveragePercent = float64(len(w.Features)-m.UntestedFeatures) / float64(len(w.Features)) * 100
 	}
+	currentEnvironment := map[uuid.UUID]bool{}
 	for _, d := range w.Deployments {
+		// Deployments are ordered newest first. Drift is a current-state
+		// signal, so only the latest row per environment counts; an old
+		// out-of-sync revision that recovered must not keep the metric red.
+		isCurrent := !currentEnvironment[d.EnvironmentID]
+		currentEnvironment[d.EnvironmentID] = true
 		if d.HealthStatus == "healthy" || d.Status == "healthy" {
 			m.HealthyDeployments++
 		}
 		if d.HealthStatus == "degraded" || d.HealthStatus == "unhealthy" || d.Status == "degraded" {
 			m.DegradedDeployments++
+		}
+		if isCurrent && d.SyncStatus == "out_of_sync" {
+			m.DriftedDeployments++
 		}
 	}
 	m.FlakyTestCount = flakyTestCount(w)

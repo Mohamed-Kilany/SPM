@@ -18,9 +18,10 @@ import (
 // Argo CD API; they are never supplied by an SPM user.
 type ArgoApplication struct {
 	Metadata struct {
-		Name      string            `json:"name"`
-		Namespace string            `json:"namespace"`
-		Labels    map[string]string `json:"labels"`
+		Name        string            `json:"name"`
+		Namespace   string            `json:"namespace"`
+		Labels      map[string]string `json:"labels"`
+		Annotations map[string]string `json:"annotations"`
 	} `json:"metadata"`
 	Spec struct {
 		Project     string `json:"project"`
@@ -32,6 +33,7 @@ type ArgoApplication struct {
 		Source struct {
 			RepoURL        string `json:"repoURL"`
 			Path           string `json:"path"`
+			Chart          string `json:"chart"`
 			TargetRevision string `json:"targetRevision"`
 		} `json:"source"`
 	} `json:"spec"`
@@ -56,7 +58,41 @@ type ArgoApplication struct {
 		Summary struct {
 			Images []string `json:"images"`
 		} `json:"summary"`
+		Resources []ArgoResource `json:"resources"`
+		History   []ArgoHistory  `json:"history"`
 	} `json:"status"`
+}
+
+// ArgoResource is one live resource reported in an Application's status. SPM
+// keeps only drift and degraded resources as evidence; the full list is never
+// stored.
+type ArgoResource struct {
+	Group     string `json:"group"`
+	Version   string `json:"version"`
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Status    string `json:"status"`
+	Message   string `json:"message"`
+	Health    struct {
+		Status  string `json:"status"`
+		Message string `json:"message"`
+	} `json:"health"`
+}
+
+// ArgoHistory is one entry in the provider's deployment history. It is used as
+// corroborating evidence for a revision's manifest source and deploy time.
+type ArgoHistory struct {
+	ID              int64  `json:"id"`
+	Revision        string `json:"revision"`
+	DeployedAt      string `json:"deployedAt"`
+	DeployStartedAt string `json:"deployStartedAt"`
+	Source          struct {
+		RepoURL        string `json:"repoURL"`
+		Path           string `json:"path"`
+		Chart          string `json:"chart"`
+		TargetRevision string `json:"targetRevision"`
+	} `json:"source"`
 }
 
 // ArgoClient is a small read-only Argo CD API client used for periodic

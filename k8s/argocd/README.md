@@ -57,4 +57,8 @@ metadata:
 ```
 
 The SPM API is read-only against Argo CD. It never creates, syncs, rolls back or
-mutates applications.
+mutates applications. Polling and verified Argo CD Notifications write the same
+projection: current sync/health, the live and target revision, the exact
+manifest source, drift resources and an append-only sync history. See
+[`docs/DELIVERY-ARGOCD.md`](../../docs/DELIVERY-ARGOCD.md) for the evidence
+model, failure behaviour and operator queries.

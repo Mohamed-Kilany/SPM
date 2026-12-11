@@ -16,6 +16,11 @@
 //	POST /api/v1/applications?upsert=true
 //	GET  /api/v1/applications
 //	GET  /api/v1/applications/{name}
+//	POST /api/v1/applications/{name}/status   (test-only drift simulation)
+//
+// The status endpoint is not part of Argo CD. It lets the browser gate move an
+// Application to OutOfSync/Degraded and back without a real control plane, so
+// SPM's drift and health evidence can be asserted end to end.
 //
 // It is not an Argo CD replacement and is only wired into
 // docker-compose.test.yml under the `e2e` profile.
@@ -63,6 +68,18 @@ type status struct {
 	Health         healthStatus   `json:"health"`
 	OperationState operationState `json:"operationState"`
 	Summary        summary        `json:"summary"`
+	Resources      []resource     `json:"resources,omitempty"`
+}
+
+type resource struct {
+	Group     string       `json:"group,omitempty"`
+	Version   string       `json:"version,omitempty"`
+	Kind      string       `json:"kind"`
+	Namespace string       `json:"namespace,omitempty"`
+	Name      string       `json:"name"`
+	Status    string       `json:"status,omitempty"`
+	Message   string       `json:"message,omitempty"`
+	Health    healthStatus `json:"health,omitempty"`
 }
 
 type syncStatus struct {
@@ -109,6 +126,39 @@ func (s *store) upsert(app application) application {
 	defer s.mu.Unlock()
 	s.apps[app.Metadata.Name] = app
 	return app
+}
+
+// setStatus applies a test-only status override, preserving the stored spec,
+// labels and healthy baseline for fields the override does not name.
+func (s *store) setStatus(name string, override status) (application, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	app, ok := s.apps[name]
+	if !ok {
+		return application{}, false
+	}
+	if override.Sync.Status != "" {
+		app.Status.Sync.Status = override.Sync.Status
+	}
+	if override.Sync.Revision != "" {
+		app.Status.Sync.Revision = override.Sync.Revision
+	}
+	if override.Health.Status != "" {
+		app.Status.Health.Status = override.Health.Status
+	}
+	app.Status.Health.Message = override.Health.Message
+	if override.OperationState.Phase != "" {
+		app.Status.OperationState.Phase = override.OperationState.Phase
+	}
+	if override.OperationState.Message != "" {
+		app.Status.OperationState.Message = override.OperationState.Message
+	}
+	if override.Summary.Images != nil {
+		app.Status.Summary.Images = override.Summary.Images
+	}
+	app.Status.Resources = override.Resources
+	s.apps[name] = app
+	return app, true
 }
 
 func (s *store) get(name string) (application, bool) {
@@ -245,6 +295,22 @@ func newHandler() http.Handler {
 		app, ok := s.get(name)
 		if !ok {
 			writeError(w, http.StatusNotFound, "application "+name+" not found")
+			return
+		}
+		writeJSON(w, http.StatusOK, app)
+	})
+
+	mux.HandleFunc("POST /api/v1/applications/{name}/status", func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		var override status
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err := decoder.Decode(&override); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid status body: "+err.Error())
+			return
+		}
+		app, ok := s.setStatus(r.PathValue("name"), override)
+		if !ok {
+			writeError(w, http.StatusNotFound, "application "+r.PathValue("name")+" not found")
 			return
 		}
 		writeJSON(w, http.StatusOK, app)

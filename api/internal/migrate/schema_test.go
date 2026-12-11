@@ -51,8 +51,8 @@ func TestEmbeddedMigrationsAreUniqueAndOrdered(t *testing.T) {
 	if len(names) == 0 {
 		t.Fatal("no embedded migrations found")
 	}
-	if names[len(names)-1] != "026_build_evidence.sql" {
-		t.Fatalf("latest migration = %q, want 026_build_evidence.sql", names[len(names)-1])
+	if names[len(names)-1] != "027_argo_reconciliation.sql" {
+		t.Fatalf("latest migration = %q, want 027_argo_reconciliation.sql", names[len(names)-1])
 	}
 
 	seenVersions := map[string]string{}
@@ -66,6 +66,39 @@ func TestEmbeddedMigrationsAreUniqueAndOrdered(t *testing.T) {
 			t.Errorf("migrations %q and %q share version %s", previous, name, version)
 		}
 		seenVersions[version] = name
+	}
+}
+
+func TestArgoReconciliationMigrationAddsEvidence(t *testing.T) {
+	body := readMigration(t, "027_argo_reconciliation.sql")
+	for _, fragment := range []string{
+		"sync_status VARCHAR(20) NOT NULL DEFAULT 'unknown'",
+		"target_revision VARCHAR(255) NOT NULL DEFAULT ''",
+		"source_repo_url VARCHAR(2048) NOT NULL DEFAULT ''",
+		"source_path VARCHAR(1024) NOT NULL DEFAULT ''",
+		"images JSONB NOT NULL DEFAULT '[]'::jsonb",
+		"last_observed_at TIMESTAMPTZ",
+		"observed_via VARCHAR(32) NOT NULL DEFAULT ''",
+		"CREATE TABLE IF NOT EXISTS deployment_syncs",
+		"observed_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()",
+		"CREATE INDEX IF NOT EXISTS deployment_syncs_deployment_idx",
+	} {
+		if !strings.Contains(body, fragment) {
+			t.Errorf("027 is missing %q", fragment)
+		}
+	}
+	rollback, err := os.ReadFile("rollback/027_argo_reconciliation.sql")
+	if err != nil {
+		t.Fatalf("read rollback companion: %v", err)
+	}
+	for _, fragment := range []string{
+		"DROP TABLE IF EXISTS deployment_syncs",
+		"DROP COLUMN IF EXISTS sync_status",
+		"DROP COLUMN IF EXISTS observed_via",
+	} {
+		if !strings.Contains(string(rollback), fragment) {
+			t.Errorf("027 rollback is missing %q", fragment)
+		}
 	}
 }
 

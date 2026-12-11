@@ -70,6 +70,28 @@ func TestOpenAPIContractMatchesRouter(t *testing.T) {
 	}
 }
 
+// TestDeliveryStateHasNoManualWriteRoute keeps builds, deployments and health
+// as provider projections. Rollback is a controlled DEL-03 operation and is
+// the only deployment write this guard permits.
+func TestDeliveryStateHasNoManualWriteRoute(t *testing.T) {
+	for _, route := range Routes() {
+		switch route.Method {
+		case "GET", "HEAD", "OPTIONS":
+			continue
+		}
+		suffix := strings.TrimPrefix(route.Path, "/api/v1/projects/:id")
+		if suffix == route.Path {
+			continue
+		}
+		if strings.HasPrefix(suffix, "/deployments") && !strings.HasSuffix(suffix, "/rollback") {
+			t.Errorf("manual deployment write route registered: %s %s", route.Method, route.Path)
+		}
+		if strings.HasPrefix(suffix, "/health-checks") {
+			t.Errorf("manual health-check write route registered: %s %s", route.Method, route.Path)
+		}
+	}
+}
+
 // TestOpenAPIOperationsAreComplete enforces the contract fields the pipeline
 // depends on: auth, security, a success response, an error envelope, path
 // parameters and request bodies for write methods.
