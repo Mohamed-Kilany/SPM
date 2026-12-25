@@ -120,21 +120,29 @@ Full local gates: `powershell -File scripts/verify.ps1` (Docker-based),
 
 ## Current maintenance state (update this section per task)
 
-**Snapshot:** 2026-12-09.
+**Snapshot:** 2026-12-25.
 
-- `master` contains DEL-01 (`630cd9d`) and DEL-02 (PR #87, code head `08e32c2`).
-  Both are DONE in `TASKS.md`; Phase 5 is 3 done / 9 todo and the overall plan is
-  34 done / 94 todo. Open Dependabot alerts: **0**. Run `git log -1` for the exact
-  current head.
-- No other pull requests are open. Next ready card: **COD-01** (repository
-  inventory and synchronization, depends on the merged GOV-01). Start it from
-  `master` on `feature/code-repo-sync`; keep provider synchronization paginated,
-  idempotent and audited. **DEL-03** is not ready: it also needs `GOV-03`, which
-  still depends on `COD-03`; `DEL-04` needs DEL-03.
-- Blocked/deferred: `GOV-03` needs `COD-03`; `COD-02`/`COD-03` depend on COD-01;
-  `QAT-01` is at 22.2% Go coverage versus the 75%/90% target; `QAT-04/05/06/10`
-  have TODO dependencies. `OPS-01` remains IN PROGRESS pending WAL/PITR, a real
-  restore drill and measured RPO/RTO; `OPS-02`, `OPS-03`, `OPS-11` depend on it.
+- `master` contains DEL-01 (`630cd9d`), DEL-02 (PR #87, code head `08e32c2`) and
+  COD-01 (PR #93, code head `513d36a`). All are DONE in `TASKS.md`; Phase 5 is
+  4 done / 8 todo and the overall plan is 35 done / 93 todo. Open Dependabot
+  alerts: **1 high** (`klauspost/compress`, fixed by open PR #88). Run
+  `git log -1` for the exact current head.
+- Open PRs are Dependabot #88, #89, #90 and #92; none is part of this task.
+  Next ready cards: **COD-02** (code browser, blame and history, branch
+  `feature/code-browser`) and **COD-03** (PR list/detail/checks, branch
+  `feature/code-prs`, optionally split into 3a/3b); both are unblocked by COD-01.
+  Start COD-02 from `master`; keep highlighting offline and tree/file loading
+  lazy and guarded. `DEL-03` is not ready: it also needs `GOV-03`, which still
+  depends on `COD-03`; `DEL-04` needs DEL-03.
+- Blocked/deferred: `GOV-03` needs `COD-03`; `COD-04` needs `COD-03` and
+  `GOV-03`; `COD-05` needs `COD-04` and `TST-05`; `DEL-03` needs `GOV-03`;
+  `DEL-04` needs DEL-03; `QAT-01` is at 22.2% Go coverage versus the 75%/90%
+  target; `QAT-04/05/06/10` have TODO dependencies. `OPS-01` remains IN PROGRESS
+  pending WAL/PITR, a real restore drill and measured RPO/RTO; `OPS-02`,
+  `OPS-03`, `OPS-11` depend on it.
+- Baseline toolchain is now Go `1.27.5` with `golang.org/x/net` `v0.64.0` and
+  `golang.org/x/crypto` `v0.60.0` (security bump in PR #93 for reachable
+  GO-2026-7051/7052); all Go builder images use `golang:1.27.5-alpine`.
 - Local environment: Docker/PostgreSQL are not available, so live integration,
   E2E, backup and restore runs are CI/operator work here. `api/tests/integration`
   skips without `DATABASE_URL`/`NATS_URL`.
