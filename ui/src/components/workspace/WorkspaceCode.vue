@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '../AppIcon.vue'
 import BaseModal from '../BaseModal.vue'
@@ -10,12 +10,20 @@ import { useAuthStore } from '../../stores/authStore'
 import { useToastStore } from '../../stores/toastStore'
 import { api } from '../../api/client'
 import { formatDateTime, shortId, timeAgo } from '../../lib/format'
+import {
+  highlightLines,
+  languageFromPath,
+  languageLabel,
+  MAX_HIGHLIGHT_LINES,
+  type SyntaxTokenKind,
+} from '../../lib/highlight'
 import type {
   GitBranch,
   GitCommit,
   GitTag,
   PullRequest,
   PullRequestFile,
+  RepositoryBlameResponse,
   RepositoryBranch,
   RepositoryCommit,
   RepositoryFile,
@@ -35,17 +43,36 @@ const canMerge = computed(() => auth.can(store.projectId, 'pr.merge'))
 type CodeView = 'source' | 'commits' | 'branches' | 'tags' | 'pull-requests'
 const activeView = ref<CodeView>('source')
 
+const TREE_PAGE_SIZE = 200
+
 const selectedRepoId = ref('')
 const selectedRef = ref('')
 const currentPath = ref('')
 
 const tree = ref<RepositoryTreeResponse | null>(null)
 const treeLoading = ref(false)
+const treeLoadingMore = ref(false)
 const treeError = ref('')
+const treeQuery = ref('')
+const treeTotal = ref(0)
+const treeHasMore = ref(false)
+let treeSearchTimer: ReturnType<typeof setTimeout> | undefined
+let treeGeneration = 0
 
 const selectedFile = ref<RepositoryFile | null>(null)
 const fileLoading = ref(false)
 const fileError = ref('')
+const blameMode = ref(false)
+const blameLoading = ref(false)
+const blameError = ref('')
+const blame = ref<RepositoryBlameResponse | null>(null)
+const rawMode = ref(false)
+const copyBusy = ref(false)
+const downloadBusy = ref(false)
+const activeLine = ref<number | null>(null)
+let fileGeneration = 0
+
+const commitPathFilter = ref('')
 
 const liveBranches = ref<RepositoryBranch[]>([])
 const liveCommits = ref<RepositoryCommit[]>([])
@@ -133,8 +160,38 @@ const breadcrumbs = computed(() => {
 
 const fileLines = computed(() => {
   const content = selectedFile.value?.content ?? ''
-  return content ? content.split(/\r?\n/) : []
+  if (!content) return []
+  return content.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n')
 })
+
+const fileViewable = computed(() => {
+  const file = selectedFile.value
+  return Boolean(file && file.type === 'file' && !file.binary && !file.too_large)
+})
+
+const fileLanguage = computed(() => languageFromPath(selectedFile.value?.path ?? ''))
+const fileLanguageLabel = computed(() => languageLabel(fileLanguage.value))
+
+const displayLineCount = computed(() => Math.min(fileLines.value.length, MAX_HIGHLIGHT_LINES))
+const linesTruncated = computed(() => fileLines.value.length > MAX_HIGHLIGHT_LINES)
+const lineNumbers = computed(() =>
+  Array.from({ length: displayLineCount.value }, (_, index) => index + 1),
+)
+
+const highlightedLines = computed(() => {
+  if (!fileViewable.value || rawMode.value) return []
+  return highlightLines(fileLines.value.slice(0, displayLineCount.value), fileLanguage.value)
+})
+
+const blameByLine = computed(() => {
+  const map = new Map<number, RepositoryBlameResponse['lines'][number]>()
+  for (const line of blame.value?.lines ?? []) map.set(line.line, line)
+  return map
+})
+
+const displayedBlame = computed(() =>
+  lineNumbers.value.map((line) => ({ line, blame: blameByLine.value.get(line) ?? null })),
+)
 
 const workItems = computed(() => store.workItems)
 const workItemByID = computed(() => {
@@ -292,24 +349,94 @@ function ensureRepositorySelected(): void {
   }
 }
 
-async function loadTree(): Promise<void> {
+async function loadTree(reset = true): Promise<void> {
   const repository = selectedRepository.value
   if (!repository) return
-  treeLoading.value = true
+  const generation = reset ? ++treeGeneration : treeGeneration
+  const offset = reset ? 0 : (tree.value?.entries.length ?? 0)
+  if (reset) {
+    treeLoading.value = true
+    treeLoadingMore.value = false
+  } else {
+    treeLoadingMore.value = true
+  }
   treeError.value = ''
   try {
-    tree.value = await api.getRepositoryTree(
+    const response = await api.getRepositoryTree(
       store.projectId,
       repository.id,
       effectiveRef.value,
       currentPath.value,
+      { offset, limit: TREE_PAGE_SIZE, q: treeQuery.value.trim() },
     )
+    if (generation !== treeGeneration) return
+    if (reset || !tree.value) {
+      tree.value = response
+    } else {
+      const seen = new Set(tree.value.entries.map((entry) => entry.path))
+      tree.value = {
+        ...tree.value,
+        entries: [
+          ...tree.value.entries,
+          ...response.entries.filter((entry) => !seen.has(entry.path)),
+        ],
+        total: response.total,
+        offset: response.offset,
+        limit: response.limit,
+        has_more: response.has_more,
+      }
+    }
+    treeTotal.value = response.total
+    treeHasMore.value = response.has_more
   } catch (error) {
-    tree.value = null
+    if (generation !== treeGeneration) return
+    if (reset) {
+      tree.value = null
+      treeTotal.value = 0
+      treeHasMore.value = false
+    }
     treeError.value = error instanceof Error ? error.message : 'Failed to load repository'
   } finally {
-    treeLoading.value = false
+    if (reset) {
+      if (generation === treeGeneration) treeLoading.value = false
+    } else {
+      treeLoadingMore.value = false
+    }
   }
+}
+
+function queueTreeSearch(): void {
+  if (treeSearchTimer) clearTimeout(treeSearchTimer)
+  treeSearchTimer = setTimeout(() => {
+    treeSearchTimer = undefined
+    void loadTree(true)
+  }, 250)
+}
+
+function applyTreeSearch(): void {
+  if (treeSearchTimer) {
+    clearTimeout(treeSearchTimer)
+    treeSearchTimer = undefined
+  }
+  void loadTree(true)
+}
+
+function clearTreeSearch(): void {
+  treeQuery.value = ''
+  applyTreeSearch()
+}
+
+function loadMoreTree(): void {
+  if (treeLoadingMore.value || !treeHasMore.value) return
+  void loadTree(false)
+}
+
+function resetTreeSearchState(): void {
+  if (treeSearchTimer) {
+    clearTimeout(treeSearchTimer)
+    treeSearchTimer = undefined
+  }
+  treeQuery.value = ''
 }
 
 async function loadLive(): Promise<void> {
@@ -328,7 +455,14 @@ async function loadLive(): Promise<void> {
   try {
     const [branchResult, commitResult, tagResult] = await Promise.allSettled([
       api.getRepositoryBranches(store.projectId, repository.id, 1, 50),
-      api.getRepositoryCommits(store.projectId, repository.id, effectiveRef.value, 1, 50),
+      api.getRepositoryCommits(
+        store.projectId,
+        repository.id,
+        effectiveRef.value,
+        1,
+        50,
+        commitPathFilter.value,
+      ),
       api.getRepositoryTags(store.projectId, repository.id, 1, 50),
     ])
     if (branchResult.status === 'fulfilled') {
@@ -350,7 +484,7 @@ async function loadLive(): Promise<void> {
       liveCommits.value = commitResult.value.commits
       commitsHasMore.value = Boolean(commitResult.value.has_more)
       commitSource.value = commitResult.value.source === 'cache' ? 'cache' : 'provider'
-    } else if (fallbackCommits.length) {
+    } else if (!commitPathFilter.value && fallbackCommits.length) {
       liveCommits.value = fallbackCommits
       commitsHasMore.value = false
       commitSource.value = 'cache'
@@ -389,6 +523,7 @@ async function loadMoreCommits(): Promise<void> {
       effectiveRef.value,
       nextPage,
       50,
+      commitPathFilter.value,
     )
     const seen = new Set(liveCommits.value.map((commit) => commit.sha))
     liveCommits.value = [
@@ -450,31 +585,257 @@ async function loadRepository(): Promise<void> {
   await Promise.all([loadTree(), loadLive()])
 }
 
-async function openFile(path: string): Promise<void> {
+function resetFileModes(): void {
+  blameMode.value = false
+  blameLoading.value = false
+  blameError.value = ''
+  blame.value = null
+  rawMode.value = false
+  activeLine.value = null
+}
+
+function clearFileSelection(): void {
+  fileGeneration++
+  selectedFile.value = null
+  fileError.value = ''
+  fileLoading.value = false
+  resetFileModes()
+}
+
+function scrollToLine(line: number): void {
+  const maxLine = Math.max(displayLineCount.value, 1)
+  const target = Math.min(Math.max(line, 1), maxLine)
+  const element = document.getElementById(`code-line-${target}`)
+  if (!element) return
+  activeLine.value = target
+  element.scrollIntoView({ behavior: 'smooth', block: 'center' })
+}
+
+async function loadBlame(generation = fileGeneration): Promise<void> {
+  const repository = selectedRepository.value
+  const file = selectedFile.value
+  if (!repository || !file || !fileViewable.value) return
+  blameLoading.value = true
+  blameError.value = ''
+  try {
+    const response = await api.getRepositoryBlame(
+      store.projectId,
+      repository.id,
+      effectiveRef.value,
+      file.path,
+    )
+    if (generation !== fileGeneration) return
+    blame.value = response
+  } catch (error) {
+    if (generation !== fileGeneration) return
+    blame.value = null
+    blameError.value = error instanceof Error ? error.message : 'Failed to load blame'
+  } finally {
+    if (generation === fileGeneration) blameLoading.value = false
+  }
+}
+
+function toggleBlame(): void {
+  const file = selectedFile.value
+  if (!file || !fileViewable.value) return
+  if (blameMode.value) {
+    blameMode.value = false
+    return
+  }
+  rawMode.value = false
+  blameMode.value = true
+  if (blame.value && blame.value.path === file.path && blame.value.ref === effectiveRef.value) return
+  void loadBlame()
+}
+
+function toggleRaw(): void {
+  if (!fileViewable.value) return
+  if (rawMode.value) {
+    rawMode.value = false
+    return
+  }
+  rawMode.value = true
+  blameMode.value = false
+}
+
+async function openFile(
+  path: string,
+  line: number | null = null,
+  withBlame = false,
+): Promise<void> {
   const repository = selectedRepository.value
   if (!repository || !path) return
+  const generation = ++fileGeneration
   fileLoading.value = true
   fileError.value = ''
   selectedFile.value = null
+  resetFileModes()
   try {
-    selectedFile.value = await api.getRepositoryFile(
+    const file = await api.getRepositoryFile(
       store.projectId,
       repository.id,
       effectiveRef.value,
       path,
     )
+    if (generation !== fileGeneration) return
+    selectedFile.value = file
+    if (withBlame && file.type === 'file' && !file.binary && !file.too_large) {
+      blameMode.value = true
+      void loadBlame(generation)
+    }
+    if (line && line > 0) {
+      await nextTick()
+      scrollToLine(line)
+    }
   } catch (error) {
+    if (generation !== fileGeneration) return
     fileError.value = error instanceof Error ? error.message : 'Failed to load file'
   } finally {
-    fileLoading.value = false
+    if (generation === fileGeneration) fileLoading.value = false
+  }
+}
+
+async function writeClipboard(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text)
+    return
+  }
+  const area = document.createElement('textarea')
+  area.value = text
+  area.setAttribute('readonly', '')
+  area.style.position = 'fixed'
+  area.style.opacity = '0'
+  document.body.appendChild(area)
+  area.select()
+  const copied = document.execCommand('copy')
+  area.remove()
+  if (!copied) throw new Error('Clipboard is unavailable')
+}
+
+async function copyFileContent(): Promise<void> {
+  const file = selectedFile.value
+  if (!file || !fileViewable.value) return
+  copyBusy.value = true
+  try {
+    await writeClipboard(file.content)
+    toast.success('File contents copied.', 'Source control')
+  } catch {
+    toast.error('Unable to copy file contents.', 'Source control')
+  } finally {
+    copyBusy.value = false
+  }
+}
+
+function linePermalink(line: number): string {
+  const query: Record<string, string> = { tab: 'code' }
+  if (selectedRepository.value) query.repo = selectedRepository.value.id
+  if (effectiveRef.value) query.ref = effectiveRef.value
+  if (selectedFile.value?.path) query.file = selectedFile.value.path
+  if (line > 0) query.line = String(line)
+  if (blameMode.value && !rawMode.value) query.blame = '1'
+  const resolved = router.resolve({
+    name: 'workspace',
+    params: { id: store.projectId },
+    query,
+  })
+  return `${window.location.origin}${resolved.href}`
+}
+
+async function copyLinePermalink(line: number): Promise<void> {
+  activeLine.value = line
+  const url = linePermalink(line)
+  try {
+    window.history.replaceState(window.history.state, '', url)
+    await writeClipboard(url)
+    toast.success(`Permalink to line ${line} copied.`, 'Source control')
+  } catch {
+    toast.error('Unable to copy the permalink.', 'Source control')
+  }
+}
+
+function blameLineTitle(line: number): string {
+  const entry = blameByLine.value.get(line)
+  if (!entry) return ''
+  const author = entry.author_name || entry.author_email || 'Unknown author'
+  const when = entry.committed_at ? formatDateTime(entry.committed_at) : 'Unknown date'
+  return `${author} · ${when}${entry.message ? ` · ${entry.message}` : ''}`
+}
+
+async function downloadSelectedFile(): Promise<void> {
+  const repository = selectedRepository.value
+  const file = selectedFile.value
+  if (!repository || !file || downloadBusy.value) return
+  downloadBusy.value = true
+  try {
+    const result = await api.downloadRepositoryRaw(
+      store.projectId,
+      repository.id,
+      effectiveRef.value,
+      file.path,
+    )
+    const url = URL.createObjectURL(result.blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = result.filename || file.name || 'download'
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : 'Failed to download file', 'Source control')
+  } finally {
+    downloadBusy.value = false
+  }
+}
+
+function openHistory(path: string): void {
+  if (!path) return
+  commitPathFilter.value = path
+  activeView.value = 'commits'
+  void loadLive()
+}
+
+function clearCommitPathFilter(): void {
+  commitPathFilter.value = ''
+  void loadLive()
+}
+
+function tokenClass(kind: SyntaxTokenKind): string {
+  switch (kind) {
+    case 'keyword':
+      return 'text-violet-700'
+    case 'string':
+      return 'text-emerald-700'
+    case 'comment':
+      return 'italic text-slate-400'
+    case 'number':
+      return 'text-amber-700'
+    case 'literal':
+      return 'text-sky-700'
+    case 'type':
+      return 'text-cyan-700'
+    case 'property':
+      return 'text-indigo-700'
+    case 'tag':
+      return 'text-rose-700'
+    case 'attr':
+      return 'text-amber-700'
+    case 'meta':
+      return 'text-slate-500'
+    case 'addition':
+      return 'bg-emerald-50 text-emerald-800'
+    case 'deletion':
+      return 'bg-red-50 text-red-800'
+    default:
+      return ''
   }
 }
 
 function openEntry(entry: RepositoryTreeEntry): void {
   if (entry.type === 'dir') {
     currentPath.value = entry.path
-    selectedFile.value = null
-    fileError.value = ''
+    clearFileSelection()
+    resetTreeSearchState()
     void loadTree()
     return
   }
@@ -483,24 +844,25 @@ function openEntry(entry: RepositoryTreeEntry): void {
 
 function goToPath(path: string): void {
   currentPath.value = path
-  selectedFile.value = null
-  fileError.value = ''
+  clearFileSelection()
+  resetTreeSearchState()
   void loadTree()
 }
 
 function onRepositoryChange(): void {
   selectedRef.value = selectedRepository.value?.default_branch || 'main'
   currentPath.value = ''
-  selectedFile.value = null
-  fileError.value = ''
+  commitPathFilter.value = ''
   treeError.value = ''
+  clearFileSelection()
+  resetTreeSearchState()
   void loadRepository()
 }
 
 async function changeRef(): Promise<void> {
   currentPath.value = ''
-  selectedFile.value = null
-  fileError.value = ''
+  clearFileSelection()
+  resetTreeSearchState()
   await loadRepository()
 }
 
@@ -717,7 +1079,10 @@ function applyDeepLink(): void {
   const file = String(route.query.file ?? '')
   if (file) {
     currentPath.value = file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : ''
-    void nextTick(() => openFile(file))
+    const parsedLine = Number.parseInt(String(route.query.line ?? ''), 10)
+    const line = Number.isFinite(parsedLine) && parsedLine > 0 ? parsedLine : null
+    const withBlame = String(route.query.blame ?? '') === '1'
+    void nextTick(() => openFile(file, line, withBlame))
   }
 
   const target = String(route.query.pr ?? route.query.branch ?? route.query.commit ?? '')
@@ -735,6 +1100,10 @@ function applyDeepLink(): void {
     window.setTimeout(() => element.classList.remove('bg-indigo-50/60'), 2400)
   })
 }
+
+onBeforeUnmount(() => {
+  if (treeSearchTimer) clearTimeout(treeSearchTimer)
+})
 
 onMounted(() => {
   applyDeepLink()
@@ -894,43 +1263,85 @@ watch(
           </div>
 
           <div class="grid gap-0 lg:grid-cols-[minmax(220px,320px)_1fr]">
-            <div class="border-b border-slate-200 lg:border-b-0 lg:border-r">
-              <div v-if="treeLoading" class="flex items-center gap-2 p-6 text-sm text-slate-500">
-                <AppIcon name="loader" :size="16" class="animate-spin" />
-                Loading tree…
-              </div>
-              <div v-else-if="treeError" class="p-4 sm:p-6">
-                <div class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-                  <p class="font-semibold">Repository unavailable</p>
-                  <p class="mt-1 text-xs leading-relaxed">{{ treeError }}</p>
-                  <button v-if="canWriteCode" type="button" class="btn-secondary mt-3 py-1.5 text-xs" :disabled="provisionBusy" @click="repairRepository">
-                    <AppIcon v-if="provisionBusy" name="loader" :size="13" class="animate-spin" />
-                    <AppIcon v-else name="shield" :size="13" />
-                    Repair repository
+            <div class="min-w-0 border-b border-slate-200 lg:border-b-0 lg:border-r">
+              <div class="border-b border-slate-100 p-3">
+                <label class="sr-only" for="code-tree-search">Filter files in this folder</label>
+                <div class="flex items-center gap-1.5">
+                  <input
+                    id="code-tree-search"
+                    v-model="treeQuery"
+                    data-testid="code-tree-search"
+                    type="search"
+                    class="field-input min-w-0 flex-1 py-1.5 text-xs"
+                    placeholder="Filter this folder…"
+                    @input="queueTreeSearch"
+                    @keydown.enter.prevent="applyTreeSearch"
+                  />
+                  <button v-if="treeQuery" type="button" class="btn-secondary px-2 py-1.5 text-xs" @click="clearTreeSearch">
+                    Clear
                   </button>
                 </div>
+                <p v-if="tree && treeTotal > 0" class="mt-2 text-[10px] text-slate-500">
+                  Showing {{ sortedTreeEntries.length }} of {{ treeTotal }} entries
+                  <span v-if="treeQuery.trim()">for “{{ treeQuery.trim() }}”</span>
+                </p>
               </div>
-              <div v-else-if="!sortedTreeEntries.length" class="p-4 sm:p-6">
-                <EmptyState compact title="Empty repository" />
-              </div>
-              <ul v-else class="divide-y divide-slate-100">
-                <li v-for="entry in sortedTreeEntries" :key="entry.path">
-                  <button
-                    type="button"
-                    class="flex w-full items-center gap-3 px-4 py-2.5 text-left hover:bg-slate-50"
-                    @click="openEntry(entry)"
-                  >
-                    <AppIcon :name="entry.type === 'dir' ? 'folder' : 'file'" :size="16" class="flex-none text-slate-500" />
-                    <span
-                      class="min-w-0 flex-1 truncate font-mono text-xs"
-                      :class="entry.type === 'dir' ? 'font-semibold text-slate-900' : 'text-slate-700'"
-                    >
-                      {{ entry.name }}
-                    </span>
-                    <span v-if="entry.type !== 'dir'" class="flex-none text-[10px] text-slate-500">{{ formatBytes(entry.size) }}</span>
+              <div class="max-h-[60vh] overflow-auto">
+                <div v-if="treeLoading" class="flex items-center gap-2 p-6 text-sm text-slate-500">
+                  <AppIcon name="loader" :size="16" class="animate-spin" />
+                  Loading tree…
+                </div>
+                <div v-else-if="treeError" class="p-4 sm:p-6">
+                  <div class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+                    <p class="font-semibold">Repository unavailable</p>
+                    <p class="mt-1 text-xs leading-relaxed">{{ treeError }}</p>
+                    <button v-if="canWriteCode" type="button" class="btn-secondary mt-3 py-1.5 text-xs" :disabled="provisionBusy" @click="repairRepository">
+                      <AppIcon v-if="provisionBusy" name="loader" :size="13" class="animate-spin" />
+                      <AppIcon v-else name="shield" :size="13" />
+                      Repair repository
+                    </button>
+                  </div>
+                </div>
+                <div v-else-if="!sortedTreeEntries.length" class="p-4 sm:p-6">
+                  <EmptyState compact :title="treeQuery.trim() ? 'No matching files' : 'Empty repository'" />
+                  <button v-if="treeQuery.trim()" type="button" class="btn-secondary mt-3 w-full py-1.5 text-xs" @click="clearTreeSearch">
+                    Clear filter
                   </button>
-                </li>
-              </ul>
+                </div>
+                <div v-else>
+                  <ul class="divide-y divide-slate-100">
+                    <li v-for="entry in sortedTreeEntries" :key="entry.path">
+                      <button
+                        type="button"
+                        class="flex w-full items-center gap-3 px-4 py-2.5 text-left hover:bg-slate-50"
+                        :data-testid="`code-entry-${entry.name}`"
+                        @click="openEntry(entry)"
+                      >
+                        <AppIcon :name="entry.type === 'dir' ? 'folder' : 'file'" :size="16" class="flex-none text-slate-500" />
+                        <span
+                          class="min-w-0 flex-1 truncate font-mono text-xs"
+                          :class="entry.type === 'dir' ? 'font-semibold text-slate-900' : 'text-slate-700'"
+                        >
+                          {{ entry.name }}
+                        </span>
+                        <span v-if="entry.type !== 'dir'" class="flex-none text-[10px] text-slate-500">{{ formatBytes(entry.size) }}</span>
+                      </button>
+                    </li>
+                  </ul>
+                  <div v-if="treeHasMore" class="border-t border-slate-100 p-3 text-center">
+                    <button
+                      type="button"
+                      class="btn-secondary py-1.5 text-xs"
+                      data-testid="code-tree-more"
+                      :disabled="treeLoadingMore"
+                      @click="loadMoreTree"
+                    >
+                      <AppIcon v-if="treeLoadingMore" name="loader" :size="13" class="animate-spin" />
+                      Load more ({{ Math.max(treeTotal - sortedTreeEntries.length, 0) }} remaining)
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div class="min-w-0">
@@ -942,22 +1353,200 @@ watch(
                 <div class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{{ fileError }}</div>
               </div>
               <div v-else-if="selectedFile" class="min-w-0">
-                <div class="flex flex-wrap items-center gap-2 border-b border-slate-100 px-4 py-3 sm:px-6">
-                  <AppIcon name="file" :size="15" class="flex-none text-slate-500" />
-                  <span class="min-w-0 flex-1 truncate font-mono text-xs text-slate-800">{{ selectedFile.path }}</span>
-                  <span class="text-[10px] text-slate-500">{{ formatBytes(selectedFile.size) }}</span>
-                  <span v-if="selectedFile.binary" class="badge bg-slate-100 text-slate-600 ring-slate-200">Binary</span>
-                  <span v-if="selectedFile.truncated" class="badge bg-amber-50 text-amber-700 ring-amber-200">Truncated</span>
-                </div>
-                <div v-if="selectedFile.binary" class="p-6 text-sm text-slate-500">
-                  This file is binary and cannot be displayed in the browser.
-                </div>
-                <div v-else class="max-h-[70vh] overflow-auto" tabindex="0">
-                  <div class="flex min-w-max">
-                    <div class="select-none border-r border-slate-100 bg-slate-50 px-3 py-4 text-right font-mono text-[11px] leading-6 text-slate-600">
-                      <div v-for="n in fileLines.length" :key="n">{{ n }}</div>
+                <div class="border-b border-slate-100 px-4 py-3 sm:px-6">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <AppIcon name="file" :size="15" class="flex-none text-slate-500" />
+                    <span class="min-w-0 flex-1 truncate font-mono text-xs text-slate-800" data-testid="code-file-path">{{ selectedFile.path }}</span>
+                    <span class="text-[10px] text-slate-500">{{ formatBytes(selectedFile.size) }}</span>
+                    <span v-if="fileViewable" class="badge bg-slate-100 text-slate-600 ring-slate-200">{{ fileLanguageLabel }}</span>
+                    <span v-if="selectedFile.binary" class="badge bg-slate-100 text-slate-600 ring-slate-200">Binary</span>
+                    <span v-if="selectedFile.too_large" class="badge bg-amber-50 text-amber-700 ring-amber-200">Large file</span>
+                    <span v-if="selectedFile.truncated" class="badge bg-amber-50 text-amber-700 ring-amber-200">Truncated</span>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <button
+                        v-if="fileViewable"
+                        type="button"
+                        class="btn-secondary py-1.5 text-xs"
+                        data-testid="code-blame-toggle"
+                        :aria-pressed="blameMode"
+                        @click="toggleBlame"
+                      >
+                        Blame
+                      </button>
+                      <button
+                        v-if="fileViewable"
+                        type="button"
+                        class="btn-secondary py-1.5 text-xs"
+                        data-testid="code-raw-toggle"
+                        :aria-pressed="rawMode"
+                        @click="toggleRaw"
+                      >
+                        Raw
+                      </button>
+                      <button
+                        v-if="fileViewable"
+                        type="button"
+                        class="btn-secondary py-1.5 text-xs"
+                        data-testid="code-copy"
+                        :disabled="copyBusy"
+                        @click="copyFileContent"
+                      >
+                        Copy
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-secondary py-1.5 text-xs"
+                        data-testid="code-download"
+                        :disabled="downloadBusy"
+                        @click="downloadSelectedFile"
+                      >
+                        Download
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-secondary py-1.5 text-xs"
+                        data-testid="code-history"
+                        @click="openHistory(selectedFile.path)"
+                      >
+                        History
+                      </button>
                     </div>
-                    <pre class="flex-1 px-4 py-4 font-mono text-[12px] leading-6 text-slate-800"><code>{{ selectedFile.content }}</code></pre>
+                  </div>
+                  <p
+                    v-if="selectedFile.last_commit_message || selectedFile.last_author_date"
+                    class="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-slate-500"
+                  >
+                    <span class="font-medium text-slate-600">Last change:</span>
+                    <span>{{ selectedFile.last_commit_message || 'No commit message' }}</span>
+                    <span v-if="selectedFile.last_commit_sha" class="font-mono">· {{ shortId(selectedFile.last_commit_sha, 10) }}</span>
+                    <span v-if="selectedFile.last_author_date">· {{ timeAgo(selectedFile.last_author_date) }}</span>
+                  </p>
+                </div>
+
+                <div v-if="!fileViewable" class="p-4 sm:p-6">
+                  <div v-if="selectedFile.binary" class="rounded-xl border border-slate-200 bg-slate-50 p-4" data-testid="code-binary-guard">
+                    <p class="text-sm font-semibold text-slate-900">Binary file</p>
+                    <p class="mt-1 text-xs leading-relaxed text-slate-600">
+                      This file is binary and cannot be displayed in the browser. Metadata is shown for reference and the original bytes can be downloaded.
+                    </p>
+                    <button type="button" class="btn-secondary mt-3 py-1.5 text-xs" data-testid="code-download-guard" :disabled="downloadBusy" @click="downloadSelectedFile">
+                      Download file
+                    </button>
+                  </div>
+                  <div v-else-if="selectedFile.too_large" class="rounded-xl border border-amber-200 bg-amber-50 p-4" data-testid="code-large-guard">
+                    <p class="text-sm font-semibold text-amber-950">Large file not rendered</p>
+                    <p class="mt-1 text-xs leading-relaxed text-amber-900">
+                      This file is {{ formatBytes(selectedFile.size) }}, which exceeds the 1 MB browser limit. Download it to inspect the full contents without freezing the page.
+                    </p>
+                    <button type="button" class="btn-secondary mt-3 py-1.5 text-xs" data-testid="code-download-guard" :disabled="downloadBusy" @click="downloadSelectedFile">
+                      Download file
+                    </button>
+                  </div>
+                  <div v-else class="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                    <p class="text-sm font-semibold text-slate-900">{{ selectedFile.type || 'Non-file entry' }}</p>
+                    <p class="mt-1 text-xs text-slate-600">This entry is not a regular text file in the browser.</p>
+                    <button type="button" class="btn-secondary mt-3 py-1.5 text-xs" :disabled="downloadBusy" @click="downloadSelectedFile">
+                      Download file
+                    </button>
+                  </div>
+                  <dl class="mt-4 grid gap-3 rounded-xl border border-slate-200 p-4 text-xs sm:grid-cols-2">
+                    <div>
+                      <dt class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Path</dt>
+                      <dd class="mt-0.5 break-all font-mono text-slate-800">{{ selectedFile.path }}</dd>
+                    </div>
+                    <div>
+                      <dt class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Size</dt>
+                      <dd class="mt-0.5 text-slate-800">{{ formatBytes(selectedFile.size) }} ({{ selectedFile.size.toLocaleString() }} bytes)</dd>
+                    </div>
+                    <div>
+                      <dt class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Type</dt>
+                      <dd class="mt-0.5 text-slate-800">{{ selectedFile.type || 'file' }}</dd>
+                    </div>
+                    <div>
+                      <dt class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">SHA</dt>
+                      <dd class="mt-0.5 break-all font-mono text-slate-800">{{ selectedFile.sha || '—' }}</dd>
+                    </div>
+                    <div>
+                      <dt class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Last change</dt>
+                      <dd class="mt-0.5 text-slate-800">{{ selectedFile.last_commit_message || '—' }}</dd>
+                    </div>
+                    <div>
+                      <dt class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Author date</dt>
+                      <dd class="mt-0.5 text-slate-800">{{ selectedFile.last_author_date ? formatDateTime(selectedFile.last_author_date) : '—' }}</dd>
+                    </div>
+                  </dl>
+                </div>
+
+                <div v-else>
+                  <div v-if="blameError" class="border-b border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800 sm:px-6">
+                    {{ blameError }}
+                  </div>
+                  <div v-else-if="blameMode && blame?.partial" class="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 sm:px-6">
+                    Blame history is bounded; attribution may be incomplete for older lines.
+                  </div>
+                  <div v-if="blameLoading" class="flex items-center gap-2 border-b border-slate-100 px-4 py-2 text-xs text-slate-500 sm:px-6">
+                    <AppIcon name="loader" :size="13" class="animate-spin" />
+                    Loading blame…
+                  </div>
+                  <div class="max-h-[70vh] overflow-auto" tabindex="0" data-testid="code-file-viewer">
+                    <div v-if="!fileLines.length" class="p-6 text-sm text-slate-500">This file is empty.</div>
+                    <template v-else>
+                      <div v-if="linesTruncated" class="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
+                        Showing the first {{ displayLineCount.toLocaleString() }} of {{ fileLines.length.toLocaleString() }} lines for performance. Download or copy the file for the complete contents.
+                      </div>
+                      <div class="flex min-w-max">
+                        <div
+                          v-if="blameMode && !rawMode"
+                          class="w-52 flex-none border-r border-slate-100 bg-slate-50 font-mono text-[10px] leading-6 text-slate-600"
+                          data-testid="code-blame-panel"
+                        >
+                          <div
+                            v-for="row in displayedBlame"
+                            :key="row.line"
+                            class="flex h-6 items-center gap-1 overflow-hidden whitespace-nowrap px-2"
+                            :title="blameLineTitle(row.line)"
+                            :data-testid="`code-blame-line-${row.line}`"
+                          >
+                            <template v-if="row.blame">
+                              <span class="truncate">{{ row.blame.author_name || row.blame.author_email || 'Unknown' }}</span>
+                              <span class="flex-none text-slate-400">·</span>
+                              <span class="flex-none">{{ timeAgo(row.blame.committed_at) }}</span>
+                              <span class="flex-none font-mono text-indigo-700">{{ shortId(row.blame.sha, 7) }}</span>
+                            </template>
+                            <span v-else class="text-slate-400">—</span>
+                          </div>
+                        </div>
+                        <div class="select-none border-r border-slate-100 bg-slate-50 text-right font-mono text-[11px] leading-6 text-slate-600">
+                          <div v-for="n in lineNumbers" :key="n" class="flex h-6 items-center justify-end px-2">
+                            <a
+                              :id="`code-line-${n}`"
+                              :href="linePermalink(n)"
+                              class="rounded px-1 hover:bg-indigo-50 hover:text-indigo-700"
+                              :class="activeLine === n ? 'font-semibold text-indigo-700' : ''"
+                              :aria-label="`Permalink to line ${n}`"
+                              data-testid="code-line-link"
+                              @click.prevent="copyLinePermalink(n)"
+                            >
+                              {{ n }}
+                            </a>
+                          </div>
+                        </div>
+                        <div class="flex-1">
+                          <div
+                            v-for="n in lineNumbers"
+                            :key="n"
+                            class="h-6 whitespace-pre px-4 font-mono text-[12px] leading-6 text-slate-800"
+                            :class="activeLine === n ? 'bg-amber-50' : ''"
+                            :data-testid="`code-row-${n}`"
+                          >
+                            <template v-if="rawMode || !highlightedLines[n - 1]">{{ fileLines[n - 1] }}</template>
+                            <template v-else>
+                              <span v-for="(token, tokenIndex) in highlightedLines[n - 1]" :key="tokenIndex" :class="tokenClass(token.kind)">{{ token.text }}</span>
+                            </template>
+                          </div>
+                        </div>
+                      </div>
+                    </template>
                   </div>
                 </div>
               </div>
@@ -980,6 +1569,16 @@ watch(
             <div class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{{ commitsError }}</div>
           </div>
           <template v-else>
+            <div
+              v-if="commitPathFilter"
+              class="flex flex-wrap items-center gap-2 border-b border-indigo-100 bg-indigo-50/60 px-4 py-2.5 text-xs text-indigo-900 sm:px-6"
+            >
+              <AppIcon name="file" :size="13" />
+              <span>File history for <span class="font-mono font-semibold">{{ commitPathFilter }}</span></span>
+              <button type="button" class="btn-secondary ml-auto py-1 text-xs" @click="clearCommitPathFilter">
+                Show all commits
+              </button>
+            </div>
             <div
               v-if="commitSource === 'cache'"
               class="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 sm:px-6"

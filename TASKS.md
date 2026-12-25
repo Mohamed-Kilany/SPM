@@ -3532,18 +3532,43 @@ its loading, empty, error, partial, permission-denied and responsive states exis
   `docs/DATA-MODEL.md` covers `git_tags` and the sync columns.
 
 #### COD-02 · Code browser, blame and history
-- **Status:** TODO · **Priority:** P1 · **Estimate:** L · **Branch:** `feature/code-browser`
+- **Status:** DONE · **Priority:** P1 · **Estimate:** L · **Branch:** `feature/code-browser`
 - **Depends on:** COD-01
 - **Scope:** Build the tree/file browser with offline syntax highlighting, raw/download/copy,
   blame, line permalinks, history and large/binary file guards.
 - **Acceptance criteria:**
-  - [ ] No external CDN/font; highlighting works offline.
-  - [ ] Files > 1 MB show a guarded viewer, not a frozen page.
-  - [ ] Binary files show metadata and download.
-  - [ ] Blame shows author/time and supports permalinks.
-  - [ ] 10,000-file trees load lazily and remain navigable.
-- **Tests/evidence:** Fixture repos, performance test, Playwright tree/file/blame.
-- **Docs/telemetry:** Code browser guide.
+  - [x] No external CDN/font; highlighting works offline.
+  - [x] Files > 1 MB show a guarded viewer, not a frozen page.
+  - [x] Binary files show metadata and download.
+  - [x] Blame shows author/time and supports permalinks.
+  - [x] 10,000-file trees load lazily and remain navigable.
+- **Tests/evidence:** `api/internal/gitengine/code_browser_test.go` exercises fixture provider
+  responses for metadata-first >1 MB/binary guards, streamed raw downloads, path-filtered
+  history, rename/diff parsing and reverse-hunk blame attribution.
+  `api/internal/workspace/handler_code_test.go` builds a 10,000-entry tree fixture and asserts
+  bounded pagination/search and navigation timing. `api/tests/integration/code_browser_test.go`
+  exercises the real workspace handlers against PostgreSQL and a fixture Gitea server for tree
+  paging/search, blob guards, raw downloads, path history, blame and `FILE_UNVIEWABLE`.
+  `ui/src/lib/highlight.test.ts`, `ui/src/api/client.test.ts` and
+  `ui/src/components/workspace/WorkspaceCode.test.ts` cover offline highlighting (2,000-line
+  cap), authenticated raw download, guards, lazy tree/search, blame and permalinks. The
+  linked-SDLC Playwright spec drives the real Gitea-backed Code tab through highlighting, copy,
+  raw mode, blame, line permalink reload, file history, download, branches/commits/tags/PRs and
+  axe. Local gates passed `gofmt`, `go build ./...`, `go vet ./...`, `go test ./... -count=1`,
+  integration-suite compilation, `go run ./cmd/openapi -check`, `go run ./cmd/migrate-lint`,
+  Redocly lint, UI `typecheck`, `typecheck:e2e`, `npm test` (121 passed), `build` and
+  `bundle:check`. The final code head `a14f37c` passed all 11 required contexts in run
+  [51848401814](https://github.com/Mohamed-Kilany/SPM/actions/runs/51848401814):
+  `Go: fmt, vet, test, build` in 2m1s, `UI: typecheck, test, build` in 29s,
+  `Integration: real dependencies` in 4m13s and `E2E: Playwright and axe` in 6m3s, with
+  CodeQL run [51848401808](https://github.com/Mohamed-Kilany/SPM/actions/runs/51848401808),
+  dependency review, Compose, images and pytest green. The gate exposed and fixed a test router
+  that used concrete IDs instead of `:id`/`:repoId` params. The same PR bumps
+  `postcss-selector-parser` to 6.1.6 for Dependabot alert #24. Merged as PR #95.
+- **Docs/telemetry:** [`docs/CODE-BROWSER.md`](docs/CODE-BROWSER.md) covers endpoints, guards,
+  offline highlighting, blame/history/permalink flows and verification;
+  [`docs/REPOSITORY-SYNC.md`](docs/REPOSITORY-SYNC.md) links the browser endpoints and
+  [`docs/API.md`](docs/API.md) records the 157-operation contract.
 
 #### COD-03 · Pull request list, detail and checks
 - **Status:** TODO · **Priority:** P1 · **Estimate:** XL · **Branch:** `feature/code-prs` (split into 3a/3b)
@@ -5625,12 +5650,12 @@ labels must exist in the repository.
 | 2 — Design system and shell | `UX` | 16 | 0 | 0 | 16 |
 | 3 — Screen redesigns | `UI` | 16 | 0 | 0 | 16 |
 | 4 - Planning, board, test depth | `PLN`, `BRD`, `TST` | 13 | 11 | 0 | 2 |
-| 5 — Code and delivery | `COD`, `DEL` | 12 | 4 | 0 | 8 |
+| 5 — Code and delivery | `COD`, `DEL` | 12 | 5 | 0 | 7 |
 | 6 — Search and analytics | `SRH`, `ANL` | 11 | 0 | 0 | 11 |
 | 7 — AI | `AI` | 9 | 0 | 0 | 9 |
 | 8 - Observability and operations | `OBS`, `OPS` | 20 | 3 | 0 | 17 |
 | 9 - Quality and certification | `QAT` | 10 | 4 | 0 | 6 |
-| **Total** | - | **128** | **35** | **0** | **93** |
+| **Total** | - | **128** | **36** | **0** | **92** |
 
 ### C.2 Card index by phase
 
@@ -5703,6 +5728,7 @@ labels must exist in the repository.
 | 2026-12-09 | Closed DEL-01: Gitea Actions runs are now the only build evidence source. Migration `026` adds PR/work-item links, attempt, trigger identity, duration, freshness columns and normalized `build_jobs`/`build_steps`/`build_artifacts`; the reconciler reads the task list plus 1.25+ run detail, jobs and artifacts, keys one build per `(repository_id, external_id)`, keeps terminal results against late observations, replaces evidence on re-runs and times out stale in-flight runs. The workspace snapshot and delivery UI show attempt, trigger, jobs, inline steps, artifacts and log/run links. Added provider fixtures, real-PostgreSQL rerun/stale integration coverage, Playwright job/step assertions, `docs/DELIVERY-INGESTION.md` and the `spm_delivery_reconcile_*` metrics. The final code head `16d59f6` passed all 11 required contexts in run [48255834857](https://github.com/Mohamed-Kilany/SPM/actions/runs/48255834857): `Go: fmt, vet, test, build` in 2m25s, `UI: typecheck, test, build` in 35s, `Integration: real dependencies` in 4m48s and `E2E: Playwright and axe` in 5m43s, with CodeQL run [48255834917](https://github.com/Mohamed-Kilany/SPM/actions/runs/48255834917), dependency review, Compose, images and pytest green. The gate exposed an unmapped `completed` status reaching `builds_status_check` and Gitea 1.24 lacking the run-detail/jobs routes; status normalization, run-detail reconciliation and Gitea 1.27.3 fixed both. Merged as PR #83 | Maintainer |
 | 2026-12-09 | Closed DEL-02: Argo CD is now the only deployment-state source. Migration `027` adds sync status, live/target revision, manifest source, images, observation freshness and the append-only `deployment_syncs` history; `syncArgo` serializes webhook/poll observations with an advisory lock, advances freshness on every pass and writes history/activity/SSE only on a real state change. Polling reads the full Application and the webhook parses the same object, resolving project/environment from explicit labels. Drift is a first-class `out_of_sync` state with bounded resource evidence; provider downtime keeps the last known projection. The delivery room shows per-environment sync/health, revisions, manifest, last observation, drift alerts, history and evidence dialogs; a contract test rejects manual deployment/health writes. Added the `argo-stub` status simulation, unit/provider fixtures, real-PostgreSQL idempotency/drift/downtime/recovery integration coverage, Playwright drift/recovery and axe assertions, `docs/DELIVERY-ARGOCD.md` and the three Argo gauges. The final code head `08e32c2` passed all 11 required contexts in run [48274117338](https://github.com/Mohamed-Kilany/SPM/actions/runs/48274117338): `Go: fmt, vet, test, build` in 2m54s, `UI: typecheck, test, build` in 34s, `Integration: real dependencies` in 4m2s and `E2E: Playwright and axe` in 6m43s, with CodeQL run [48274117407](https://github.com/Mohamed-Kilany/SPM/actions/runs/48274117407), dependency review, Compose, images and pytest green. The E2E Argo surface is the deterministic API double; no real Argo CD control-plane claim is made. Merged as PR #87 | Maintainer |
 | 2026-12-25 | Closed COD-01: Gitea inventory sync now refreshes repositories, default-branch protection, branches, tags and commits into a bounded cache with explicit `ok`/`missing`/`renamed`/`error` state and audited manual reconciliation. Migration `028_repository_sync` plus rollback adds provider/sync columns, branch metadata and `git_tags` with a leading repository index; `reposync.Syncer` bounds provider pages (branches 10, tags 5, commits 2 at 50/page), applies under an advisory lock with idempotent upserts and a 500-commit cap, preserves cached history on failures/deletion/rename and emits `gitea-repos` reconcile metrics plus shared Gitea latency. Added paginated repository/tag/branch/commit endpoints with cache fallback and `POST .../repoId/sync`; the Code workspace shows sync state/error, protected default branch, Tags, load-more pagination and cache notices. Added provider/unit tests, mock-Gitea real-PostgreSQL integration coverage, linked-SDLC sync/tag Playwright assertions, `docs/REPOSITORY-SYNC.md` and updated observability/data-model docs. The final code head `513d36a` passed all 11 required contexts in run [51838850169](https://github.com/Mohamed-Kilany/SPM/actions/runs/51838850169): `Go: fmt, vet, test, build` in 1m58s, `UI: typecheck, test, build` in 28s, `Integration: real dependencies` in 3m24s and `E2E: Playwright and axe` in 6m47s, with CodeQL run [51838850149](https://github.com/Mohamed-Kilany/SPM/actions/runs/51838850149), dependency review, Compose, images and pytest green. The gate exposed a PostgreSQL parameter-type mismatch and test timestamp comparison; both fixed. New reachable GO-2026-7051/7052 advisories also required bumping the baseline to Go `1.27.5`, `x/net` `v0.64.0` and `x/crypto` `v0.60.0` across `go.mod` and builder images. Merged as PR #93 | Maintainer |
+| 2026-12-26 | Closed COD-02: added metadata-first >1 MB and binary guards, streamed raw/LFS downloads, provider-derived blame from bounded history and diffs, path-filtered commit history, server-paginated 10,000-file tree search, line permalinks, deep links and dependency-free offline syntax highlighting. Added fixture, performance, real-PostgreSQL integration and Playwright tree/file/blame/permalink/history/download coverage plus `docs/CODE-BROWSER.md`; bumped `postcss-selector-parser` to 6.1.6 for Dependabot alert #24. The final code head `a14f37c` passed all 11 required contexts in run [51848401814](https://github.com/Mohamed-Kilany/SPM/actions/runs/51848401814): `Go: fmt, vet, test, build` in 2m1s, `UI: typecheck, test, build` in 29s, `Integration: real dependencies` in 4m13s and `E2E: Playwright and axe` in 6m3s, with CodeQL run [51848401808](https://github.com/Mohamed-Kilany/SPM/actions/runs/51848401808), dependency review, Compose, images and pytest green. The gate exposed and fixed an integration test router that used concrete IDs instead of route params. Merged as PR #95 | Maintainer |
 
 > **Maintenance rule:** when a task moves to `DONE`, update its card status, the totals in
 > C.1, and (if a P0) mark it closed in C.3 in the same PR. `TASKS.md` is reviewed at every

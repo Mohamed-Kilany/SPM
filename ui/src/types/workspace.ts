@@ -664,6 +664,10 @@ export interface RepositoryTreeResponse {
   ref: string
   path: string
   entries: RepositoryTreeEntry[]
+  total: number
+  offset: number
+  limit: number
+  has_more: boolean
 }
 
 export interface RepositoryFile {
@@ -676,6 +680,27 @@ export interface RepositoryFile {
   encoding: string
   binary: boolean
   truncated: boolean
+  too_large: boolean
+  last_commit_sha?: string
+  last_commit_message?: string
+  last_author_date?: string | null
+}
+
+export interface RepositoryBlameLine {
+  line: number
+  sha: string
+  message: string
+  author_name: string
+  author_email: string
+  committed_at: string
+}
+
+export interface RepositoryBlameResponse {
+  ref: string
+  path: string
+  sha: string
+  lines: RepositoryBlameLine[]
+  partial: boolean
 }
 
 export interface RepositoryCommit {
@@ -703,6 +728,7 @@ export interface RepositoryListResponse {
 
 export interface RepositoryCommitPage {
   ref: string
+  path?: string
   commits: RepositoryCommit[]
   page: number
   limit: number

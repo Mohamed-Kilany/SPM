@@ -869,6 +869,61 @@ properties:
   limit: { type: integer, minimum: 1, maximum: 100 }
   has_more: { type: boolean }
   source: { type: string, enum: [provider, cache] }`,
+	"RepositoryTreeEntry": `type: object
+properties:
+  type: { type: string }
+  name: { type: string }
+  path: { type: string }
+  sha: { type: string }
+  size: { type: integer, format: int64 }`,
+	"RepositoryTree": `type: object
+required: [ref, path, entries, total, offset, limit, has_more]
+properties:
+  ref: { type: string }
+  path: { type: string }
+  entries:
+    type: array
+    items:
+      $ref: '#/components/schemas/RepositoryTreeEntry'
+  total: { type: integer, minimum: 0 }
+  offset: { type: integer, minimum: 0 }
+  limit: { type: integer, minimum: 1, maximum: 500 }
+  has_more: { type: boolean }`,
+	"RepositoryFile": `type: object
+properties:
+  type: { type: string }
+  name: { type: string }
+  path: { type: string }
+  sha: { type: string }
+  size: { type: integer, format: int64 }
+  content: { type: string }
+  encoding: { type: string }
+  binary: { type: boolean }
+  truncated: { type: boolean }
+  too_large: { type: boolean, description: True when the file exceeds the 1 MB browser guard; content is empty and the raw download remains available. }
+  last_commit_sha: { type: string }
+  last_commit_message: { type: string }
+  last_author_date: { type: [string, "null"], format: date-time }`,
+	"RepositoryBlameLine": `type: object
+required: [line, sha]
+properties:
+  line: { type: integer, minimum: 1 }
+  sha: { type: string }
+  message: { type: string }
+  author_name: { type: string }
+  author_email: { type: string }
+  committed_at: { type: string, format: date-time }`,
+	"RepositoryBlame": `type: object
+required: [ref, path, lines, partial]
+properties:
+  ref: { type: string }
+  path: { type: string }
+  sha: { type: string }
+  lines:
+    type: array
+    items:
+      $ref: '#/components/schemas/RepositoryBlameLine'
+  partial: { type: boolean, description: True when the bounded history window or diff size prevented complete attribution. }`,
 	"WebhookTokenRotationInput": `type: object
 properties:
   overlap_seconds:
@@ -1576,6 +1631,8 @@ func operationYAML(route server.Route, openAPIPath string) string {
 		fmt.Fprintf(&b, "  '200':\n    description: OK\n")
 		if isAttachmentDownload(route.Method, openAPIPath) {
 			b.WriteString("    content:\n      application/octet-stream:\n        schema:\n          type: string\n          format: binary\n    headers:\n      Content-Disposition:\n        description: Attachment filename.\n        schema: { type: string }\n      ETag:\n        description: SHA-256 checksum of the stored bytes.\n        schema: { type: string }\n")
+		} else if isRepositoryRawDownload(route.Method, openAPIPath) {
+			b.WriteString("    content:\n      application/octet-stream:\n        schema:\n          type: string\n          format: binary\n    headers:\n      Content-Disposition:\n        description: Attachment filename.\n        schema: { type: string }\n")
 		} else if strings.HasSuffix(openAPIPath, "/admin/audit/export") {
 			b.WriteString("    content:\n      text/csv:\n        schema: { type: string }\n      application/json:\n        schema:\n          type: array\n          items:\n            $ref: '#/components/schemas/AuditEvent'\n")
 		} else if schema := successSchema(route.Method, openAPIPath); schema != "" {
@@ -1701,6 +1758,10 @@ func isAttachmentDownload(method, path string) bool {
 	return strings.EqualFold(method, "GET") && strings.HasSuffix(path, "/attachments/{attachmentId}/download")
 }
 
+func isRepositoryRawDownload(method, path string) bool {
+	return strings.EqualFold(method, "GET") && strings.HasSuffix(path, "/repositories/{repoId}/raw")
+}
+
 func isRevisionedCreate(method, path string) bool {
 	if !strings.EqualFold(method, "POST") {
 		return false
@@ -1824,9 +1885,23 @@ func repositoryQueryParameters(method, path string) string {
 		return "parameters:\n" +
 			"  - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}\n" +
 			"  - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}\n"
+	case strings.HasSuffix(path, "/repositories/{repoId}/tree"):
+		return "parameters:\n" +
+			"  - {name: ref, in: query, schema: {type: string}, description: Branch tag or commit; defaults to the default branch}\n" +
+			"  - {name: path, in: query, schema: {type: string}, description: Directory path inside the repository}\n" +
+			"  - {name: q, in: query, schema: {type: string}, description: Case-insensitive entry name/path filter}\n" +
+			"  - {name: offset, in: query, schema: {type: integer, minimum: 0, default: 0}}\n" +
+			"  - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 200}}\n"
+	case strings.HasSuffix(path, "/repositories/{repoId}/blob"),
+		strings.HasSuffix(path, "/repositories/{repoId}/blame"),
+		strings.HasSuffix(path, "/repositories/{repoId}/raw"):
+		return "parameters:\n" +
+			"  - {name: ref, in: query, schema: {type: string}, description: Branch tag or commit; defaults to the default branch}\n" +
+			"  - {name: path, in: query, required: true, schema: {type: string}, description: File path inside the repository}\n"
 	case strings.HasSuffix(path, "/repositories/{repoId}/commits"):
 		return "parameters:\n" +
 			"  - {name: ref, in: query, schema: {type: string}, description: Branch or ref; defaults to the default branch}\n" +
+			"  - {name: path, in: query, schema: {type: string}, description: Optional file path filter for file history}\n" +
 			"  - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}\n" +
 			"  - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 30}}\n"
 	case strings.HasSuffix(path, "/repositories/{repoId}/branches"),
@@ -2103,6 +2178,12 @@ func successSchema(method, path string) string {
 		return "RepositorySyncResult"
 	case strings.HasSuffix(path, "/repositories/{repoId}/tags"):
 		return "RepositoryTagList"
+	case strings.HasSuffix(path, "/repositories/{repoId}/tree"):
+		return "RepositoryTree"
+	case strings.HasSuffix(path, "/repositories/{repoId}/blob"):
+		return "RepositoryFile"
+	case strings.HasSuffix(path, "/repositories/{repoId}/blame"):
+		return "RepositoryBlame"
 	case strings.HasSuffix(path, "/repositories/{repoId}/commits"):
 		return "RepositoryCommitPage"
 	case strings.HasSuffix(path, "/repositories/{repoId}/branches"):
@@ -2325,6 +2406,10 @@ var summaryOverrides = map[string]string{
 	"POST /api/v1/projects/{id}/repositories/{repoId}/webhook-token/rotate":                         "Rotate a repository webhook token",
 	"GET /api/v1/projects/{id}/repositories":                                                        "List project repositories",
 	"GET /api/v1/projects/{id}/repositories/{repoId}/commits":                                       "List repository commits",
+	"GET /api/v1/projects/{id}/repositories/{repoId}/tree":                                          "List repository directory",
+	"GET /api/v1/projects/{id}/repositories/{repoId}/blob":                                          "Read repository file",
+	"GET /api/v1/projects/{id}/repositories/{repoId}/blame":                                         "Get repository file blame",
+	"GET /api/v1/projects/{id}/repositories/{repoId}/raw":                                           "Download repository file",
 	"GET /api/v1/projects/{id}/repositories/{repoId}/branches":                                      "List repository branches",
 	"GET /api/v1/projects/{id}/repositories/{repoId}/tags":                                          "List repository tags",
 	"POST /api/v1/projects/{id}/test-runs/import":                                                   "Import test results",

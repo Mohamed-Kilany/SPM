@@ -16,7 +16,11 @@ or repository result.
 | `GET /api/v1/projects/{id}/repositories/{repoId}/commits` | `code.read` | Paginated live Gitea commits for `ref`; falls back to cached default-branch commits with `source="cache"` |
 | `GET /api/v1/projects/{id}/repositories/{repoId}/tags` | `code.read` | Paginated tags from the synchronized inventory |
 | `POST /api/v1/projects/{id}/repositories/{repoId}/sync` | `code.write` | Manual reconciliation. Audited as `repository.sync` and recorded in project activity |
-| `GET /api/v1/projects/{id}/repositories/{repoId}/tree` and `/blob` | `code.read` | Live Gitea browser reads (unchanged) |
+| `GET /api/v1/projects/{id}/repositories/{repoId}/tree` | `code.read` | Paginated (`offset`/`limit`/`q`) live Gitea directory listing |
+| `GET /api/v1/projects/{id}/repositories/{repoId}/blob` | `code.read` | Metadata-first live file read with >1 MB and binary guards |
+| `GET /api/v1/projects/{id}/repositories/{repoId}/blame` | `code.read` | Provider-derived blame for text files up to 1 MB (see [`CODE-BROWSER.md`](CODE-BROWSER.md)) |
+| `GET /api/v1/projects/{id}/repositories/{repoId}/raw` | `code.read` | Streamed raw/attachment download through SPM |
+| `GET /api/v1/projects/{id}/repositories/{repoId}/commits?path=...` | `code.read` | Path-filtered live file history; cache fallback is skipped |
 
 Manual sync returns HTTP 200 with the resulting synchronization state for
 `ok`, `missing`, `renamed` and `error` outcomes so the caller can inspect

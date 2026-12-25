@@ -1064,8 +1064,10 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   expect(download.suggestedFilename()).toContain('features')
 
   // -----------------------------------------------------------------------
-  // In-app Code browser: real repository, branches, commits and merged PR.
+  // In-app Code browser: real repository, tree/file, highlighting, blame,
+  // permalinks, file history, download, branches, commits, tags and PRs.
   // -----------------------------------------------------------------------
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
   await openTab(page, 'code')
   await expect(page.getByRole('heading', { name: 'Code', exact: true })).toBeVisible()
   const repoPicker = page.getByRole('combobox', { name: 'Repository' })
@@ -1075,7 +1077,65 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   await page.getByRole('button', { name: 'deploy', exact: true }).click()
   await expect(page.getByText('configmap.yaml', { exact: true })).toBeVisible()
   await page.getByText('configmap.yaml', { exact: true }).click()
+  await expect(page.getByTestId('code-file-path')).toHaveText('deploy/configmap.yaml')
   await expect(page.getByText(`SPM E2E delivery evidence ${RUN}`)).toBeVisible()
+  await expect(page.getByTestId('code-row-1')).toBeVisible()
+  await expect(page.locator('#code-line-1')).toHaveAttribute(
+    'href',
+    /file=(deploy%2Fconfigmap\.yaml|deploy\/configmap\.yaml)/,
+  )
+  await expect(page.locator('#code-line-1')).toHaveAttribute('href', /line=1/)
+  await expect(page.locator('#code-line-1')).toHaveAttribute('href', /ref=main/)
+
+  // Copy uses the authenticated SPM API data and browser clipboard.
+  await page.getByTestId('code-copy').click()
+  await expect(page.getByText('File contents copied.')).toBeVisible()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(DEPLOY_MANIFEST)
+
+  // Raw mode disables highlighting but keeps the source readable.
+  await page.getByTestId('code-raw-toggle').click()
+  await expect(page.getByTestId('code-raw-toggle')).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByText(`SPM E2E delivery evidence ${RUN}`)).toBeVisible()
+  await page.getByTestId('code-raw-toggle').click()
+
+  // Blame shows author/time metadata and the line permalink preserves context.
+  await page.getByTestId('code-blame-toggle').click()
+  const blameLine = page.getByTestId('code-blame-line-1')
+  await expect(blameLine).toBeVisible()
+  await expect(blameLine).toHaveAttribute('title', /deploy: add Argo CD demo manifest/)
+  await expect(blameLine).toContainText('·')
+  await page.locator('#code-line-1').click()
+  await expect(page).toHaveURL(/line=1/)
+  await expect(page).toHaveURL(/blame=1/)
+  const permalink = page.url()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(permalink)
+
+  // A fresh load of the permalink reopens the file, line and blame state.
+  await page.goto(permalink)
+  await expect(page.getByTestId('code-file-path')).toHaveText('deploy/configmap.yaml')
+  await expect(page.getByTestId('code-blame-line-1')).toHaveAttribute(
+    'title',
+    /deploy: add Argo CD demo manifest/,
+  )
+  await expect(page.getByText(`SPM E2E delivery evidence ${RUN}`)).toBeVisible()
+
+  // File history filters the commit list and can be cleared.
+  await page.getByTestId('code-history').click()
+  await expect(page.getByText('File history for', { exact: false })).toBeVisible()
+  await expect(page.getByText('deploy/configmap.yaml', { exact: true })).toBeVisible()
+  await expect(page.getByText(`deploy: add Argo CD demo manifest ${RUN}`)).toBeVisible()
+  await page.getByRole('button', { name: 'Show all commits' }).click()
+  await expect(page.getByText('File history for', { exact: false })).toHaveCount(0)
+  await expect(page.getByText(`deploy: add Argo CD demo manifest ${RUN}`)).toBeVisible()
+
+  // Download streams the raw file through SPM, not Gitea directly.
+  await page.getByRole('button', { name: /^Source/ }).click()
+  await expect(page.getByTestId('code-file-path')).toHaveText('deploy/configmap.yaml')
+  const fileDownloadPromise = page.waitForEvent('download')
+  await page.getByTestId('code-download').click()
+  const fileDownload = await fileDownloadPromise
+  expect(fileDownload.suggestedFilename()).toBe('configmap.yaml')
+
   await page.getByRole('button', { name: /^Branches/ }).click()
   const branchRow = page.locator(`[id="code-branch-${BRANCH_NAME}"]`)
   await expect(branchRow).toBeVisible()
