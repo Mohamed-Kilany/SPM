@@ -37,6 +37,7 @@ import type {
   PullRequestFile,
   ReleaseReadiness,
   ReleaseScopeException,
+  RepositoryBlameResponse,
   RepositoryBranchPage,
   RepositoryCommitPage,
   RepositoryFile,
@@ -282,6 +283,74 @@ async function requestRaw<T>(path: string, options: RequestOptions = {}): Promis
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const { data } = await requestRaw<T>(path, options)
   return data
+}
+
+async function fetchBinary(path: string): Promise<Response> {
+  const send = async (): Promise<Response> => {
+    const headers = new Headers()
+    const token = getStoredToken()
+    if (token) headers.set('Authorization', `Bearer ${token}`)
+    try {
+      return await fetch(`${API_BASE}${path}`, {
+        headers,
+        credentials: 'same-origin',
+      })
+    } catch {
+      throw new ApiError('Unable to reach the server. Check your connection and retry.', 0, 'NETWORK_ERROR')
+    }
+  }
+
+  let response = await send()
+  if (response.status === 401) {
+    if (getStoredRefreshToken()) {
+      try {
+        await refreshAccessToken()
+      } catch (refreshError) {
+        if (
+          refreshError instanceof ApiError &&
+          (refreshError.status === 401 || refreshError.status === 403)
+        ) {
+          clearStoredSession()
+          notifyUnauthorized()
+        }
+        throw refreshError
+      }
+      response = await send()
+    } else {
+      notifyUnauthorized()
+    }
+  }
+  if (!response.ok) {
+    let message = `Request failed (HTTP ${response.status})`
+    let code = 'REQUEST_FAILED'
+    const contentType = response.headers.get('content-type') ?? ''
+    if (contentType.includes('application/json')) {
+      try {
+        const payload = (await response.json()) as { error?: { message?: string; code?: string } }
+        message = payload?.error?.message ?? message
+        code = payload?.error?.code ?? code
+      } catch {
+        // Keep the status-based fallback message.
+      }
+    }
+    throw new ApiError(message, response.status, code)
+  }
+  return response
+}
+
+function attachmentFilename(disposition: string, fallback: string): string {
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition)
+  if (encoded?.[1]) {
+    try {
+      return decodeURIComponent(encoded[1].trim())
+    } catch {
+      // Fall through to the quoted/plain forms.
+    }
+  }
+  const quoted = /filename="([^"]+)"/i.exec(disposition)
+  if (quoted?.[1]) return quoted[1]
+  const plain = /filename=([^;]+)/i.exec(disposition)
+  return plain?.[1]?.trim() || fallback
 }
 
 export const api = {
@@ -1449,10 +1518,14 @@ export const api = {
     repoId: string,
     ref = '',
     path = '',
+    options: { offset?: number; limit?: number; q?: string } = {},
   ): Promise<RepositoryTreeResponse> {
     const params = new URLSearchParams()
     if (ref) params.set('ref', ref)
     if (path) params.set('path', path)
+    if (options.offset !== undefined) params.set('offset', String(options.offset))
+    if (options.limit !== undefined) params.set('limit', String(options.limit))
+    if (options.q) params.set('q', options.q)
     const query = params.toString()
     return request<RepositoryTreeResponse>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repoId)}/tree${query ? `?${query}` : ''}`,
@@ -1470,6 +1543,40 @@ export const api = {
     return request<RepositoryFile>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repoId)}/blob?${params.toString()}`,
     )
+  },
+
+  async getRepositoryBlame(
+    projectId: string,
+    repoId: string,
+    ref: string,
+    path: string,
+  ): Promise<RepositoryBlameResponse> {
+    const params = new URLSearchParams({ path })
+    if (ref) params.set('ref', ref)
+    return request<RepositoryBlameResponse>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repoId)}/blame?${params.toString()}`,
+      { timeoutMs: 60_000 },
+    )
+  },
+
+  async downloadRepositoryRaw(
+    projectId: string,
+    repoId: string,
+    ref: string,
+    path: string,
+  ): Promise<{ blob: Blob; filename: string; contentType: string }> {
+    const params = new URLSearchParams({ path })
+    if (ref) params.set('ref', ref)
+    const response = await fetchBinary(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repoId)}/raw?${params.toString()}`,
+    )
+    const disposition = response.headers.get('content-disposition') ?? ''
+    const fallback = path.split('/').pop() || 'download'
+    return {
+      blob: await response.blob(),
+      filename: attachmentFilename(disposition, fallback),
+      contentType: response.headers.get('content-type') ?? 'application/octet-stream',
+    }
   },
 
   async listRepositories(
@@ -1499,9 +1606,11 @@ export const api = {
     ref = '',
     page = 1,
     limit = 30,
+    path = '',
   ): Promise<RepositoryCommitPage> {
     const params = new URLSearchParams({ page: String(page), limit: String(limit) })
     if (ref) params.set('ref', ref)
+    if (path) params.set('path', path)
     return request<RepositoryCommitPage>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repoId)}/commits?${params.toString()}`,
     )

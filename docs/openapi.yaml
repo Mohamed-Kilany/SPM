@@ -2391,10 +2391,41 @@ paths:
           in: path
           required: true
           schema: {type: string}
+  /api/v1/projects/{id}/repositories/{repoId}/blame:
+    get:
+      tags: ["Code"]
+      summary: "Get repository file blame"
+      operationId: get_api_v1_projects_id_repositories_repoId_blame
+      x-spm-auth: project-read
+      x-spm-capability: code.read
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepositoryBlame'
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      parameters:
+        - {name: ref, in: query, schema: {type: string}, description: Branch tag or commit; defaults to the default branch}
+        - {name: path, in: query, required: true, schema: {type: string}, description: File path inside the repository}
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "repoId"
+          in: path
+          required: true
+          schema: {type: string}
   /api/v1/projects/{id}/repositories/{repoId}/blob:
     get:
       tags: ["Code"]
-      summary: "Get blob"
+      summary: "Read repository file"
       operationId: get_api_v1_projects_id_repositories_repoId_blob
       x-spm-auth: project-read
       x-spm-capability: code.read
@@ -2405,12 +2436,15 @@ paths:
           description: OK
           content:
             application/json:
-              schema: {type: object, additionalProperties: true}
+              schema:
+                $ref: '#/components/schemas/RepositoryFile'
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
       parameters:
+        - {name: ref, in: query, schema: {type: string}, description: Branch tag or commit; defaults to the default branch}
+        - {name: path, in: query, required: true, schema: {type: string}, description: File path inside the repository}
         - name: "id"
           in: path
           required: true
@@ -2472,6 +2506,7 @@ paths:
         '500': {$ref: '#/components/responses/InternalError'}
       parameters:
         - {name: ref, in: query, schema: {type: string}, description: Branch or ref; defaults to the default branch}
+        - {name: path, in: query, schema: {type: string}, description: Optional file path filter for file history}
         - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
         - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 30}}
         - name: "id"
@@ -2502,6 +2537,42 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
       parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "repoId"
+          in: path
+          required: true
+          schema: {type: string}
+  /api/v1/projects/{id}/repositories/{repoId}/raw:
+    get:
+      tags: ["Code"]
+      summary: "Download repository file"
+      operationId: get_api_v1_projects_id_repositories_repoId_raw
+      x-spm-auth: project-read
+      x-spm-capability: code.read
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+          headers:
+            Content-Disposition:
+              description: Attachment filename.
+              schema: {type: string}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      parameters:
+        - {name: ref, in: query, schema: {type: string}, description: Branch tag or commit; defaults to the default branch}
+        - {name: path, in: query, required: true, schema: {type: string}, description: File path inside the repository}
         - name: "id"
           in: path
           required: true
@@ -2573,7 +2644,7 @@ paths:
   /api/v1/projects/{id}/repositories/{repoId}/tree:
     get:
       tags: ["Code"]
-      summary: "Get tree"
+      summary: "List repository directory"
       operationId: get_api_v1_projects_id_repositories_repoId_tree
       x-spm-auth: project-read
       x-spm-capability: code.read
@@ -2584,12 +2655,18 @@ paths:
           description: OK
           content:
             application/json:
-              schema: {type: object, additionalProperties: true}
+              schema:
+                $ref: '#/components/schemas/RepositoryTree'
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
       parameters:
+        - {name: ref, in: query, schema: {type: string}, description: Branch tag or commit; defaults to the default branch}
+        - {name: path, in: query, schema: {type: string}, description: Directory path inside the repository}
+        - {name: q, in: query, schema: {type: string}, description: Case-insensitive entry name/path filter}
+        - {name: offset, in: query, schema: {type: integer, minimum: 0, default: 0}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 200}}
         - name: "id"
           in: path
           required: true
@@ -6353,3 +6430,63 @@ components:
         limit: {type: integer, minimum: 1, maximum: 100}
         has_more: {type: boolean}
         source: {type: string, enum: [cache]}
+    RepositoryBlame:
+      type: object
+      required: [ref, path, lines, partial]
+      properties:
+        ref: {type: string}
+        path: {type: string}
+        sha: {type: string}
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/RepositoryBlameLine'
+        partial: {type: boolean, description: True when the bounded history window or diff size prevented complete attribution.}
+    RepositoryBlameLine:
+      type: object
+      required: [line, sha]
+      properties:
+        line: {type: integer, minimum: 1}
+        sha: {type: string}
+        message: {type: string}
+        author_name: {type: string}
+        author_email: {type: string}
+        committed_at: {type: string, format: date-time}
+    RepositoryFile:
+      type: object
+      properties:
+        type: {type: string}
+        name: {type: string}
+        path: {type: string}
+        sha: {type: string}
+        size: {type: integer, format: int64}
+        content: {type: string}
+        encoding: {type: string}
+        binary: {type: boolean}
+        truncated: {type: boolean}
+        too_large: {type: boolean, description: True when the file exceeds the 1 MB browser guard; content is empty and the raw download remains available.}
+        last_commit_sha: {type: string}
+        last_commit_message: {type: string}
+        last_author_date: {type: [string, "null"], format: date-time}
+    RepositoryTree:
+      type: object
+      required: [ref, path, entries, total, offset, limit, has_more]
+      properties:
+        ref: {type: string}
+        path: {type: string}
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/RepositoryTreeEntry'
+        total: {type: integer, minimum: 0}
+        offset: {type: integer, minimum: 0}
+        limit: {type: integer, minimum: 1, maximum: 500}
+        has_more: {type: boolean}
+    RepositoryTreeEntry:
+      type: object
+      properties:
+        type: {type: string}
+        name: {type: string}
+        path: {type: string}
+        sha: {type: string}
+        size: {type: integer, format: int64}

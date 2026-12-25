@@ -127,6 +127,8 @@ func Routes() []Route {
 		p(http.MethodGet, "/api/v1/projects/:id/repositories", auth.CapCodeRead),
 		p(http.MethodGet, "/api/v1/projects/:id/repositories/:repoId/tree", auth.CapCodeRead),
 		p(http.MethodGet, "/api/v1/projects/:id/repositories/:repoId/blob", auth.CapCodeRead),
+		p(http.MethodGet, "/api/v1/projects/:id/repositories/:repoId/blame", auth.CapCodeRead),
+		p(http.MethodGet, "/api/v1/projects/:id/repositories/:repoId/raw", auth.CapCodeRead),
 		p(http.MethodGet, "/api/v1/projects/:id/repositories/:repoId/commits", auth.CapCodeRead),
 		p(http.MethodGet, "/api/v1/projects/:id/repositories/:repoId/branches", auth.CapCodeRead),
 		p(http.MethodGet, "/api/v1/projects/:id/repositories/:repoId/tags", auth.CapCodeRead),

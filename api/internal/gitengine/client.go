@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +21,18 @@ import (
 
 	"spm-platform/api/internal/metrics"
 )
+
+const (
+	// MaxRepositoryFileBytes is the largest text file SPM renders in the code
+	// browser. Larger files return metadata only so a huge blob can never
+	// freeze the server or browser; the user downloads the raw file instead.
+	MaxRepositoryFileBytes = 1 << 20
+	maxRepositoryDiffBytes = 2 << 20
+	maxBlameCommits        = 100
+	maxBlameHistoryPages   = 4
+)
+
+var errDiffTooLarge = errors.New("gitengine: diff exceeds blame size limit")
 
 // Client is a Gitea HTTP API client that implements Provisioner and BranchCreator.
 type Client struct {
@@ -360,15 +375,63 @@ type RepositoryContentEntry struct {
 
 // RepositoryFile is a text-safe representation of a repository file.
 type RepositoryFile struct {
-	Type      string `json:"type"`
-	Name      string `json:"name"`
-	Path      string `json:"path"`
-	SHA       string `json:"sha"`
-	Size      int64  `json:"size"`
-	Content   string `json:"content"`
-	Encoding  string `json:"encoding"`
-	Binary    bool   `json:"binary"`
-	Truncated bool   `json:"truncated"`
+	Type              string     `json:"type"`
+	Name              string     `json:"name"`
+	Path              string     `json:"path"`
+	SHA               string     `json:"sha"`
+	Size              int64      `json:"size"`
+	Content           string     `json:"content"`
+	Encoding          string     `json:"encoding"`
+	Binary            bool       `json:"binary"`
+	Truncated         bool       `json:"truncated"`
+	TooLarge          bool       `json:"too_large"`
+	LastCommitSHA     string     `json:"last_commit_sha,omitempty"`
+	LastCommitMessage string     `json:"last_commit_message,omitempty"`
+	LastAuthorDate    *time.Time `json:"last_author_date,omitempty"`
+}
+
+// RepositoryBlameLine is one attributed line of a repository file.
+type RepositoryBlameLine struct {
+	Line        int       `json:"line"`
+	SHA         string    `json:"sha"`
+	Message     string    `json:"message"`
+	AuthorName  string    `json:"author_name"`
+	AuthorEmail string    `json:"author_email"`
+	CommittedAt time.Time `json:"committed_at"`
+}
+
+// RepositoryBlame is the provider-derived attribution for a file at a ref.
+// Partial is true when the bounded history window or a very large diff
+// prevented complete attribution.
+type RepositoryBlame struct {
+	Lines   []RepositoryBlameLine `json:"lines"`
+	Partial bool                  `json:"partial"`
+}
+
+// RepositoryRawFile is an open provider stream for raw file download.
+type RepositoryRawFile struct {
+	Name          string
+	ContentType   string
+	ContentLength int64
+	Body          io.ReadCloser
+}
+
+type repositoryContentsResponse struct {
+	Type              string     `json:"type"`
+	Name              string     `json:"name"`
+	Path              string     `json:"path"`
+	SHA               string     `json:"sha"`
+	Size              int64      `json:"size"`
+	Content           string     `json:"content"`
+	Encoding          string     `json:"encoding"`
+	LastCommitSHA     string     `json:"last_commit_sha"`
+	LastCommitMessage string     `json:"last_commit_message"`
+	LastAuthorDate    *time.Time `json:"last_author_date"`
+	LfsSize           int64      `json:"lfs_size"`
+}
+
+type repositoryContentsExtResponse struct {
+	FileContents *repositoryContentsResponse `json:"file_contents"`
 }
 
 // RepositoryCommit is the commit summary shown in the SPM commit history.
@@ -495,12 +558,24 @@ func (c *Client) fetchJSON(ctx context.Context, endpoint string, out interface{}
 	return resp.StatusCode, resp.Header, nil
 }
 
-// pageHasMore uses the provider total when Gitea returns X-Total-Count and
-// otherwise treats a full page as evidence that another page may exist.
+// pageHasMore prefers Gitea's explicit pagination headers. The commits API
+// ignores limit when filtering by path (it still emits X-PerPage/X-HasMore),
+// so using the provider's own answer keeps history pagination accurate.
 func pageHasMore(headers http.Header, page, limit, count int) bool {
+	if raw := strings.TrimSpace(headers.Get("X-HasMore")); raw != "" {
+		if more, err := strconv.ParseBool(raw); err == nil {
+			return more
+		}
+	}
 	if raw := strings.TrimSpace(headers.Get("X-Total-Count")); raw != "" {
 		if total, err := strconv.ParseInt(raw, 10, 64); err == nil && total >= 0 {
-			return int64(page*limit) < total
+			perPage := limit
+			if rawPerPage := strings.TrimSpace(headers.Get("X-PerPage")); rawPerPage != "" {
+				if parsed, perr := strconv.Atoi(rawPerPage); perr == nil && parsed > 0 {
+					perPage = parsed
+				}
+			}
+			return int64(page*perPage) < total
 		}
 	}
 	return limit > 0 && count >= limit
@@ -536,25 +611,75 @@ func (c *Client) ListRepositoryContents(ctx context.Context, repoName, ref, dirP
 	return entries, nil
 }
 
-// GetRepositoryFile reads one file from Gitea and decodes its contents. Binary
-// files are returned without content so the browser can render a safe notice.
+// GetRepositoryFile reads one file from Gitea. It first asks contents-ext for
+// metadata without content so files larger than MaxRepositoryFileBytes are
+// never downloaded into memory. Small files are decoded and checked for NUL
+// bytes/UTF-8 validity; binary or oversized files return metadata only.
 func (c *Client) GetRepositoryFile(ctx context.Context, repoName, ref, filePath string) (RepositoryFile, error) {
-	var file RepositoryFile
-	suffix := "/contents/" + escapeContentPath(filePath)
+	var ext repositoryContentsExtResponse
+	metaSuffix := "/contents-ext/" + escapeContentPath(filePath) + "?includes=commit_metadata,commit_message"
 	if ref != "" {
-		suffix += "?ref=" + url.QueryEscape(ref)
+		metaSuffix += "&ref=" + url.QueryEscape(ref)
 	}
-	if err := c.getJSON(ctx, c.repoAPIPath(repoName, suffix), &file); err != nil {
+	if err := c.getJSON(ctx, c.repoAPIPath(repoName, metaSuffix), &ext); err != nil {
+		return RepositoryFile{}, err
+	}
+	if ext.FileContents == nil {
+		return RepositoryFile{}, fmt.Errorf("gitengine: %q is not a file", filePath)
+	}
+	meta := ext.FileContents
+	file := RepositoryFile{
+		Type: meta.Type, Name: meta.Name, Path: meta.Path, SHA: meta.SHA,
+		Size: meta.Size, Encoding: meta.Encoding,
+		LastCommitSHA: meta.LastCommitSHA, LastCommitMessage: meta.LastCommitMessage,
+		LastAuthorDate: meta.LastAuthorDate,
+	}
+	if file.Size == 0 && meta.LfsSize > 0 {
+		file.Size = meta.LfsSize
+	}
+	if file.Path == "" {
+		file.Path = filePath
+	}
+	if file.Name == "" {
+		file.Name = path.Base(filePath)
+	}
+	if file.Type != "file" {
+		return file, nil
+	}
+	if file.Size > MaxRepositoryFileBytes {
+		file.TooLarge = true
+		return file, nil
+	}
+
+	var payload repositoryContentsResponse
+	contentSuffix := "/contents/" + escapeContentPath(filePath)
+	if ref != "" {
+		contentSuffix += "?ref=" + url.QueryEscape(ref)
+	}
+	if err := c.getJSON(ctx, c.repoAPIPath(repoName, contentSuffix), &payload); err != nil {
 		return file, err
 	}
-	if file.Encoding == "base64" && file.Content != "" {
-		raw, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(file.Content, "\n", ""))
+	if file.SHA == "" {
+		file.SHA = payload.SHA
+	}
+	if file.Size == 0 {
+		file.Size = payload.Size
+	}
+	if file.Name == "" {
+		file.Name = payload.Name
+	}
+	if file.Path == "" {
+		file.Path = payload.Path
+	}
+	if payload.Encoding == "base64" && payload.Content != "" {
+		raw, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(payload.Content, "\n", ""))
 		if err != nil {
 			return file, fmt.Errorf("gitengine: decode file %q: %w", filePath, err)
 		}
-		if len(raw) > 512*1024 {
-			raw = raw[:512*1024]
-			file.Truncated = true
+		if len(raw) > MaxRepositoryFileBytes {
+			file.TooLarge = true
+			file.Content = ""
+			return file, nil
 		}
 		if bytes.IndexByte(raw, 0) >= 0 || !utf8.Valid(raw) {
 			file.Binary = true
@@ -566,9 +691,50 @@ func (c *Client) GetRepositoryFile(ctx context.Context, repoName, ref, filePath 
 	return file, nil
 }
 
-// ListRepositoryCommits returns one page of commits for a ref and whether the
-// provider reports more pages.
+// GetRepositoryRaw opens the provider's raw (or LFS-resolved media) stream so
+// the API can proxy an authenticated download without buffering a huge blob.
+func (c *Client) GetRepositoryRaw(ctx context.Context, repoName, ref, filePath string) (*RepositoryRawFile, error) {
+	suffix := "/media/" + escapeContentPath(filePath)
+	if ref != "" {
+		suffix += "?ref=" + url.QueryEscape(ref)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.repoAPIPath(repoName, suffix), nil)
+	if err != nil {
+		return nil, fmt.Errorf("gitengine: build raw request: %w", err)
+	}
+	req.Header.Set("Authorization", "token "+c.token)
+	req.Header.Set("Accept", "*/*")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("gitengine: raw request failed: %w", err)
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		resp.Body.Close()
+		return nil, fmt.Errorf("gitengine: Gitea rejected GITEA_API_TOKEN (status %d); re-run start-stack.ps1 to provision a valid service token", resp.StatusCode)
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		return nil, fmt.Errorf("gitengine: unexpected status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return &RepositoryRawFile{
+		Name: path.Base(strings.Trim(filePath, "/")), ContentType: resp.Header.Get("Content-Type"),
+		ContentLength: resp.ContentLength, Body: resp.Body,
+	}, nil
+}
+
+// ListRepositoryCommitsPage returns one page of commits for a ref and whether
+// the provider reports more pages.
 func (c *Client) ListRepositoryCommitsPage(ctx context.Context, repoName, ref string, page, limit int) ([]RepositoryCommit, bool, error) {
+	return c.listRepositoryCommitsPage(ctx, repoName, ref, "", page, limit)
+}
+
+// ListRepositoryCommitsForPathPage returns bounded file history for a path.
+func (c *Client) ListRepositoryCommitsForPathPage(ctx context.Context, repoName, ref, filePath string, page, limit int) ([]RepositoryCommit, bool, error) {
+	return c.listRepositoryCommitsPage(ctx, repoName, ref, strings.Trim(filePath, "/"), page, limit)
+}
+
+func (c *Client) listRepositoryCommitsPage(ctx context.Context, repoName, ref, filePath string, page, limit int) ([]RepositoryCommit, bool, error) {
 	if page < 1 {
 		page = 1
 	}
@@ -578,6 +744,9 @@ func (c *Client) ListRepositoryCommitsPage(ctx context.Context, repoName, ref st
 	suffix := fmt.Sprintf("/commits?page=%d&limit=%d&stat=false", page, limit)
 	if ref != "" {
 		suffix += "&sha=" + url.QueryEscape(ref)
+	}
+	if filePath != "" {
+		suffix += "&path=" + url.QueryEscape(filePath)
 	}
 	var payload []struct {
 		SHA    string `json:"sha"`
@@ -603,6 +772,275 @@ func (c *Client) ListRepositoryCommitsPage(ctx context.Context, repoName, ref st
 		})
 	}
 	return commits, pageHasMore(headers, page, limit, len(commits)), nil
+}
+
+// GetRepositoryBlame computes line attribution from the provider's file
+// history and commit diffs. It walks history newest-first and reverses each
+// patch against the working line set, so no local git binary or clone is
+// needed in the API image. History and patch sizes are bounded.
+func (c *Client) GetRepositoryBlame(ctx context.Context, repoName, ref, filePath, content string) (RepositoryBlame, error) {
+	result := RepositoryBlame{}
+	lines := splitFileLines(content)
+	if len(lines) == 0 {
+		result.Lines = []RepositoryBlameLine{}
+		return result, nil
+	}
+	remaining := make([]blameWorkingLine, len(lines))
+	for i, text := range lines {
+		remaining[i] = blameWorkingLine{text: text, orig: i}
+	}
+	attributions := make([]RepositoryCommit, len(lines))
+	assigned := make([]bool, len(lines))
+	currentPath := strings.Trim(filePath, "/")
+	processed := make([]RepositoryCommit, 0)
+	truncated := false
+
+history:
+	for page := 1; page <= maxBlameHistoryPages && len(processed) < maxBlameCommits; page++ {
+		commits, hasMore, err := c.ListRepositoryCommitsForPathPage(ctx, repoName, ref, currentPath, page, 50)
+		if err != nil {
+			return result, err
+		}
+		if len(commits) == 0 {
+			break
+		}
+		for _, commit := range commits {
+			if len(processed) >= maxBlameCommits {
+				truncated = true
+				break history
+			}
+			processed = append(processed, commit)
+			if allBlameLinesAssigned(assigned) {
+				break history
+			}
+			diff, err := c.fetchRepositoryCommitDiff(ctx, repoName, commit.SHA)
+			if err != nil {
+				if errors.Is(err, errDiffTooLarge) {
+					truncated = true
+					break history
+				}
+				return result, err
+			}
+			section, ok := extractFileDiff(diff, currentPath)
+			if !ok {
+				continue
+			}
+			next, err := reverseApplyHunks(remaining, section.hunks, commit, attributions, assigned)
+			if err != nil {
+				truncated = true
+				break history
+			}
+			remaining = next
+			if section.oldPath != "" && section.oldPath != "/dev/null" && section.oldPath != currentPath {
+				currentPath = section.oldPath
+			}
+			if allBlameLinesAssigned(assigned) {
+				break history
+			}
+		}
+		if !hasMore {
+			break
+		}
+		if page == maxBlameHistoryPages {
+			truncated = true
+		}
+	}
+	var fallback RepositoryCommit
+	if len(processed) > 0 {
+		fallback = processed[len(processed)-1]
+	}
+	for i := range attributions {
+		if !assigned[i] && fallback.SHA != "" {
+			attributions[i] = fallback
+			assigned[i] = true
+		}
+	}
+	result.Partial = truncated
+	result.Lines = make([]RepositoryBlameLine, len(lines))
+	for i, commit := range attributions {
+		result.Lines[i] = RepositoryBlameLine{
+			Line: i + 1, SHA: commit.SHA, Message: commit.Message,
+			AuthorName: commit.AuthorName, AuthorEmail: commit.AuthorEmail,
+			CommittedAt: commit.CommittedAt,
+		}
+	}
+	return result, nil
+}
+
+func splitFileLines(content string) []string {
+	content = strings.ReplaceAll(content, "\r\n", "\n")
+	if content == "" {
+		return nil
+	}
+	content = strings.TrimSuffix(content, "\n")
+	return strings.Split(content, "\n")
+}
+
+func (c *Client) fetchRepositoryCommitDiff(ctx context.Context, repoName, sha string) ([]byte, error) {
+	endpoint := c.repoAPIPath(repoName, "/git/commits/"+url.PathEscape(sha)+".diff")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("gitengine: build diff request: %w", err)
+	}
+	req.Header.Set("Authorization", "token "+c.token)
+	req.Header.Set("Accept", "text/plain")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("gitengine: diff request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("gitengine: Gitea rejected GITEA_API_TOKEN (status %d); re-run start-stack.ps1 to provision a valid service token", resp.StatusCode)
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("gitengine: unexpected status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxRepositoryDiffBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("gitengine: read diff: %w", err)
+	}
+	if len(data) > maxRepositoryDiffBytes {
+		return nil, errDiffTooLarge
+	}
+	return data, nil
+}
+
+type diffPatchLine struct {
+	kind byte
+	text string
+}
+
+type diffHunk struct {
+	newStart int
+	lines    []diffPatchLine
+}
+
+type fileDiffSection struct {
+	oldPath string
+	newPath string
+	hunks   []diffHunk
+}
+
+var hunkHeaderRe = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@`)
+
+func extractFileDiff(diff []byte, currentPath string) (fileDiffSection, bool) {
+	rawLines := strings.Split(strings.ReplaceAll(string(diff), "\r\n", "\n"), "\n")
+	var sections []fileDiffSection
+	var current *fileDiffSection
+	inHunk := false
+	for _, line := range rawLines {
+		if strings.HasPrefix(line, "diff --git ") {
+			sections = append(sections, fileDiffSection{})
+			current = &sections[len(sections)-1]
+			inHunk = false
+			continue
+		}
+		if current == nil {
+			continue
+		}
+		// Hunk content must be checked before the ---/+++ file headers: a
+		// removed line whose text starts with "-- " is rendered as "--- ..."
+		// inside a hunk and is not a new file header.
+		if inHunk && len(line) > 0 && (line[0] == ' ' || line[0] == '+' || line[0] == '-') {
+			hunk := &current.hunks[len(current.hunks)-1]
+			hunk.lines = append(hunk.lines, diffPatchLine{kind: line[0], text: line[1:]})
+			continue
+		}
+		if inHunk && strings.HasPrefix(line, `\ No newline`) {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line, "@@ "):
+			match := hunkHeaderRe.FindStringSubmatch(line)
+			if match == nil {
+				inHunk = false
+				continue
+			}
+			start, err := strconv.Atoi(match[1])
+			if err != nil {
+				inHunk = false
+				continue
+			}
+			current.hunks = append(current.hunks, diffHunk{newStart: start})
+			inHunk = true
+		case strings.HasPrefix(line, "--- "):
+			p := strings.TrimPrefix(line, "--- ")
+			p = strings.Trim(p, "\"")
+			p = strings.TrimPrefix(p, "a/")
+			current.oldPath = p
+			inHunk = false
+		case strings.HasPrefix(line, "+++ "):
+			p := strings.TrimPrefix(line, "+++ ")
+			p = strings.Trim(p, "\"")
+			p = strings.TrimPrefix(p, "b/")
+			current.newPath = p
+			inHunk = false
+		default:
+			if inHunk {
+				inHunk = false
+			}
+		}
+	}
+	for _, section := range sections {
+		if section.newPath == currentPath || section.oldPath == currentPath {
+			return section, true
+		}
+	}
+	return fileDiffSection{}, false
+}
+
+type blameWorkingLine struct {
+	text string
+	orig int
+}
+
+func allBlameLinesAssigned(assigned []bool) bool {
+	for _, ok := range assigned {
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func reverseApplyHunks(current []blameWorkingLine, hunks []diffHunk, commit RepositoryCommit,
+	attributions []RepositoryCommit, assigned []bool,
+) ([]blameWorkingLine, error) {
+	next := make([]blameWorkingLine, 0, len(current))
+	cursor := 0
+	for _, hunk := range hunks {
+		start := hunk.newStart - 1
+		if start < cursor || start > len(current) {
+			return nil, fmt.Errorf("gitengine: blame hunk out of range")
+		}
+		next = append(next, current[cursor:start]...)
+		cursor = start
+		for _, patchLine := range hunk.lines {
+			switch patchLine.kind {
+			case ' ':
+				if cursor >= len(current) {
+					return nil, fmt.Errorf("gitengine: blame context out of range")
+				}
+				next = append(next, current[cursor])
+				cursor++
+			case '+':
+				if cursor >= len(current) {
+					return nil, fmt.Errorf("gitengine: blame addition out of range")
+				}
+				item := current[cursor]
+				cursor++
+				if item.orig >= 0 && item.orig < len(attributions) && !assigned[item.orig] {
+					attributions[item.orig] = commit
+					assigned[item.orig] = true
+				}
+			case '-':
+				next = append(next, blameWorkingLine{text: patchLine.text, orig: -1})
+			}
+		}
+	}
+	next = append(next, current[cursor:]...)
+	return next, nil
 }
 
 // ListRepositoryCommits returns the newest commits for a ref. Callers that
@@ -894,14 +1332,14 @@ func (c *Client) ListWorkflowArtifacts(ctx context.Context, repoName string, run
 }
 
 func sortRepositoryEntries(entries []RepositoryContentEntry) {
-	for i := 1; i < len(entries); i++ {
-		for j := i; j > 0; j-- {
-			left, right := entries[j-1], entries[j]
-			if (left.Type == "dir" && right.Type != "dir") ||
-				(left.Type == right.Type && strings.ToLower(left.Name) <= strings.ToLower(right.Name)) {
-				break
-			}
-			entries[j-1], entries[j] = entries[j], entries[j-1]
+	sort.SliceStable(entries, func(i, j int) bool {
+		left, right := entries[i], entries[j]
+		if left.Type == "dir" && right.Type != "dir" {
+			return true
 		}
-	}
+		if left.Type != "dir" && right.Type == "dir" {
+			return false
+		}
+		return strings.ToLower(left.Name) < strings.ToLower(right.Name)
+	})
 }

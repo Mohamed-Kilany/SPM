@@ -3,6 +3,8 @@ package workspace
 import (
 	"context"
 	"errors"
+	"io"
+	"mime"
 	"net/http"
 	"os"
 	"strconv"
@@ -109,6 +111,46 @@ func parsePageLimit(c *gin.Context, defaultLimit, maxLimit int) (int, int) {
 	return page, limit
 }
 
+const (
+	defaultTreePageSize = 200
+	maxTreePageSize     = 500
+)
+
+// paginateTreeEntries makes directory listings bounded even when a repository
+// has 10,000 files in one directory. The provider listing is already lazy per
+// directory; this caps the response and gives the UI server-side search and
+// load-more navigation.
+func paginateTreeEntries(entries []gitengine.RepositoryContentEntry, query string, offset, limit int) ([]gitengine.RepositoryContentEntry, int, bool) {
+	if limit < 1 || limit > maxTreePageSize {
+		limit = defaultTreePageSize
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	needle := strings.ToLower(strings.TrimSpace(query))
+	filtered := entries
+	if needle != "" {
+		filtered = make([]gitengine.RepositoryContentEntry, 0)
+		for _, entry := range entries {
+			if strings.Contains(strings.ToLower(entry.Name), needle) ||
+				strings.Contains(strings.ToLower(entry.Path), needle) {
+				filtered = append(filtered, entry)
+			}
+		}
+	}
+	total := len(filtered)
+	if offset > total {
+		offset = total
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	page := make([]gitengine.RepositoryContentEntry, end-offset)
+	copy(page, filtered[offset:end])
+	return page, total, end < total
+}
+
 // GetRepositoryTree handles GET /projects/:id/repositories/:repoId/tree.
 func (h *Handler) GetRepositoryTree(c *gin.Context) {
 	target, ok := h.resolveRepository(c)
@@ -125,7 +167,22 @@ func (h *Handler) GetRepositoryTree(c *gin.Context) {
 		gitReadError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"ref": ref, "path": path, "entries": entries})
+	offset, err := strconv.Atoi(c.DefaultQuery("offset", "0"))
+	if err != nil || offset < 0 {
+		offset = 0
+	}
+	limit, err := strconv.Atoi(c.DefaultQuery("limit", strconv.Itoa(defaultTreePageSize)))
+	if err != nil || limit < 1 {
+		limit = defaultTreePageSize
+	}
+	if limit > maxTreePageSize {
+		limit = maxTreePageSize
+	}
+	page, total, hasMore := paginateTreeEntries(entries, c.Query("q"), offset, limit)
+	c.JSON(http.StatusOK, gin.H{
+		"ref": ref, "path": path, "entries": page, "total": total,
+		"offset": offset, "limit": limit, "has_more": hasMore,
+	})
 }
 
 // GetRepositoryFile handles GET /projects/:id/repositories/:repoId/blob.
@@ -151,6 +208,82 @@ func (h *Handler) GetRepositoryFile(c *gin.Context) {
 	c.JSON(http.StatusOK, file)
 }
 
+// GetRepositoryBlame handles GET /projects/:id/repositories/:repoId/blame.
+// Attribution is derived from provider history and diffs, so the provider
+// remains the read-only source and no local git clone is required.
+func (h *Handler) GetRepositoryBlame(c *gin.Context) {
+	target, ok := h.resolveRepository(c)
+	if !ok || !h.requireGiteaRepository(c, target.provider) {
+		return
+	}
+	path := strings.Trim(c.Query("path"), "/")
+	if path == "" {
+		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", "A file path is required")
+		return
+	}
+	ref := strings.TrimSpace(c.Query("ref"))
+	if ref == "" {
+		ref = target.defaultBranch
+	}
+	file, err := h.git.GetRepositoryFile(c.Request.Context(), target.name, ref, path)
+	if err != nil {
+		gitReadError(c, err)
+		return
+	}
+	if file.Type != "file" || file.Binary || file.TooLarge {
+		apiError(c, http.StatusUnprocessableEntity, "FILE_UNVIEWABLE", "Blame is only available for text files up to 1 MB")
+		return
+	}
+	blame, err := h.git.GetRepositoryBlame(c.Request.Context(), target.name, ref, path, file.Content)
+	if err != nil {
+		gitReadError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"ref": ref, "path": path, "sha": file.SHA, "lines": blame.Lines, "partial": blame.Partial,
+	})
+}
+
+// GetRepositoryRaw handles GET /projects/:id/repositories/:repoId/raw and
+// proxies an authenticated download of any size (including binary files).
+func (h *Handler) GetRepositoryRaw(c *gin.Context) {
+	target, ok := h.resolveRepository(c)
+	if !ok || !h.requireGiteaRepository(c, target.provider) {
+		return
+	}
+	path := strings.Trim(c.Query("path"), "/")
+	if path == "" {
+		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", "A file path is required")
+		return
+	}
+	ref := strings.TrimSpace(c.Query("ref"))
+	if ref == "" {
+		ref = target.defaultBranch
+	}
+	raw, err := h.git.GetRepositoryRaw(c.Request.Context(), target.name, ref, path)
+	if err != nil {
+		gitReadError(c, err)
+		return
+	}
+	defer raw.Body.Close()
+	contentType := raw.ContentType
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	filename := raw.Name
+	if filename == "" {
+		filename = "download"
+	}
+	c.Header("Content-Type", contentType)
+	if raw.ContentLength >= 0 {
+		c.Header("Content-Length", strconv.FormatInt(raw.ContentLength, 10))
+	}
+	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Status(http.StatusOK)
+	_, _ = io.Copy(c.Writer, raw.Body)
+}
+
 // GetRepositoryCommits handles GET /projects/:id/repositories/:repoId/commits.
 // The provider page is returned with explicit pagination metadata. If Gitea is
 // unavailable, the synchronized default-branch cache is served instead.
@@ -163,6 +296,7 @@ func (h *Handler) GetRepositoryCommits(c *gin.Context) {
 	if ref == "" {
 		ref = target.defaultBranch
 	}
+	path := strings.Trim(c.Query("path"), "/")
 	page, limit := parsePageLimit(c, 30, 100)
 	source := "provider"
 	var commits []gitengine.RepositoryCommit
@@ -170,24 +304,30 @@ func (h *Handler) GetRepositoryCommits(c *gin.Context) {
 	var providerErr error
 	if h.git == nil {
 		providerErr = errors.New("Git integration is not configured")
+	} else if path != "" {
+		commits, hasMore, providerErr = h.git.ListRepositoryCommitsForPathPage(
+			c.Request.Context(), target.name, ref, path, page, limit)
 	} else {
 		commits, hasMore, providerErr = h.git.ListRepositoryCommitsPage(
 			c.Request.Context(), target.name, ref, page, limit)
 	}
-	if providerErr != nil {
+	if providerErr != nil && path == "" {
 		cached, cachedMore, available := h.cachedCommits(c.Request.Context(), target, ref, page, limit)
-		if !available {
-			if h.git == nil {
-				apiError(c, http.StatusServiceUnavailable, "GIT_UNAVAILABLE", "Git integration is not configured")
-				return
-			}
-			gitReadError(c, providerErr)
+		if available {
+			commits, hasMore, source = cached, cachedMore, "cache"
+			providerErr = nil
+		}
+	}
+	if providerErr != nil {
+		if h.git == nil {
+			apiError(c, http.StatusServiceUnavailable, "GIT_UNAVAILABLE", "Git integration is not configured")
 			return
 		}
-		commits, hasMore, source = cached, cachedMore, "cache"
+		gitReadError(c, providerErr)
+		return
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"ref": ref, "commits": commits, "page": page, "limit": limit,
+		"ref": ref, "path": path, "commits": commits, "page": page, "limit": limit,
 		"has_more": hasMore, "source": source,
 	})
 }

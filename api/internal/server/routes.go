@@ -191,6 +191,8 @@ func Register(r *gin.Engine, h Handlers) {
 		project(http.MethodGet, "/repositories", auth.CapCodeRead, h.Workspace.ListRepositories)
 		project(http.MethodGet, "/repositories/:repoId/tree", auth.CapCodeRead, h.Workspace.GetRepositoryTree)
 		project(http.MethodGet, "/repositories/:repoId/blob", auth.CapCodeRead, h.Workspace.GetRepositoryFile)
+		project(http.MethodGet, "/repositories/:repoId/blame", auth.CapCodeRead, h.Workspace.GetRepositoryBlame)
+		project(http.MethodGet, "/repositories/:repoId/raw", auth.CapCodeRead, h.Workspace.GetRepositoryRaw)
 		project(http.MethodGet, "/repositories/:repoId/commits", auth.CapCodeRead, h.Workspace.GetRepositoryCommits)
 		project(http.MethodGet, "/repositories/:repoId/branches", auth.CapCodeRead, h.Workspace.GetRepositoryBranches)
 		project(http.MethodGet, "/repositories/:repoId/tags", auth.CapCodeRead, h.Workspace.GetRepositoryTags)

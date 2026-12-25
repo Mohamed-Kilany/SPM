@@ -139,3 +139,103 @@ describe('API client session refresh', () => {
     window.removeEventListener('spm:unauthorized', unauthorizedEvent)
   })
 })
+
+describe('API client code browser requests', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    localStorage.setItem(TOKEN_KEY, 'code-token')
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('sends tree pagination/search, blame and path-history parameters', async () => {
+    const urls: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        urls.push(url)
+        if (url.includes('/tree?')) {
+          return jsonResponse(200, {
+            ref: 'main',
+            path: 'generated',
+            entries: [],
+            total: 10000,
+            offset: 200,
+            limit: 500,
+            has_more: true,
+          })
+        }
+        if (url.includes('/blame?')) {
+          return jsonResponse(200, {
+            ref: 'main',
+            path: 'src/app.ts',
+            sha: 'sha',
+            lines: [
+              {
+                line: 1,
+                sha: 'abc',
+                message: 'initial',
+                author_name: 'Ada',
+                author_email: 'ada@example.com',
+                committed_at: '2026-12-25T10:00:00Z',
+              },
+            ],
+            partial: false,
+          })
+        }
+        return jsonResponse(200, {
+          ref: 'main',
+          path: 'src/app.ts',
+          commits: [],
+          page: 1,
+          limit: 50,
+          has_more: false,
+          source: 'provider',
+        })
+      }),
+    )
+
+    const tree = await api.getRepositoryTree('project-1', 'repo-1', 'main', 'generated', {
+      offset: 200,
+      limit: 500,
+      q: 'needle',
+    })
+    expect(tree.total).toBe(10000)
+    expect(urls[0]).toContain('offset=200')
+    expect(urls[0]).toContain('limit=500')
+    expect(urls[0]).toContain('q=needle')
+
+    const blame = await api.getRepositoryBlame('project-1', 'repo-1', 'main', 'src/app.ts')
+    expect(blame.lines[0]?.author_name).toBe('Ada')
+    expect(urls[1]).toContain('path=src%2Fapp.ts')
+    expect(urls[1]).toContain('ref=main')
+
+    await api.getRepositoryCommits('project-1', 'repo-1', 'main', 1, 50, 'src/app.ts')
+    expect(urls[2]).toContain('path=src%2Fapp.ts')
+  })
+
+  it('downloads raw repository files with auth and parses the attachment filename', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        expect(String(input)).toContain('/repositories/repo-1/raw?')
+        expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer code-token')
+        return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+          status: 200,
+          headers: {
+            'content-type': 'application/octet-stream',
+            'content-disposition': 'attachment; filename="logo.png"',
+          },
+        })
+      }),
+    )
+
+    const raw = await api.downloadRepositoryRaw('project-1', 'repo-1', 'main', 'assets/logo.png')
+    expect(raw.filename).toBe('logo.png')
+    expect(raw.contentType).toBe('application/octet-stream')
+    expect(raw.blob.size).toBe(4)
+  })
+})
