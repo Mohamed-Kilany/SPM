@@ -518,23 +518,46 @@ type GitTag struct {
 	UpdatedAt    time.Time  `json:"updated_at"`
 }
 
-// PullRequest is a reviewable code change.
+// PullRequestLabel is a repository label projected from the provider.
+type PullRequestLabel struct {
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Color       string `json:"color"`
+	Description string `json:"description"`
+}
+
+// PullRequest is a reviewable code change. Provider projection fields are
+// read-only snapshots; mutations remain create/update/merge flows.
 type PullRequest struct {
-	ID             uuid.UUID  `json:"id"`
-	RepositoryID   uuid.UUID  `json:"repository_id"`
-	WorkItemID     *uuid.UUID `json:"work_item_id"`
-	Number         int        `json:"number"`
-	Title          string     `json:"title"`
-	Description    string     `json:"description"`
-	SourceBranchID *uuid.UUID `json:"source_branch_id"`
-	TargetBranch   string     `json:"target_branch"`
-	Author         string     `json:"author"`
-	Status         string     `json:"status"`
-	ReviewStatus   string     `json:"review_status"`
-	MergeCommitSHA string     `json:"merge_commit_sha"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
-	MergedAt       *time.Time `json:"merged_at"`
+	ID                 uuid.UUID          `json:"id"`
+	RepositoryID       uuid.UUID          `json:"repository_id"`
+	WorkItemID         *uuid.UUID         `json:"work_item_id"`
+	Number             int                `json:"number"`
+	Title              string             `json:"title"`
+	Description        string             `json:"description"`
+	SourceBranchID     *uuid.UUID         `json:"source_branch_id"`
+	TargetBranch       string             `json:"target_branch"`
+	Author             string             `json:"author"`
+	Status             string             `json:"status"`
+	ReviewStatus       string             `json:"review_status"`
+	MergeCommitSHA     string             `json:"merge_commit_sha"`
+	Labels             []PullRequestLabel `json:"labels"`
+	RequestedReviewers []string           `json:"requested_reviewers"`
+	HeadSHA            string             `json:"head_sha"`
+	BaseSHA            string             `json:"base_sha"`
+	SourceBranch       string             `json:"source_branch"`
+	HTMLURL            string             `json:"html_url"`
+	Additions          int                `json:"additions"`
+	Deletions          int                `json:"deletions"`
+	ChangedFiles       int                `json:"changed_files"`
+	CommentsCount      int                `json:"comments_count"`
+	Draft              bool               `json:"draft"`
+	Mergeable          bool               `json:"mergeable"`
+	ClosedAt           *time.Time         `json:"closed_at"`
+	MergedBy           string             `json:"merged_by"`
+	CreatedAt          time.Time          `json:"created_at"`
+	UpdatedAt          time.Time          `json:"updated_at"`
+	MergedAt           *time.Time         `json:"merged_at"`
 }
 
 // Build is a CI execution. Every field is projected from provider evidence;

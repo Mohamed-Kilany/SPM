@@ -155,20 +155,55 @@ func syncPush(ctx context.Context, db *pgxpool.Pool, eventsClient *events.Client
 	return nil
 }
 
+type prSyncLabel struct {
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Color       string `json:"color"`
+	Description string `json:"description"`
+}
+
 type prSyncInput struct {
-	Number       int
-	Title        string
-	Description  string
-	Branch       string
-	TargetBranch string
-	Author       string
-	State        string
-	Merged       bool
-	MergeSHA     string
-	HeadSHA      string
-	ReviewStatus string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	Number                 int
+	Title                  string
+	Description            string
+	Branch                 string
+	TargetBranch           string
+	Author                 string
+	State                  string
+	Merged                 bool
+	MergeSHA               string
+	HeadSHA                string
+	BaseSHA                string
+	HTMLURL                string
+	ReviewStatus           string
+	LabelsJSON             []byte
+	RequestedReviewersJSON []byte
+	Additions              *int
+	Deletions              *int
+	ChangedFiles           *int
+	Comments               *int
+	Draft                  *bool
+	Mergeable              *bool
+	ClosedAt               *time.Time
+	MergedAt               *time.Time
+	MergedBy               string
+	CreatedAt              time.Time
+	UpdatedAt              time.Time
+}
+
+func pullRequestProjectionStatus(state string, merged bool, draft *bool) string {
+	switch {
+	case merged:
+		return "merged"
+	case strings.EqualFold(state, "closed"):
+		return "closed"
+	case draft != nil && *draft, strings.EqualFold(state, "draft"):
+		return "draft"
+	case strings.TrimSpace(state) == "":
+		return ""
+	default:
+		return "open"
+	}
 }
 
 func syncPullRequest(ctx context.Context, db *pgxpool.Pool, eventsClient *events.Client, repo workspaceRepo, in prSyncInput) (uuid.UUID, error) {
@@ -193,33 +228,50 @@ func syncPullRequest(ctx context.Context, db *pgxpool.Pool, eventsClient *events
 		}
 		linked = linkedPtr
 	}
-	status := "open"
-	switch {
-	case in.Merged:
-		status = "merged"
-	case strings.EqualFold(in.State, "closed"):
-		status = "closed"
-	case strings.EqualFold(in.State, "draft"):
-		status = "draft"
-	case strings.TrimSpace(in.State) == "":
-		status = ""
-	}
+	status := pullRequestProjectionStatus(in.State, in.Merged, in.Draft)
 	review := strings.ToLower(strings.TrimSpace(in.ReviewStatus))
 	if review != "approved" && review != "changes_requested" {
 		review = "pending"
 	}
 	var prID uuid.UUID
 	var mergedAt interface{}
-	if in.Merged {
-		mergedAt = in.UpdatedAt.UTC()
-		if mergedAt == (time.Time{}) {
+	if in.MergedAt != nil && !in.MergedAt.IsZero() {
+		mergedAt = in.MergedAt.UTC()
+	} else if in.Merged {
+		if !in.UpdatedAt.IsZero() {
+			mergedAt = in.UpdatedAt.UTC()
+		} else {
 			mergedAt = time.Now().UTC()
 		}
 	}
+	createdAt := in.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = time.Now().UTC()
+	}
+	updatedAt := in.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = createdAt
+	}
+	var labelsArg interface{}
+	if in.LabelsJSON != nil {
+		labelsArg = in.LabelsJSON
+	}
+	var reviewersArg interface{}
+	if in.RequestedReviewersJSON != nil {
+		reviewersArg = in.RequestedReviewersJSON
+	}
 	err := db.QueryRow(ctx, `
 		INSERT INTO pull_requests (repository_id, work_item_id, number, title, description, source_branch_id,
-			target_branch, author, status, review_status, merge_commit_sha, merged_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+			target_branch, author, status, review_status, merge_commit_sha, merged_at,
+			labels, requested_reviewers, head_sha, base_sha, source_branch, html_url,
+			additions, deletions, changed_files, comments_count, draft, mergeable,
+			closed_at, merged_by, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,
+			COALESCE($13::jsonb, '[]'::jsonb), COALESCE($14::jsonb, '[]'::jsonb),
+			$15,$16,$17,$18,
+			COALESCE($19::int, 0), COALESCE($20::int, 0), COALESCE($21::int, 0), COALESCE($22::int, 0),
+			COALESCE($23::bool, FALSE), COALESCE($24::bool, FALSE),
+			$25, COALESCE($26, ''), $27, $28)
 		ON CONFLICT (repository_id, number) DO UPDATE SET
 			work_item_id=COALESCE(EXCLUDED.work_item_id, pull_requests.work_item_id),
 			title=CASE WHEN EXCLUDED.title<>'' THEN EXCLUDED.title ELSE pull_requests.title END,
@@ -230,10 +282,28 @@ func syncPullRequest(ctx context.Context, db *pgxpool.Pool, eventsClient *events
 			status=CASE WHEN EXCLUDED.status<>'' THEN EXCLUDED.status ELSE pull_requests.status END,
 			review_status=CASE WHEN EXCLUDED.review_status<>'pending' THEN EXCLUDED.review_status ELSE pull_requests.review_status END,
 			merge_commit_sha=CASE WHEN EXCLUDED.merge_commit_sha<>'' THEN EXCLUDED.merge_commit_sha ELSE pull_requests.merge_commit_sha END,
-			merged_at=COALESCE(EXCLUDED.merged_at, pull_requests.merged_at), updated_at=NOW()
+			merged_at=COALESCE(EXCLUDED.merged_at, pull_requests.merged_at),
+			labels=CASE WHEN $13::jsonb IS NULL THEN pull_requests.labels ELSE $13::jsonb END,
+			requested_reviewers=CASE WHEN $14::jsonb IS NULL THEN pull_requests.requested_reviewers ELSE $14::jsonb END,
+			head_sha=CASE WHEN EXCLUDED.head_sha<>'' THEN EXCLUDED.head_sha ELSE pull_requests.head_sha END,
+			base_sha=CASE WHEN EXCLUDED.base_sha<>'' THEN EXCLUDED.base_sha ELSE pull_requests.base_sha END,
+			source_branch=CASE WHEN EXCLUDED.source_branch<>'' THEN EXCLUDED.source_branch ELSE pull_requests.source_branch END,
+			html_url=CASE WHEN EXCLUDED.html_url<>'' THEN EXCLUDED.html_url ELSE pull_requests.html_url END,
+			additions=COALESCE($19::int, pull_requests.additions),
+			deletions=COALESCE($20::int, pull_requests.deletions),
+			changed_files=COALESCE($21::int, pull_requests.changed_files),
+			comments_count=COALESCE($22::int, pull_requests.comments_count),
+			draft=COALESCE($23::bool, pull_requests.draft),
+			mergeable=COALESCE($24::bool, pull_requests.mergeable),
+			closed_at=COALESCE(EXCLUDED.closed_at, pull_requests.closed_at),
+			merged_by=CASE WHEN EXCLUDED.merged_by<>'' THEN EXCLUDED.merged_by ELSE pull_requests.merged_by END,
+			updated_at=GREATEST(pull_requests.updated_at, EXCLUDED.updated_at)
 		RETURNING id`,
 		repo.RepositoryID, linked, in.Number, in.Title, in.Description, nullUUID(branchID),
-		in.TargetBranch, in.Author, status, review, in.MergeSHA, mergedAt).Scan(&prID)
+		in.TargetBranch, in.Author, status, review, in.MergeSHA, mergedAt,
+		labelsArg, reviewersArg, in.HeadSHA, in.BaseSHA, in.Branch, in.HTMLURL,
+		in.Additions, in.Deletions, in.ChangedFiles, in.Comments,
+		in.Draft, in.Mergeable, in.ClosedAt, in.MergedBy, createdAt.UTC(), updatedAt.UTC()).Scan(&prID)
 	if err != nil {
 		return uuid.Nil, err
 	}

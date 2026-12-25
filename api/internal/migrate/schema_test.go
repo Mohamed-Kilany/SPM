@@ -51,8 +51,8 @@ func TestEmbeddedMigrationsAreUniqueAndOrdered(t *testing.T) {
 	if len(names) == 0 {
 		t.Fatal("no embedded migrations found")
 	}
-	if names[len(names)-1] != "028_repository_sync.sql" {
-		t.Fatalf("latest migration = %q, want 028_repository_sync.sql", names[len(names)-1])
+	if names[len(names)-1] != "029_pull_request_projection.sql" {
+		t.Fatalf("latest migration = %q, want 029_pull_request_projection.sql", names[len(names)-1])
 	}
 
 	seenVersions := map[string]string{}
@@ -129,6 +129,48 @@ func TestRepositorySyncMigrationAddsInventoryState(t *testing.T) {
 	} {
 		if !strings.Contains(string(rollback), fragment) {
 			t.Errorf("028 rollback is missing %q", fragment)
+		}
+	}
+}
+
+func TestPullRequestProjectionMigrationAddsProviderColumns(t *testing.T) {
+	body := readMigration(t, "029_pull_request_projection.sql")
+	for _, fragment := range []string{
+		"ADD COLUMN IF NOT EXISTS labels JSONB NOT NULL DEFAULT '[]'::jsonb",
+		"ADD COLUMN IF NOT EXISTS requested_reviewers JSONB NOT NULL DEFAULT '[]'::jsonb",
+		"ADD COLUMN IF NOT EXISTS head_sha VARCHAR(64) NOT NULL DEFAULT ''",
+		"ADD COLUMN IF NOT EXISTS base_sha VARCHAR(64) NOT NULL DEFAULT ''",
+		"ADD COLUMN IF NOT EXISTS source_branch VARCHAR(255) NOT NULL DEFAULT ''",
+		"ADD COLUMN IF NOT EXISTS html_url VARCHAR(2048) NOT NULL DEFAULT ''",
+		"ADD COLUMN IF NOT EXISTS additions INTEGER NOT NULL DEFAULT 0",
+		"ADD COLUMN IF NOT EXISTS deletions INTEGER NOT NULL DEFAULT 0",
+		"ADD COLUMN IF NOT EXISTS changed_files INTEGER NOT NULL DEFAULT 0",
+		"ADD COLUMN IF NOT EXISTS comments_count INTEGER NOT NULL DEFAULT 0",
+		"ADD COLUMN IF NOT EXISTS draft BOOLEAN NOT NULL DEFAULT FALSE",
+		"ADD COLUMN IF NOT EXISTS mergeable BOOLEAN NOT NULL DEFAULT FALSE",
+		"ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ",
+		"ADD COLUMN IF NOT EXISTS merged_by VARCHAR(255) NOT NULL DEFAULT ''",
+		"CREATE INDEX IF NOT EXISTS pull_requests_repository_state_idx",
+		"CREATE INDEX IF NOT EXISTS pull_requests_repository_author_idx",
+		"CREATE INDEX IF NOT EXISTS pull_requests_repository_head_sha_idx",
+	} {
+		if !strings.Contains(body, fragment) {
+			t.Errorf("029 is missing %q", fragment)
+		}
+	}
+	rollback, err := os.ReadFile("rollback/029_pull_request_projection.sql")
+	if err != nil {
+		t.Fatalf("read rollback companion: %v", err)
+	}
+	for _, fragment := range []string{
+		"DROP INDEX IF EXISTS pull_requests_repository_state_idx",
+		"DROP COLUMN IF EXISTS labels",
+		"DROP COLUMN IF EXISTS requested_reviewers",
+		"DROP COLUMN IF EXISTS head_sha",
+		"DROP COLUMN IF EXISTS closed_at",
+	} {
+		if !strings.Contains(string(rollback), fragment) {
+			t.Errorf("029 rollback is missing %q", fragment)
 		}
 	}
 }

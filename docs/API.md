@@ -13,7 +13,7 @@ inventory, not hand-maintained.
 | Generator and drift check | `api/cmd/openapi` |
 
 `TestRoutesMatchRegistration` proves the metadata table and the real Gin engine serve the same
-157 method/path pairs. `TestOpenAPIContractMatchesRouter` proves the document and the metadata
+162 method/path pairs. `TestOpenAPIContractMatchesRouter` proves the document and the metadata
 describe the same operations in both directions. `TestUIClientPathsExist` proves every API path
 used by `ui/src/api/client.ts` is documented.
 
@@ -142,6 +142,10 @@ and the WIP policy (including the `409 WIP_LIMIT` contract) are described in
 The UI sends `If-Match` from the freshest workspace snapshot. On `409` it
 refreshes the project, keeps the edit dialog open and asks the user to review
 and retry; it never silently overwrites.
+
+Pull request list filters, detail timeline, checks/status mapping, job-log
+proxying and changed-file diff endpoints are described in
+[`PR-CHECKS.md`](PR-CHECKS.md).
 
 ## Not yet covered
 

@@ -1,0 +1,1370 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref, watch, type Ref } from 'vue'
+import AppIcon from '../AppIcon.vue'
+import BaseModal from '../BaseModal.vue'
+import EmptyState from './EmptyState.vue'
+import StatusPill from './StatusPill.vue'
+import { api } from '../../api/client'
+import { useWorkspaceStore } from '../../stores/workspaceStore'
+import { formatDateTime, shortId, timeAgo } from '../../lib/format'
+import { parseUnifiedDiff, splitDiffRows } from '../../lib/diff'
+import type {
+  PullRequest,
+  PullRequestCheck,
+  PullRequestChecksResponse,
+  PullRequestCommit,
+  PullRequestCommitsResponse,
+  PullRequestDetailResponse,
+  PullRequestFile,
+  PullRequestFileListResponse,
+  PullRequestLabel,
+  PullRequestListResponse,
+  PullRequestTimelineEvent,
+} from '../../types/workspace'
+
+const props = withDefaults(
+  defineProps<{
+    projectId: string
+    repositoryId?: string
+    refreshKey?: number
+    canMerge?: boolean
+  }>(),
+  {
+    repositoryId: '',
+    refreshKey: 0,
+    canMerge: false,
+  },
+)
+
+const emit = defineEmits<{
+  (event: 'merge', pr: PullRequest): void
+  (event: 'open-work-item', id: string): void
+  (event: 'open-commit', sha: string): void
+}>()
+
+const store = useWorkspaceStore()
+
+type DetailTab = 'conversation' | 'commits' | 'checks' | 'files'
+type DiffMode = 'unified' | 'split'
+
+const PAGE_SIZE = 20
+const COMMIT_PAGE_SIZE = 30
+const FILE_PAGE_SIZE = 50
+
+const filters = reactive({
+  state: 'all',
+  author: '',
+  reviewer: '',
+  label: '',
+})
+const page = ref(1)
+const pullRequests = ref<PullRequest[]>([])
+const availableLabels = ref<PullRequestLabel[]>([])
+const listHasMore = ref(false)
+const listLoading = ref(false)
+const listError = ref('')
+const listSource = ref('')
+const listWarnings = ref<string[]>([])
+
+const selectedPr = ref<PullRequest | null>(null)
+const detailTab = ref<DetailTab>('conversation')
+const detail = ref<PullRequestDetailResponse | null>(null)
+const detailLoading = ref(false)
+const detailError = ref('')
+
+const commits = ref<PullRequestCommit[]>([])
+const commitsPage = ref(1)
+const commitsHasMore = ref(false)
+const commitsLoading = ref(false)
+const commitsError = ref('')
+const commitsLoaded = ref(false)
+let commitsReset = true
+
+const checksResponse = ref<PullRequestChecksResponse | null>(null)
+const checksLoading = ref(false)
+const checksError = ref('')
+const checksLoaded = ref(false)
+const expandedChecks = ref<Set<string>>(new Set())
+
+const files = ref<PullRequestFile[]>([])
+const filesPage = ref(1)
+const filesHasMore = ref(false)
+const filesLoading = ref(false)
+const filesError = ref('')
+const filesLoaded = ref(false)
+const filesPatchLimited = ref(false)
+const filesWarnings = ref<string[]>([])
+let filesReset = true
+
+const diffMode = ref<DiffMode>('unified')
+const collapsedFiles = ref<Set<string>>(new Set())
+const viewedFiles = ref<Set<string>>(new Set())
+
+const logOpen = ref(false)
+const logLoading = ref(false)
+const logError = ref('')
+const logText = ref('')
+const logTitle = ref('Check job log')
+
+// Shared stale-response guard for tab/list fetches. Each call invalidates the
+// previous request so a fast filter or tab switch never paints old data.
+function trackedLoader<T>(
+  loading: Ref<boolean>,
+  error: Ref<string>,
+  fallback: string,
+  apply: (value: T) => void,
+  onError?: () => void,
+) {
+  let generation = 0
+  return {
+    load(run: () => Promise<T>): void {
+      const current = ++generation
+      loading.value = true
+      error.value = ''
+      run()
+        .then((value) => {
+          if (current === generation) apply(value)
+        })
+        .catch((cause) => {
+          if (current !== generation) return
+          error.value = cause instanceof Error ? cause.message : fallback
+          onError?.()
+        })
+        .finally(() => {
+          if (current === generation) loading.value = false
+        })
+    },
+    cancel(): void {
+      generation += 1
+    },
+  }
+}
+
+const listLoader = trackedLoader<PullRequestListResponse>(
+  listLoading,
+  listError,
+  'Failed to load pull requests',
+  (response) => {
+    pullRequests.value = response.pull_requests ?? []
+    availableLabels.value = response.available_labels ?? []
+    listHasMore.value = Boolean(response.has_more)
+    listSource.value = response.source || ''
+    listWarnings.value = response.warnings ?? []
+  },
+  () => {
+    pullRequests.value = []
+    listHasMore.value = false
+  },
+)
+const detailLoader = trackedLoader<PullRequestDetailResponse>(
+  detailLoading,
+  detailError,
+  'Failed to load pull request',
+  (response) => {
+    detail.value = response
+    selectedPr.value = response.pull_request
+  },
+)
+const commitsLoader = trackedLoader<PullRequestCommitsResponse>(
+  commitsLoading,
+  commitsError,
+  'Failed to load commits',
+  (response) => {
+    commits.value = commitsReset ? response.commits ?? [] : [...commits.value, ...(response.commits ?? [])]
+    commitsHasMore.value = Boolean(response.has_more)
+    commitsLoaded.value = true
+  },
+)
+const checksLoader = trackedLoader<PullRequestChecksResponse>(
+  checksLoading,
+  checksError,
+  'Failed to load checks',
+  (response) => {
+    checksResponse.value = response
+    checksLoaded.value = true
+  },
+)
+const filesLoader = trackedLoader<PullRequestFileListResponse>(
+  filesLoading,
+  filesError,
+  'Failed to load changed files',
+  (response) => {
+    files.value = filesReset ? response.files ?? [] : [...files.value, ...(response.files ?? [])]
+    filesHasMore.value = Boolean(response.has_more)
+    filesPatchLimited.value = Boolean(response.patch_limited)
+    filesWarnings.value = response.warnings ?? []
+    filesLoaded.value = true
+  },
+)
+
+const workItemByID = computed(() => {
+  const map = new Map<string, (typeof store.workItems)[number]>()
+  for (const item of store.workItems) map.set(item.id, item)
+  return map
+})
+
+const activePr = computed(() => detail.value?.pull_request ?? selectedPr.value)
+const timeline = computed(() => detail.value?.timeline ?? [])
+const detailWarnings = computed(() => detail.value?.warnings ?? [])
+
+const checks = computed(() => checksResponse.value?.checks ?? [])
+const requiredCheckCount = computed(() => checks.value.filter((check) => check.required).length)
+const optionalCheckCount = computed(() => checks.value.filter((check) => !check.required).length)
+const failingCheckCount = computed(
+  () => checks.value.filter((check) => isFailingStatus(check.status) || check.status === 'missing').length,
+)
+const detailTabs = computed<Array<{ id: DetailTab; label: string; count: number | string }>>(() => [
+  { id: 'conversation', label: 'Conversation', count: timeline.value.length },
+  { id: 'commits', label: 'Commits', count: commits.value.length },
+  { id: 'checks', label: 'Checks', count: checksResponse.value ? checks.value.length : '·' },
+  { id: 'files', label: 'Files changed', count: filesLoaded.value ? files.value.length : '·' },
+])
+
+const parsedDiffs = computed(() => {
+  const map = new Map<string, ReturnType<typeof parseUnifiedDiff>>()
+  for (const file of files.value) {
+    map.set(file.filename, parseUnifiedDiff(file.patch || ''))
+  }
+  return map
+})
+
+function linkedItem(id: string | null | undefined): string {
+  if (!id) return ''
+  return workItemByID.value.get(id)?.key ?? shortId(id, 8)
+}
+
+function sourceBranchName(pr: PullRequest): string {
+  if (pr.source_branch) return pr.source_branch
+  if (pr.source_branch_id) {
+    const branch = store.branches.find((entry) => entry.id === pr.source_branch_id)
+    if (branch?.name) return branch.name
+  }
+  return 'source'
+}
+
+function storageKey(kind: 'viewed' | 'collapsed', prId: string): string {
+  return `spm.pr.${kind}:${props.projectId}:${prId}`
+}
+
+function readStoredSet(key: string): Set<string> {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return new Set()
+    const raw = window.localStorage.getItem(key)
+    if (!raw) return new Set()
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return new Set()
+    return new Set(parsed.filter((entry): entry is string => typeof entry === 'string'))
+  } catch {
+    return new Set()
+  }
+}
+
+function writeStoredSet(key: string, values: Set<string>): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return
+    window.localStorage.setItem(key, JSON.stringify([...values].sort()))
+  } catch {
+    // Storage can be disabled or full; viewed/collapsed state is a convenience.
+  }
+}
+
+function restoreFileFlags(prId: string): void {
+  viewedFiles.value = readStoredSet(storageKey('viewed', prId))
+  collapsedFiles.value = readStoredSet(storageKey('collapsed', prId))
+}
+
+function toggleViewed(filename: string): void {
+  const id = selectedPr.value?.id ?? ''
+  const next = new Set(viewedFiles.value)
+  if (next.has(filename)) next.delete(filename)
+  else next.add(filename)
+  viewedFiles.value = next
+  if (id) writeStoredSet(storageKey('viewed', id), next)
+}
+
+function toggleCollapsed(filename: string): void {
+  const id = selectedPr.value?.id ?? ''
+  const next = new Set(collapsedFiles.value)
+  if (next.has(filename)) next.delete(filename)
+  else next.add(filename)
+  collapsedFiles.value = next
+  if (id) writeStoredSet(storageKey('collapsed', id), next)
+}
+
+function formatDuration(ms: number | null | undefined): string {
+  const value = Number(ms ?? 0)
+  if (!Number.isFinite(value) || value <= 0) return '0s'
+  if (value < 1000) return `${Math.round(value)}ms`
+  const totalSeconds = value / 1000
+  if (totalSeconds < 60) return `${totalSeconds.toFixed(totalSeconds < 10 ? 1 : 0)}s`
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = Math.round(totalSeconds % 60)
+  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`
+}
+
+function isFailingStatus(status: string | null | undefined): boolean {
+  return ['failure', 'error', 'timed_out', 'cancelled'].includes(String(status ?? ''))
+}
+
+const STATUS_LABELS: Record<string, string> = {
+  success: 'Passed',
+  failure: 'Failed',
+  timed_out: 'Timed out',
+  cancelled: 'Cancelled',
+  skipped: 'Skipped',
+  neutral: 'Neutral',
+  warning: 'Warning',
+  pending: 'Pending',
+  queued: 'Queued',
+  running: 'Running',
+  missing: 'Missing',
+}
+
+const STATUS_CLASSES: Record<string, string> = {
+  success: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+  failure: 'bg-red-50 text-red-700 ring-red-200',
+  timed_out: 'bg-red-50 text-red-700 ring-red-200',
+  cancelled: 'bg-red-50 text-red-700 ring-red-200',
+  missing: 'bg-orange-50 text-orange-700 ring-orange-200',
+  running: 'bg-amber-50 text-amber-700 ring-amber-200',
+  queued: 'bg-amber-50 text-amber-700 ring-amber-200',
+  pending: 'bg-amber-50 text-amber-700 ring-amber-200',
+  skipped: 'bg-slate-100 text-slate-600 ring-slate-200',
+  neutral: 'bg-slate-100 text-slate-600 ring-slate-200',
+}
+
+function checkStatusLabel(status: string): string {
+  return STATUS_LABELS[status] ?? (status ? status.replace(/_/g, ' ') : 'Unknown')
+}
+
+function checkStatusClass(status: string): string {
+  return STATUS_CLASSES[status] ?? 'bg-sky-50 text-sky-700 ring-sky-200'
+}
+
+function checkIcon(status: string): string {
+  if (status === 'success') return 'check-circle'
+  if (isFailingStatus(status) || status === 'missing') return 'alert'
+  return status === 'running' ? 'loader' : 'clock'
+}
+
+const TIMELINE_LABELS: Record<string, string> = {
+  opened: 'opened this pull request',
+  commented: 'commented',
+  commits_pushed: 'pushed commits',
+  merged: 'merged this pull request',
+  closed: 'closed this pull request',
+  reopened: 'reopened this pull request',
+  renamed: 'changed the title',
+  retargeted: 'changed the target branch',
+  review_dismissed: 'dismissed a review',
+  branch_deleted: 'deleted the branch',
+}
+
+function timelineTypeLabel(event: PullRequestTimelineEvent): string {
+  switch (event.type) {
+    case 'reviewed':
+      return event.review_state ? `reviewed (${event.review_state.replace(/_/g, ' ').toLowerCase()})` : 'reviewed'
+    case 'review_comment':
+      return event.path
+        ? `commented on ${event.path}${event.line ? `:${event.line}` : ''}`
+        : 'commented on the diff'
+    case 'labeled':
+      return event.label ? `added label ${event.label}` : 'updated labels'
+    case 'assigned':
+      return event.assignee_team
+        ? `assigned ${event.assignee_team}`
+        : `assigned ${event.assignee || 'a reviewer'}`
+    case 'review_requested':
+      return `requested a review${event.assignee ? ` from ${event.assignee}` : ''}`
+    default:
+      return TIMELINE_LABELS[event.type] ?? (event.type ? event.type.replace(/_/g, ' ') : 'updated the pull request')
+  }
+}
+
+function timelineTone(event: PullRequestTimelineEvent): string {
+  if (event.type === 'opened') return 'bg-indigo-50 text-indigo-700'
+  if (event.type === 'merged' || event.type === 'reviewed') return 'bg-emerald-50 text-emerald-700'
+  if (event.type === 'closed' || event.type === 'review_dismissed') return 'bg-red-50 text-red-700'
+  if (event.type === 'review_comment') return 'bg-violet-50 text-violet-700'
+  if (event.type === 'commits_pushed') return 'bg-sky-50 text-sky-700'
+  return 'bg-slate-100 text-slate-600'
+}
+
+function actorName(event: PullRequestTimelineEvent): string {
+  return event.actor_name || event.actor || 'unknown'
+}
+
+function timelineContext(event: PullRequestTimelineEvent): string[] {
+  const parts: string[] = []
+  if (event.old_title || event.new_title) {
+    parts.push(`${event.old_title || '(empty)'} → ${event.new_title || '(empty)'}`)
+  }
+  if (event.old_ref || event.new_ref) {
+    parts.push(`${event.old_ref || '(none)'} → ${event.new_ref || '(none)'}`)
+  }
+  if (event.ref_issue_number) {
+    parts.push(
+      `${event.ref_action || 'referenced'} issue #${event.ref_issue_number}${event.ref_issue_title ? ` ${event.ref_issue_title}` : ''}`,
+    )
+  }
+  if (event.review_comment_count) {
+    parts.push(`${event.review_comment_count} inline comment${event.review_comment_count === 1 ? '' : 's'}`)
+  }
+  return parts
+}
+
+function loadList(resetPage = true): void {
+  if (resetPage) page.value = 1
+  listLoader.load(() =>
+    api.listPullRequests(props.projectId, {
+      repository_id: props.repositoryId || undefined,
+      state: filters.state,
+      author: filters.author.trim(),
+      reviewer: filters.reviewer.trim(),
+      label: filters.label,
+      page: page.value,
+      limit: PAGE_SIZE,
+    }),
+  )
+}
+
+function applyFilters(): void {
+  loadList(true)
+}
+
+function resetFilters(): void {
+  filters.state = 'all'
+  filters.author = ''
+  filters.reviewer = ''
+  filters.label = ''
+  loadList(true)
+}
+
+function nextPage(): void {
+  if (!listHasMore.value || listLoading.value) return
+  page.value += 1
+  loadList(false)
+}
+
+function previousPage(): void {
+  if (page.value <= 1 || listLoading.value) return
+  page.value -= 1
+  loadList(false)
+}
+
+function resetDetailCaches(): void {
+  detail.value = null
+  detailError.value = ''
+  commits.value = []
+  commitsPage.value = 1
+  commitsHasMore.value = false
+  commitsLoaded.value = false
+  commitsError.value = ''
+  checksResponse.value = null
+  checksLoaded.value = false
+  checksError.value = ''
+  expandedChecks.value = new Set()
+  files.value = []
+  filesPage.value = 1
+  filesHasMore.value = false
+  filesLoaded.value = false
+  filesError.value = ''
+  filesPatchLimited.value = false
+  filesWarnings.value = []
+  logOpen.value = false
+  logError.value = ''
+  logText.value = ''
+}
+
+function openDetail(pr: PullRequest, tab: DetailTab = 'conversation'): void {
+  selectedPr.value = pr
+  detailTab.value = tab
+  resetDetailCaches()
+  restoreFileFlags(pr.id)
+  if (tab === 'conversation') void loadDetail()
+  else if (tab === 'commits') void loadCommits(true)
+  else if (tab === 'checks') void loadChecks()
+  else if (tab === 'files') void loadFiles(true)
+}
+
+function closeDetail(): void {
+  selectedPr.value = null
+  detail.value = null
+  detailError.value = ''
+  detailLoader.cancel()
+  commitsLoader.cancel()
+  checksLoader.cancel()
+  filesLoader.cancel()
+}
+
+function loadDetail(): void {
+  const pr = selectedPr.value
+  if (!pr) return
+  detailLoader.load(() => api.getPullRequest(props.projectId, pr.id))
+}
+
+function selectTab(tab: DetailTab): void {
+  detailTab.value = tab
+  if (tab === 'conversation' && !detail.value && !detailLoading.value) void loadDetail()
+  if (tab === 'commits' && !commitsLoaded.value) void loadCommits(true)
+  if (tab === 'checks' && !checksLoaded.value) void loadChecks()
+  if (tab === 'files' && !filesLoaded.value) void loadFiles(true)
+}
+
+function refreshDetail(): void {
+  if (!selectedPr.value) return
+  if (detailTab.value === 'conversation') void loadDetail()
+  else if (detailTab.value === 'commits') void loadCommits(true)
+  else if (detailTab.value === 'checks') void loadChecks()
+  else if (detailTab.value === 'files') void loadFiles(true)
+}
+
+function loadCommits(reset: boolean): void {
+  const pr = selectedPr.value
+  if (!pr) return
+  if (reset) commitsPage.value = 1
+  commitsReset = reset
+  commitsLoader.load(() =>
+    api.getPullRequestCommits(props.projectId, pr.id, commitsPage.value, COMMIT_PAGE_SIZE),
+  )
+}
+
+function loadMoreCommits(): void {
+  if (!commitsHasMore.value || commitsLoading.value) return
+  commitsPage.value += 1
+  loadCommits(false)
+}
+
+function loadChecks(): void {
+  const pr = selectedPr.value
+  if (!pr) return
+  checksLoader.load(() => api.getPullRequestChecks(props.projectId, pr.id))
+}
+
+function toggleCheckExpanded(id: string): void {
+  const next = new Set(expandedChecks.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  expandedChecks.value = next
+}
+
+function canOpenLog(check: PullRequestCheck): boolean {
+  return Boolean(check.external_id && check.kind === 'job')
+}
+
+function openLog(check: PullRequestCheck): void {
+  if (!selectedPr.value || !canOpenLog(check)) return
+  logTitle.value = `${check.name || check.context} log`
+  logText.value = ''
+  logError.value = ''
+  logOpen.value = true
+  logLoading.value = true
+  const prId = selectedPr.value.id
+  const externalId = check.external_id ?? ''
+  api
+    .getPullRequestJobLogs(props.projectId, prId, externalId)
+    .then((text) => {
+      logText.value = text
+    })
+    .catch((error) => {
+      logError.value = error instanceof Error ? error.message : 'Failed to load job log'
+    })
+    .finally(() => {
+      logLoading.value = false
+    })
+}
+
+function loadFiles(reset: boolean): void {
+  const pr = selectedPr.value
+  if (!pr) return
+  if (reset) {
+    filesPage.value = 1
+    files.value = []
+  }
+  filesReset = reset
+  filesLoader.load(() => api.getPullRequestFiles(props.projectId, pr.id, filesPage.value, FILE_PAGE_SIZE))
+}
+
+function loadMoreFiles(): void {
+  if (!filesHasMore.value || filesLoading.value) return
+  filesPage.value += 1
+  loadFiles(false)
+}
+
+function parsedFor(file: PullRequestFile) {
+  return parsedDiffs.value.get(file.filename) ?? parseUnifiedDiff(file.patch || '')
+}
+
+function unifiedRowClass(kind: string): string {
+  if (kind === 'add') return 'bg-emerald-50/80'
+  if (kind === 'del') return 'bg-red-50/80'
+  return 'bg-white'
+}
+
+function markerFor(kind: string): string {
+  if (kind === 'add') return '+'
+  if (kind === 'del') return '-'
+  return ' '
+}
+
+onMounted(() => {
+  void loadList(true)
+})
+
+watch(
+  () => props.repositoryId,
+  () => {
+    closeDetail()
+    loadList(true)
+  },
+)
+
+watch(
+  () => props.refreshKey,
+  () => {
+    loadList(true)
+    if (selectedPr.value) refreshDetail()
+  },
+)
+</script>
+
+<template>
+  <div class="space-y-4">
+    <template v-if="!selectedPr">
+      <div class="flex flex-wrap items-end gap-3 border-b border-slate-100 px-4 py-4 sm:px-6">
+        <div class="min-w-[130px]">
+          <label class="field-label" for="pr-filter-state">State</label>
+          <select
+            id="pr-filter-state"
+            v-model="filters.state"
+            class="field-input py-1.5 text-xs"
+            data-testid="pr-filter-state"
+            @change="applyFilters"
+          >
+            <option value="all">All states</option>
+            <option value="open">Open</option>
+            <option value="draft">Draft</option>
+            <option value="merged">Merged</option>
+            <option value="closed">Closed</option>
+          </select>
+        </div>
+        <div class="min-w-[140px] flex-1">
+          <label class="field-label" for="pr-filter-author">Author</label>
+          <input
+            id="pr-filter-author"
+            v-model="filters.author"
+            class="field-input py-1.5 text-xs"
+            placeholder="Login"
+            data-testid="pr-filter-author"
+            @keydown.enter.prevent="applyFilters"
+          />
+        </div>
+        <div class="min-w-[140px] flex-1">
+          <label class="field-label" for="pr-filter-reviewer">Reviewer</label>
+          <input
+            id="pr-filter-reviewer"
+            v-model="filters.reviewer"
+            class="field-input py-1.5 text-xs"
+            placeholder="Requested or reviewed by"
+            data-testid="pr-filter-reviewer"
+            @keydown.enter.prevent="applyFilters"
+          />
+        </div>
+        <div class="min-w-[150px]">
+          <label class="field-label" for="pr-filter-label">Label</label>
+          <select
+            id="pr-filter-label"
+            v-model="filters.label"
+            class="field-input py-1.5 text-xs"
+            data-testid="pr-filter-label"
+            @change="applyFilters"
+          >
+            <option value="">All labels</option>
+            <option v-if="filters.label && !availableLabels.some((label) => label.name === filters.label)" :value="filters.label">
+              {{ filters.label }}
+            </option>
+            <option v-for="label in availableLabels" :key="`${label.id}-${label.name}`" :value="label.name">
+              {{ label.name }}
+            </option>
+          </select>
+        </div>
+        <div class="flex items-center gap-2 pb-0.5">
+          <button type="button" class="btn-primary py-1.5 text-xs" data-testid="pr-filter-apply" @click="applyFilters">
+            <AppIcon name="filter" :size="13" />
+            Apply
+          </button>
+          <button type="button" class="btn-secondary py-1.5 text-xs" data-testid="pr-filter-reset" @click="resetFilters">
+            Reset
+          </button>
+        </div>
+        <div class="flex items-center gap-2 pb-0.5">
+          <button
+            type="button"
+            class="btn-secondary py-1.5 text-xs"
+            :disabled="listLoading"
+            data-testid="pr-list-refresh"
+            @click="loadList(false)"
+          >
+            <AppIcon name="refresh" :size="13" :class="{ 'animate-spin': listLoading }" />
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      <div v-if="listLoading" class="flex items-center gap-2 p-6 text-sm text-slate-500" role="status">
+        <AppIcon name="loader" :size="16" class="animate-spin" />
+        Loading pull requests…
+      </div>
+      <div v-else-if="listError" class="p-6">
+        <div class="pr-alert" role="alert">
+          {{ listError }}
+          <button type="button" class="ml-2 font-semibold underline" @click="loadList(false)">Retry</button>
+        </div>
+      </div>
+      <template v-else>
+        <div
+          v-if="listWarnings.length || listSource === 'cache'"
+          class="mx-4 mt-4 pr-notice sm:mx-6"
+          role="status"
+          data-testid="pr-list-warnings"
+        >
+          <p v-if="listSource === 'cache'" class="font-semibold">Showing synchronized pull request cache.</p>
+          <ul v-if="listWarnings.length" class="mt-1 list-disc space-y-0.5 pl-4">
+            <li v-for="(warning, index) in listWarnings" :key="index">{{ warning }}</li>
+          </ul>
+        </div>
+
+        <div v-if="pullRequests.length" class="divide-y divide-slate-100" data-testid="pr-list">
+          <div
+            v-for="pr in pullRequests"
+            :id="`code-pr-${pr.id}`"
+            :key="pr.id"
+            class="flex scroll-mt-24 flex-wrap items-start gap-3 px-4 py-4 transition-colors sm:px-6"
+            :data-testid="`pr-row-${pr.number}`"
+          >
+            <span class="mt-0.5 flex h-9 w-9 flex-none items-center justify-center rounded-full bg-violet-50 text-violet-700">
+              <AppIcon name="pullRequest" :size="17" />
+            </span>
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  class="text-left text-sm font-semibold text-slate-900 hover:text-indigo-700"
+                  @click="openDetail(pr)"
+                >
+                  #{{ pr.number }} {{ pr.title }}
+                </button>
+                <StatusPill :status="pr.status" />
+                <span v-if="pr.draft" class="badge pr-badge-muted">Draft</span>
+                <span v-if="pr.review_status" class="badge pr-badge-muted">
+                  Review {{ pr.review_status.replace(/_/g, ' ') }}
+                </span>
+              </div>
+              <p class="mt-1 text-xs text-slate-500">
+                {{ pr.author || 'Unknown author' }} wants to merge
+                <span class="font-mono">{{ sourceBranchName(pr) }}</span>
+                <span aria-hidden="true">→</span>
+                <span class="font-mono">{{ pr.target_branch }}</span>
+                · {{ timeAgo(pr.created_at) }}
+              </p>
+              <div v-if="pr.labels?.length" class="mt-2 flex flex-wrap gap-1.5">
+                <span
+                  v-for="label in pr.labels ?? []"
+                  :key="`${pr.id}-${label.id}-${label.name}`"
+                  class="pr-label text-[10px]"
+                >
+                  <span class="h-2 w-2 rounded-full" :style="{ backgroundColor: `#${label.color || '64748b'}` }" />
+                  {{ label.name }}
+                </span>
+              </div>
+              <div class="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
+                <button
+                  v-if="pr.work_item_id"
+                  type="button"
+                  class="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-1 font-mono font-semibold text-indigo-700 hover:bg-indigo-100"
+                  @click="emit('open-work-item', pr.work_item_id)"
+                >
+                  <AppIcon name="link" :size="11" />
+                  {{ linkedItem(pr.work_item_id) }}
+                </button>
+                <span class="text-slate-500">{{ formatDateTime(pr.created_at) }}</span>
+                <span v-if="typeof pr.additions === 'number' || typeof pr.deletions === 'number'" class="text-slate-500">
+                  <span class="font-semibold text-emerald-700">+{{ pr.additions ?? 0 }}</span>
+                  <span class="ml-1 font-semibold text-red-700">-{{ pr.deletions ?? 0 }}</span>
+                  <span v-if="typeof pr.changed_files === 'number'" class="ml-1">across {{ pr.changed_files }} file{{ pr.changed_files === 1 ? '' : 's' }}</span>
+                </span>
+                <span v-if="pr.comments_count" class="text-slate-500">{{ pr.comments_count }} comment{{ pr.comments_count === 1 ? '' : 's' }}</span>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" class="btn-secondary py-1.5 text-xs" @click="openDetail(pr, 'files')">
+                <AppIcon name="file" :size="12" />
+                Files
+              </button>
+              <button type="button" class="btn-secondary py-1.5 text-xs" @click="openDetail(pr)">
+                View details
+              </button>
+              <button
+                v-if="pr.status === 'open' && canMerge"
+                type="button"
+                class="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                @click="emit('merge', pr)"
+              >
+                Merge PR
+              </button>
+            </div>
+          </div>
+        </div>
+        <div v-else class="p-6">
+          <EmptyState
+            title="No pull requests"
+            :description="filters.state !== 'all' || filters.author || filters.reviewer || filters.label ? 'No pull requests match the current filters.' : ''"
+          />
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-4 py-3 text-xs text-slate-600 sm:px-6">
+          <span>Page {{ page }}</span>
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              class="btn-secondary py-1.5 text-xs"
+              :disabled="page <= 1 || listLoading"
+              data-testid="pr-prev-page"
+              @click="previousPage"
+            >
+              <AppIcon name="chevronLeft" :size="13" />
+              Previous
+            </button>
+            <button
+              type="button"
+              class="btn-secondary py-1.5 text-xs"
+              :disabled="!listHasMore || listLoading"
+              data-testid="pr-next-page"
+              @click="nextPage"
+            >
+              Next
+              <AppIcon name="chevronRight" :size="13" />
+            </button>
+          </div>
+        </div>
+      </template>
+    </template>
+
+    <template v-else>
+      <div class="border-b border-slate-100 px-4 py-3 sm:px-6">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="min-w-0">
+            <button type="button" class="text-xs font-semibold text-indigo-700 hover:underline" data-testid="pr-detail-back" @click="closeDetail">
+              ← Back to pull requests
+            </button>
+            <div v-if="activePr" class="mt-2 flex flex-wrap items-center gap-2">
+              <h2 class="text-base font-semibold tracking-tight text-slate-900">#{{ activePr.number }} {{ activePr.title }}</h2>
+              <StatusPill :status="activePr.status" />
+              <span v-if="activePr.review_status" class="badge pr-badge-muted">
+                Review {{ activePr.review_status.replace(/_/g, ' ') }}
+              </span>
+            </div>
+            <p v-if="activePr" class="mt-1 text-xs text-slate-500">
+              {{ activePr.author || 'Unknown author' }} wants to merge
+              <span class="font-mono">{{ sourceBranchName(activePr) }}</span>
+              <span aria-hidden="true">→</span>
+              <span class="font-mono">{{ activePr.target_branch }}</span>
+              <span v-if="activePr.head_sha"> · head {{ shortId(activePr.head_sha, 10) }}</span>
+              <span v-if="activePr.base_sha"> · base {{ shortId(activePr.base_sha, 10) }}</span>
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" class="btn-secondary py-1.5 text-xs" :disabled="detailLoading" data-testid="pr-detail-refresh" @click="refreshDetail">
+              <AppIcon name="refresh" :size="13" :class="{ 'animate-spin': detailLoading }" />
+              Refresh
+            </button>
+            <button
+              v-if="activePr?.work_item_id"
+              type="button"
+              class="btn-secondary py-1.5 text-xs"
+              @click="emit('open-work-item', activePr.work_item_id)"
+            >
+              <AppIcon name="link" :size="12" />
+              {{ linkedItem(activePr.work_item_id) }}
+            </button>
+            <button
+              v-if="activePr?.status === 'open' && canMerge"
+              type="button"
+              class="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+              @click="emit('merge', activePr)"
+            >
+              Merge PR
+            </button>
+          </div>
+        </div>
+        <div v-if="activePr" class="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
+          <span
+            v-for="label in activePr.labels ?? []"
+            :key="`${activePr.id}-detail-${label.id}-${label.name}`"
+            class="pr-label"
+          >
+            <span class="h-2 w-2 rounded-full" :style="{ backgroundColor: `#${label.color || '64748b'}` }" />
+            {{ label.name }}
+          </span>
+          <span v-if="(activePr.requested_reviewers ?? []).length" class="text-slate-500">
+            Reviewers: {{ (activePr.requested_reviewers ?? []).join(', ') }}
+          </span>
+          <span class="text-slate-500">
+            +{{ activePr.additions ?? 0 }} / -{{ activePr.deletions ?? 0 }} ·
+            {{ activePr.changed_files ?? 0 }} files
+          </span>
+        </div>
+        <div
+          class="mt-3 flex flex-wrap gap-1 border-b border-slate-200"
+          role="tablist"
+          aria-label="Pull request detail"
+        >
+          <button
+            v-for="tab in detailTabs"
+            :id="`pr-tab-${tab.id}`"
+            :key="tab.id"
+            type="button"
+            role="tab"
+            :aria-selected="detailTab === tab.id"
+            :aria-controls="detailTab === tab.id ? `pr-panel-${tab.id}` : undefined"
+            class="border-b-2 px-3 py-2 text-xs font-semibold"
+            :class="detailTab === tab.id ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-600 hover:text-slate-800'"
+            :data-testid="`pr-tab-${tab.id}`"
+            @click="selectTab(tab.id)"
+          >
+            {{ tab.label }}
+            <span class="ml-1 rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600">{{ tab.count }}</span>
+          </button>
+        </div>
+      </div>
+
+      <section
+        v-if="detailTab === 'conversation'"
+        id="pr-panel-conversation"
+        role="tabpanel"
+        aria-labelledby="pr-tab-conversation"
+        class="px-4 py-4 sm:px-6"
+      >
+        <div v-if="detailLoading" class="pr-loading" role="status">
+          <AppIcon name="loader" :size="16" class="animate-spin" />
+          Loading conversation…
+        </div>
+        <div v-else-if="detailError" class="pr-alert" role="alert">
+          {{ detailError }}
+          <button type="button" class="ml-2 font-semibold underline" @click="loadDetail">Retry</button>
+        </div>
+        <template v-else>
+          <div v-if="detailWarnings.length" class="mb-3 pr-notice" role="status">
+            <p class="font-semibold">Some conversation data could not be loaded.</p>
+            <ul class="mt-1 list-disc space-y-0.5 pl-4">
+              <li v-for="(warning, index) in detailWarnings" :key="index">{{ warning }}</li>
+            </ul>
+          </div>
+          <div v-if="activePr?.description" class="mb-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+            <p class="text-xs font-semibold uppercase tracking-wide text-slate-500">Description</p>
+            <p class="mt-1 whitespace-pre-wrap break-words text-sm text-slate-800">{{ activePr.description }}</p>
+          </div>
+          <div v-if="timeline.length" class="relative space-y-4" data-testid="pr-timeline">
+            <div
+              v-for="event in timeline"
+              :key="event.id"
+              class="flex gap-3"
+              :data-testid="`pr-timeline-event-${event.id}`"
+            >
+              <span class="mt-0.5 flex h-8 w-8 flex-none items-center justify-center rounded-full" :class="timelineTone(event)">
+                <AppIcon :name="event.type === 'commented' || event.type === 'review_comment' ? 'inbox' : event.type === 'commits_pushed' ? 'commit' : event.type === 'merged' ? 'check-circle' : 'pullRequest'" :size="14" />
+              </span>
+              <div class="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2.5">
+                <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span class="text-xs font-semibold text-slate-900">{{ actorName(event) }}</span>
+                  <span v-if="event.actor && event.actor_name && event.actor !== event.actor_name" class="text-[11px] text-slate-500">@{{ event.actor }}</span>
+                  <span class="text-xs text-slate-600">{{ timelineTypeLabel(event) }}</span>
+                  <span class="text-[11px] text-slate-500" :title="formatDateTime(event.created_at)">{{ timeAgo(event.created_at) }}</span>
+                </div>
+                <p v-if="event.body" class="mt-2 whitespace-pre-wrap break-words text-sm text-slate-800">{{ event.body }}</p>
+                <div v-if="timelineContext(event).length" class="mt-1 space-y-0.5 text-xs text-slate-600">
+                  <p v-for="(line, index) in timelineContext(event)" :key="index">{{ line }}</p>
+                </div>
+                <div v-if="event.path" class="mt-2 rounded-lg bg-slate-50 px-2 py-1.5 font-mono text-[11px] text-slate-700">
+                  {{ event.path }}<span v-if="event.line">:{{ event.line }}</span>
+                </div>
+                <pre v-if="event.diff_hunk" class="mt-2 max-h-40 overflow-auto rounded-lg bg-slate-50 p-2 font-mono text-[11px] leading-5 text-slate-700" tabindex="0"><code>{{ event.diff_hunk }}</code></pre>
+                <div v-if="event.commit_sha" class="mt-2">
+                  <button
+                    type="button"
+                    class="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-1 font-mono text-[11px] font-semibold text-slate-700 hover:bg-slate-200"
+                    @click="emit('open-commit', event.commit_sha)"
+                  >
+                    <AppIcon name="commit" :size="11" />
+                    {{ shortId(event.commit_sha, 12) }}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div v-else class="p-4">
+            <EmptyState compact title="No conversation events" />
+          </div>
+        </template>
+      </section>
+
+      <section
+        v-else-if="detailTab === 'commits'"
+        id="pr-panel-commits"
+        role="tabpanel"
+        aria-labelledby="pr-tab-commits"
+        class="px-4 py-4 sm:px-6"
+      >
+        <div v-if="commitsLoading && !commits.length" class="pr-loading" role="status">
+          <AppIcon name="loader" :size="16" class="animate-spin" />
+          Loading commits…
+        </div>
+        <div v-else-if="commitsError && !commits.length" class="pr-alert" role="alert">
+          {{ commitsError }}
+          <button type="button" class="ml-2 font-semibold underline" @click="loadCommits(true)">Retry</button>
+        </div>
+        <template v-else>
+          <div v-if="commitsError" class="mb-3 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800" role="alert">{{ commitsError }}</div>
+          <div v-if="commits.length" class="divide-y divide-slate-100" data-testid="pr-commits">
+            <div v-for="commit in commits" :key="commit.sha" class="flex flex-wrap items-start gap-3 py-3">
+              <span class="mt-0.5 flex h-8 w-8 flex-none items-center justify-center rounded-full bg-slate-100 text-slate-600">
+                <AppIcon name="commit" :size="14" />
+              </span>
+              <div class="min-w-0 flex-1">
+                <p class="whitespace-pre-wrap break-words text-sm font-medium text-slate-900">{{ commit.message }}</p>
+                <p class="mt-1 text-xs text-slate-500">
+                  {{ commit.author_name || commit.author_login || 'Unknown author' }}
+                  <span v-if="commit.author_login">@{{ commit.author_login }}</span>
+                  · {{ formatDateTime(commit.committed_at) }}
+                </p>
+                <div class="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                  <button
+                    type="button"
+                    class="rounded-md bg-slate-100 px-2 py-0.5 font-mono font-semibold text-slate-700 hover:bg-slate-200"
+                    @click="emit('open-commit', commit.sha)"
+                  >
+                    {{ shortId(commit.sha, 12) }}
+                  </button>
+                  <span v-if="commit.files_count">{{ commit.files_count }} file{{ commit.files_count === 1 ? '' : 's' }}</span>
+                  <span v-if="commit.additions" class="font-semibold text-emerald-700">+{{ commit.additions }}</span>
+                  <span v-if="commit.deletions" class="font-semibold text-red-700">-{{ commit.deletions }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div v-else class="p-4">
+            <EmptyState compact title="No commits" />
+          </div>
+          <div v-if="commitsHasMore" class="mt-3 text-center">
+            <button type="button" class="btn-secondary text-xs" :disabled="commitsLoading" @click="loadMoreCommits">
+              <AppIcon v-if="commitsLoading" name="loader" :size="13" class="animate-spin" />
+              Load more commits
+            </button>
+          </div>
+        </template>
+      </section>
+
+      <section
+        v-else-if="detailTab === 'checks'"
+        id="pr-panel-checks"
+        role="tabpanel"
+        aria-labelledby="pr-tab-checks"
+        class="px-4 py-4 sm:px-6"
+      >
+        <div v-if="checksLoading && !checksResponse" class="pr-loading" role="status">
+          <AppIcon name="loader" :size="16" class="animate-spin" />
+          Loading checks…
+        </div>
+        <div v-else-if="checksError && !checksResponse" class="pr-alert" role="alert">
+          {{ checksError }}
+          <button type="button" class="ml-2 font-semibold underline" @click="loadChecks">Retry</button>
+        </div>
+        <template v-else>
+          <div v-if="checksError" class="mb-3 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800" role="alert">{{ checksError }}</div>
+          <div v-if="checksResponse" class="mb-4 flex flex-wrap items-center gap-2 text-xs text-slate-600" data-testid="pr-checks-summary">
+            <span class="badge pr-badge-neutral">{{ checks.length }} checks</span>
+            <span class="badge bg-indigo-50 text-indigo-700 ring-indigo-200">{{ requiredCheckCount }} required</span>
+            <span class="badge pr-badge-neutral">{{ optionalCheckCount }} optional</span>
+            <span v-if="failingCheckCount" class="badge bg-red-50 text-red-700 ring-red-200">{{ failingCheckCount }} failing or missing</span>
+            <span v-if="checksResponse.head_sha" class="font-mono text-[11px] text-slate-500">head {{ shortId(checksResponse.head_sha, 12) }}</span>
+            <span v-if="checksResponse.required_known" class="text-slate-500">Required contexts from {{ checksResponse.base_branch }} protection</span>
+            <span v-else class="text-amber-700">Required status rules unavailable; badges may be incomplete</span>
+          </div>
+          <div v-if="checksResponse?.warnings?.length" class="mb-3 pr-notice" role="status">
+            <ul class="list-disc space-y-0.5 pl-4">
+              <li v-for="(warning, index) in checksResponse.warnings" :key="index">{{ warning }}</li>
+            </ul>
+          </div>
+          <div v-if="checks.length" class="space-y-2" data-testid="pr-checks">
+            <article
+              v-for="check in checks"
+              :key="check.id"
+              class="overflow-hidden rounded-xl border"
+              :class="isFailingStatus(check.status) || check.status === 'missing' ? 'border-red-200' : 'border-slate-200'"
+              :data-testid="`pr-check-${check.id}`"
+            >
+              <div class="flex flex-wrap items-start gap-3 px-3 py-3">
+                <span
+                  class="mt-0.5 flex h-7 w-7 flex-none items-center justify-center rounded-full ring-1 ring-inset"
+                  :class="checkStatusClass(check.status)"
+                >
+                  <AppIcon :name="checkIcon(check.status)" :size="14" :class="{ 'animate-spin': check.status === 'running' }" />
+                </span>
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <p class="text-sm font-semibold text-slate-900">{{ check.name || check.context }}</p>
+                    <span class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ring-inset" :class="checkStatusClass(check.status)">
+                      {{ checkStatusLabel(check.status) }}
+                    </span>
+                    <span
+                      v-if="check.required_known"
+                      class="badge"
+                      :class="check.required ? 'bg-indigo-50 text-indigo-700 ring-indigo-200' : 'bg-slate-100 text-slate-600 ring-slate-200'"
+                    >
+                      {{ check.required ? 'Required' : 'Optional' }}
+                    </span>
+                    <span v-else class="badge bg-amber-50 text-amber-700 ring-amber-200">Requirement unknown</span>
+                  </div>
+                  <p v-if="check.context && check.context !== check.name" class="mt-0.5 font-mono text-[11px] text-slate-500">{{ check.context }}</p>
+                  <p v-if="check.description" class="mt-1 text-xs text-slate-600">{{ check.description }}</p>
+                  <p v-if="check.failure_reason" class="mt-1 text-xs font-medium text-red-700" data-testid="pr-check-failure">
+                    {{ check.failure_reason }}
+                  </p>
+                  <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600">
+                    <span>Duration {{ formatDuration(check.duration_ms) }}</span>
+                    <span v-if="check.workflow">Workflow {{ check.workflow }}</span>
+                    <span v-if="check.event">Event {{ check.event }}</span>
+                    <span v-if="check.started_at">{{ formatDateTime(check.started_at) }}</span>
+                  </div>
+                  <div class="mt-2 flex flex-wrap items-center gap-2">
+                    <button
+                      v-if="check.steps.length"
+                      type="button"
+                      class="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                      :aria-expanded="expandedChecks.has(check.id)"
+                      @click="toggleCheckExpanded(check.id)"
+                    >
+                      <AppIcon :name="expandedChecks.has(check.id) ? 'chevronDown' : 'chevronRight'" :size="11" />
+                      {{ expandedChecks.has(check.id) ? 'Hide' : 'Show' }} job steps
+                    </button>
+                    <button
+                      v-if="canOpenLog(check)"
+                      type="button"
+                      class="btn-secondary py-1 text-[11px]"
+                      data-testid="pr-check-log"
+                      @click="openLog(check)"
+                    >
+                      <AppIcon name="file" :size="11" />
+                      View job log
+                    </button>
+                    <button
+                      v-if="check.commit_sha"
+                      type="button"
+                      class="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-1 font-mono text-[11px] font-semibold text-slate-700 hover:bg-slate-200"
+                      data-testid="pr-check-commit"
+                      @click="emit('open-commit', check.commit_sha)"
+                    >
+                      <AppIcon name="commit" :size="11" />
+                      Commit {{ shortId(check.commit_sha, 10) }}
+                    </button>
+                  </div>
+                  <div v-if="expandedChecks.has(check.id)" class="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-2" data-testid="pr-check-steps">
+                    <ul class="space-y-1">
+                      <li v-for="step in check.steps" :key="`${check.id}-${step.number}`" class="flex flex-wrap items-center gap-2 text-[11px]">
+                        <span class="font-mono text-slate-500">#{{ step.number }}</span>
+                        <span class="font-medium text-slate-800">{{ step.name }}</span>
+                        <span class="rounded-full px-1.5 py-0.5 font-semibold ring-1 ring-inset" :class="checkStatusClass(step.status)">
+                          {{ checkStatusLabel(step.status) }}
+                        </span>
+                        <span class="text-slate-600">{{ formatDuration(step.duration_ms) }}</span>
+                      </li>
+                    </ul>
+                  </div>
+                </div>
+              </div>
+            </article>
+          </div>
+          <div v-else class="p-4">
+            <EmptyState compact title="No checks reported" description="No local build jobs or provider commit statuses were found for this pull request." />
+          </div>
+        </template>
+      </section>
+
+      <section
+        v-else-if="detailTab === 'files'"
+        id="pr-panel-files"
+        role="tabpanel"
+        aria-labelledby="pr-tab-files"
+        class="px-4 py-4 sm:px-6"
+      >
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+            <span v-if="filesLoaded" class="badge pr-badge-neutral">{{ files.length }} changed file{{ files.length === 1 ? '' : 's' }}</span>
+            <span v-if="viewedFiles.size" class="badge bg-emerald-50 text-emerald-700 ring-emerald-200">{{ viewedFiles.size }} viewed</span>
+          </div>
+          <div class="inline-flex rounded-lg border border-slate-200 bg-white p-0.5" role="group" aria-label="Diff layout">
+            <button
+              type="button"
+              class="rounded-md px-2.5 py-1 text-[11px] font-semibold"
+              :class="diffMode === 'unified' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-50'"
+              :aria-pressed="diffMode === 'unified'"
+              data-testid="pr-diff-unified"
+              @click="diffMode = 'unified'"
+            >
+              Unified
+            </button>
+            <button
+              type="button"
+              class="rounded-md px-2.5 py-1 text-[11px] font-semibold"
+              :class="diffMode === 'split' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-50'"
+              :aria-pressed="diffMode === 'split'"
+              data-testid="pr-diff-split"
+              @click="diffMode = 'split'"
+            >
+              Split
+            </button>
+          </div>
+        </div>
+        <div v-if="filesPatchLimited" class="mb-3 pr-notice" role="status">
+          Diff exceeded the 2 MiB browser patch bound; some patches are omitted.
+        </div>
+        <div v-if="filesWarnings.length" class="mb-3 pr-notice" role="status">
+          <ul class="list-disc space-y-0.5 pl-4">
+            <li v-for="(warning, index) in filesWarnings" :key="index">{{ warning }}</li>
+          </ul>
+        </div>
+        <div v-if="filesLoading && !files.length" class="pr-loading" role="status">
+          <AppIcon name="loader" :size="16" class="animate-spin" />
+          Loading changed files…
+        </div>
+        <div v-else-if="filesError && !files.length" class="pr-alert" role="alert">
+          {{ filesError }}
+          <button type="button" class="ml-2 font-semibold underline" @click="loadFiles(true)">Retry</button>
+        </div>
+        <template v-else>
+          <div v-if="filesError" class="mb-3 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800" role="alert">{{ filesError }}</div>
+          <div v-if="files.length" class="space-y-3" data-testid="pr-files">
+            <article
+              v-for="(file, index) in files"
+              :key="`${file.filename}-${index}`"
+              class="overflow-hidden rounded-xl border border-slate-200"
+              :data-testid="`pr-file-row-${index}`"
+            >
+              <div class="flex flex-wrap items-center gap-2 bg-slate-50 px-3 py-2">
+                <button
+                  type="button"
+                  class="flex h-6 w-6 flex-none items-center justify-center rounded-md text-slate-600 hover:bg-slate-200"
+                  :aria-expanded="!collapsedFiles.has(file.filename)"
+                  :aria-label="`${collapsedFiles.has(file.filename) ? 'Expand' : 'Collapse'} diff for ${file.filename}`"
+                  :data-testid="`pr-file-toggle-${index}`"
+                  @click="toggleCollapsed(file.filename)"
+                >
+                  <AppIcon :name="collapsedFiles.has(file.filename) ? 'chevronRight' : 'chevronDown'" :size="14" />
+                </button>
+                <span class="badge pr-badge-muted">{{ file.status || 'modified' }}</span>
+                <div class="min-w-0 flex-1">
+                  <p class="truncate font-mono text-xs text-slate-800">{{ file.filename }}</p>
+                  <p v-if="file.previous_filename" class="truncate text-[10px] text-slate-500">Renamed from {{ file.previous_filename }}</p>
+                </div>
+                <span class="text-[11px] font-semibold text-emerald-700">+{{ file.additions }}</span>
+                <span class="text-[11px] font-semibold text-red-700">-{{ file.deletions }}</span>
+                <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100">
+                  <input
+                    type="checkbox"
+                    class="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
+                    :checked="viewedFiles.has(file.filename)"
+                    :data-testid="`pr-file-viewed-${index}`"
+                    @change="toggleViewed(file.filename)"
+                  />
+                  Viewed
+                </label>
+              </div>
+              <div v-if="!collapsedFiles.has(file.filename)">
+                <template v-if="parsedFor(file).hunks.length">
+                  <div
+                    v-for="(hunk, hunkIndex) in parsedFor(file).hunks"
+                    :key="`${file.filename}-hunk-${hunkIndex}`"
+                    class="overflow-x-auto border-t border-slate-200"
+                    tabindex="0"
+                  >
+                    <div class="bg-slate-100 px-3 py-1 font-mono text-[11px] text-slate-600">{{ hunk.header }}</div>
+                    <template v-if="diffMode === 'unified'">
+                      <div
+                        v-for="(line, lineIndex) in hunk.lines"
+                        :key="`${file.filename}-u-${hunkIndex}-${lineIndex}`"
+                        class="grid min-w-[560px] grid-cols-[3rem_3rem_1.5rem_1fr] font-mono text-[11px] leading-5"
+                        :class="unifiedRowClass(line.kind)"
+                      >
+                        <span class="select-none px-1 text-right text-slate-600">{{ line.oldNumber ?? '' }}</span>
+                        <span class="select-none px-1 text-right text-slate-600">{{ line.newNumber ?? '' }}</span>
+                        <span
+                          class="select-none text-center font-semibold"
+                          :class="line.kind === 'add' ? 'text-emerald-700' : line.kind === 'del' ? 'text-red-700' : 'text-slate-500'"
+                        >{{ markerFor(line.kind) }}</span>
+                        <pre class="whitespace-pre-wrap break-all px-2 font-mono text-slate-800">{{ line.text || ' ' }}</pre>
+                      </div>
+                    </template>
+                    <template v-else>
+                      <div
+                        v-for="(row, rowIndex) in splitDiffRows(hunk)"
+                        :key="`${file.filename}-s-${hunkIndex}-${rowIndex}`"
+                        class="grid min-w-[760px] grid-cols-2 border-t border-slate-100 font-mono text-[11px] leading-5"
+                      >
+                        <div
+                          class="grid grid-cols-[3rem_1.25rem_1fr] border-r border-slate-200"
+                          :class="row.left ? unifiedRowClass(row.left.kind) : 'bg-slate-50'"
+                        >
+                          <span class="select-none px-1 text-right text-slate-600">{{ row.left?.oldNumber ?? '' }}</span>
+                          <span class="select-none text-center font-semibold" :class="row.left?.kind === 'del' ? 'text-red-700' : 'text-slate-500'">{{ row.left ? markerFor(row.left.kind) : '' }}</span>
+                          <pre class="whitespace-pre-wrap break-all px-2 font-mono text-slate-800">{{ row.left ? (row.left.text || ' ') : '' }}</pre>
+                        </div>
+                        <div class="grid grid-cols-[3rem_1.25rem_1fr]" :class="row.right ? unifiedRowClass(row.right.kind) : 'bg-slate-50'">
+                          <span class="select-none px-1 text-right text-slate-600">{{ row.right?.newNumber ?? '' }}</span>
+                          <span class="select-none text-center font-semibold" :class="row.right?.kind === 'add' ? 'text-emerald-700' : 'text-slate-500'">{{ row.right ? markerFor(row.right.kind) : '' }}</span>
+                          <pre class="whitespace-pre-wrap break-all px-2 font-mono text-slate-800">{{ row.right ? (row.right.text || ' ') : '' }}</pre>
+                        </div>
+                      </div>
+                    </template>
+                  </div>
+                </template>
+                <p v-else-if="file.binary || parsedFor(file).binary" class="px-3 py-3 text-xs text-slate-600">
+                  Binary file — no textual diff available.
+                </p>
+                <pre v-else-if="file.patch" class="max-h-72 overflow-auto border-t border-slate-200 bg-slate-950 px-3 py-3 font-mono text-[11px] leading-5 text-slate-100" tabindex="0"><code>{{ file.patch }}</code></pre>
+                <p v-else class="px-3 py-3 text-xs text-slate-500">No textual diff available.</p>
+              </div>
+            </article>
+          </div>
+          <div v-else class="p-4">
+            <EmptyState compact title="No changed files" />
+          </div>
+          <div v-if="filesHasMore" class="mt-3 text-center">
+            <button type="button" class="btn-secondary text-xs" :disabled="filesLoading" data-testid="pr-files-more" @click="loadMoreFiles">
+              <AppIcon v-if="filesLoading" name="loader" :size="13" class="animate-spin" />
+              Load more files
+            </button>
+          </div>
+        </template>
+      </section>
+    </template>
+
+    <BaseModal v-model="logOpen" :title="logTitle" max-width="lg">
+      <div v-if="logLoading" class="pr-loading" role="status">
+        <AppIcon name="loader" :size="16" class="animate-spin" />
+        Loading job log…
+      </div>
+      <div v-else-if="logError" class="pr-alert" role="alert">
+        {{ logError }}
+      </div>
+      <pre
+        v-else
+        class="max-h-[60vh] overflow-auto rounded-xl bg-slate-950 p-3 font-mono text-[11px] leading-5 text-slate-100"
+        tabindex="0"
+        data-testid="pr-log-content"
+      ><code>{{ logText || 'No log output was returned for this job.' }}</code></pre>
+      <template #footer>
+        <button type="button" class="btn-secondary" @click="logOpen = false">Close</button>
+      </template>
+    </BaseModal>
+  </div>
+</template>

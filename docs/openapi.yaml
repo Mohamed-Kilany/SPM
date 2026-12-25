@@ -1868,6 +1868,37 @@ paths:
           required: true
           schema: {type: string}
   /api/v1/projects/{id}/pull-requests:
+    get:
+      tags: ["Code"]
+      summary: "List pull requests"
+      operationId: get_api_v1_projects_id_pull_requests
+      x-spm-auth: project-read
+      x-spm-capability: code.read
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PullRequestList'
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      parameters:
+        - {name: repository_id, in: query, schema: {type: string, format: uuid}, description: Restrict to one repository; omit to serve the synchronized project cache}
+        - {name: state, in: query, schema: {type: string, enum: [all, open, closed, merged, draft], default: all}}
+        - {name: author, in: query, schema: {type: string}, description: Case-insensitive author login filter}
+        - {name: reviewer, in: query, schema: {type: string}, description: Case-insensitive requested or submitted reviewer login filter}
+        - {name: label, in: query, schema: {type: string}, description: Case-insensitive label name filter}
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
     post:
       tags: ["Code"]
       summary: "Create a pull request"
@@ -1900,6 +1931,34 @@ paths:
           required: true
           schema: {type: string}
   /api/v1/projects/{id}/pull-requests/{prId}:
+    get:
+      tags: ["Code"]
+      summary: "Get a pull request"
+      operationId: get_api_v1_projects_id_pull_requests_prId
+      x-spm-auth: project-read
+      x-spm-capability: code.read
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PullRequestDetail'
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "prId"
+          in: path
+          required: true
+          schema: {type: string}
     put:
       tags: ["Code"]
       summary: "Update a pull request"
@@ -1934,10 +1993,109 @@ paths:
           in: path
           required: true
           schema: {type: string}
+  /api/v1/projects/{id}/pull-requests/{prId}/checks:
+    get:
+      tags: ["Code"]
+      summary: "Get pull request checks"
+      operationId: get_api_v1_projects_id_pull_requests_prId_checks
+      x-spm-auth: project-read
+      x-spm-capability: code.read
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PullRequestCheckList'
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "prId"
+          in: path
+          required: true
+          schema: {type: string}
+  /api/v1/projects/{id}/pull-requests/{prId}/checks/{jobId}/logs:
+    get:
+      tags: ["Code"]
+      summary: "Get check job logs"
+      operationId: get_api_v1_projects_id_pull_requests_prId_checks_jobId_logs
+      x-spm-auth: project-read
+      x-spm-capability: code.read
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            text/plain:
+              schema: {type: string}
+          headers:
+            Cache-Control:
+              description: Provider logs are never cached.
+              schema: {type: string}
+            X-Content-Type-Options:
+              description: Always nosniff.
+              schema: {type: string}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "prId"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "jobId"
+          in: path
+          required: true
+          schema: {type: string}
+  /api/v1/projects/{id}/pull-requests/{prId}/commits:
+    get:
+      tags: ["Code"]
+      summary: "List pull request commits"
+      operationId: get_api_v1_projects_id_pull_requests_prId_commits
+      x-spm-auth: project-read
+      x-spm-capability: code.read
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PullRequestCommitList'
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      parameters:
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 30}}
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "prId"
+          in: path
+          required: true
+          schema: {type: string}
   /api/v1/projects/{id}/pull-requests/{prId}/files:
     get:
       tags: ["Code"]
-      summary: "Get file"
+      summary: "List pull request files"
       operationId: get_api_v1_projects_id_pull_requests_prId_files
       x-spm-auth: project-read
       x-spm-capability: code.read
@@ -1948,12 +2106,15 @@ paths:
           description: OK
           content:
             application/json:
-              schema: {type: object, additionalProperties: true}
+              schema:
+                $ref: '#/components/schemas/PullRequestFileList'
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
       parameters:
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
         - name: "id"
           in: path
           required: true
@@ -6490,3 +6651,238 @@ components:
         path: {type: string}
         sha: {type: string}
         size: {type: integer, format: int64}
+    PullRequest:
+      type: object
+      required: [id, repository_id, number, title, author, status, review_status, target_branch, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        repository_id: {type: string, format: uuid}
+        work_item_id: {type: [string, "null"], format: uuid}
+        number: {type: integer, minimum: 1}
+        title: {type: string}
+        description: {type: string}
+        source_branch_id: {type: [string, "null"], format: uuid}
+        source_branch: {type: string}
+        target_branch: {type: string}
+        author: {type: string}
+        status: {type: string, enum: [open, draft, closed, merged]}
+        review_status: {type: string, enum: [pending, approved, changes_requested]}
+        merge_commit_sha: {type: string}
+        labels:
+          type: array
+          items:
+            $ref: '#/components/schemas/PullRequestLabel'
+        requested_reviewers:
+          type: array
+          items: {type: string}
+        head_sha: {type: string}
+        base_sha: {type: string}
+        html_url: {type: string}
+        additions: {type: integer, minimum: 0}
+        deletions: {type: integer, minimum: 0}
+        changed_files: {type: integer, minimum: 0}
+        comments_count: {type: integer, minimum: 0}
+        draft: {type: boolean}
+        mergeable: {type: boolean}
+        closed_at: {type: [string, "null"], format: date-time}
+        merged_by: {type: string}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        merged_at: {type: [string, "null"], format: date-time}
+    PullRequestCheck:
+      type: object
+      required: [id, kind, name, context, status, required, required_known, duration_ms, commit_sha, steps]
+      properties:
+        id: {type: string}
+        kind: {type: string, enum: [job, run, status, required]}
+        name: {type: string}
+        context: {type: string}
+        workflow: {type: string}
+        job_name: {type: string}
+        event: {type: string}
+        status: {type: string, enum: [success, failure, cancelled, timed_out, skipped, neutral, warning, pending, queued, running, missing]}
+        conclusion: {type: string}
+        required: {type: boolean}
+        required_known: {type: boolean}
+        duration_ms: {type: integer, format: int64, minimum: 0}
+        failure_reason: {type: string}
+        description: {type: string}
+        logs_url: {type: string, description: SPM proxy URL for job logs; provider tokens are never exposed.}
+        provider_url: {type: string}
+        commit_sha: {type: string}
+        build_id: {type: string, format: uuid}
+        job_id: {type: string, format: uuid}
+        external_id: {type: string}
+        attempt: {type: integer}
+        started_at: {type: [string, "null"], format: date-time}
+        completed_at: {type: [string, "null"], format: date-time}
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/PullRequestCheckStep'
+    PullRequestCheckList:
+      type: object
+      required: [pull_request_id, number, head_sha, base_branch, checks, required_contexts, required_known, warnings, source]
+      properties:
+        pull_request_id: {type: string, format: uuid}
+        number: {type: integer}
+        head_sha: {type: string}
+        base_branch: {type: string}
+        checks:
+          type: array
+          items:
+            $ref: '#/components/schemas/PullRequestCheck'
+        required_contexts:
+          type: array
+          items: {type: string}
+        required_known: {type: boolean}
+        warnings:
+          type: array
+          items: {type: string}
+        source: {type: string, enum: [provider, local]}
+    PullRequestCheckStep:
+      type: object
+      required: [number, name, status]
+      properties:
+        number: {type: integer}
+        name: {type: string}
+        status: {type: string, enum: [success, failure, cancelled, timed_out, skipped, neutral, warning, pending, queued, running, missing]}
+        conclusion: {type: string}
+        duration_ms: {type: integer, format: int64, minimum: 0}
+    PullRequestCommit:
+      type: object
+      required: [sha, message]
+      properties:
+        sha: {type: string}
+        message: {type: string}
+        author_name: {type: string}
+        author_email: {type: string}
+        author_login: {type: string}
+        committed_at: {type: string, format: date-time}
+        html_url: {type: string}
+        files_count: {type: integer, minimum: 0}
+        additions: {type: integer, minimum: 0}
+        deletions: {type: integer, minimum: 0}
+    PullRequestCommitList:
+      type: object
+      required: [number, commits, page, limit, has_more]
+      properties:
+        number: {type: integer}
+        commits:
+          type: array
+          items:
+            $ref: '#/components/schemas/PullRequestCommit'
+        page: {type: integer, minimum: 1}
+        limit: {type: integer, minimum: 1, maximum: 100}
+        has_more: {type: boolean}
+    PullRequestDetail:
+      type: object
+      required: [pull_request, timeline, available_labels, warnings, source]
+      properties:
+        pull_request:
+          $ref: '#/components/schemas/PullRequest'
+        timeline:
+          type: array
+          items:
+            $ref: '#/components/schemas/PullRequestTimelineEvent'
+        available_labels:
+          type: array
+          items:
+            $ref: '#/components/schemas/PullRequestLabel'
+        warnings:
+          type: array
+          items: {type: string}
+        source: {type: string, enum: [provider, cache]}
+    PullRequestFile:
+      type: object
+      required: [filename, status, additions, deletions, changes, patch, binary]
+      properties:
+        filename: {type: string}
+        previous_filename: {type: string}
+        status: {type: string}
+        additions: {type: integer, minimum: 0}
+        deletions: {type: integer, minimum: 0}
+        changes: {type: integer, minimum: 0}
+        patch: {type: string}
+        binary: {type: boolean}
+    PullRequestFileList:
+      type: object
+      required: [number, files, page, limit, has_more, patch_limited, warnings]
+      properties:
+        number: {type: integer}
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/PullRequestFile'
+        page: {type: integer, minimum: 1}
+        limit: {type: integer, minimum: 1, maximum: 100}
+        has_more: {type: boolean}
+        patch_limited: {type: boolean, description: True when the provider diff exceeded the 2 MiB browser patch bound.}
+        warnings:
+          type: array
+          items: {type: string}
+    PullRequestLabel:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: integer, format: int64}
+        name: {type: string}
+        color: {type: string}
+        description: {type: string}
+    PullRequestList:
+      type: object
+      required: [pull_requests, page, limit, has_more, source, warnings, available_labels, filters]
+      properties:
+        pull_requests:
+          type: array
+          items:
+            $ref: '#/components/schemas/PullRequest'
+        page: {type: integer, minimum: 1}
+        limit: {type: integer, minimum: 1, maximum: 100}
+        has_more: {type: boolean}
+        source: {type: string, enum: [provider, cache]}
+        warnings:
+          type: array
+          items: {type: string}
+        available_labels:
+          type: array
+          items:
+            $ref: '#/components/schemas/PullRequestLabel'
+        filters:
+          type: object
+          properties:
+            state: {type: string}
+            author: {type: string}
+            reviewer: {type: string}
+            label: {type: string}
+    PullRequestTimelineEvent:
+      type: object
+      required: [id, type, actor, actor_name, created_at]
+      properties:
+        id: {type: string}
+        type: {type: string, description: normalized event type such as opened, commented: '', reviewed: '', review_comment: '', commits_pushed: '', labeled: '', review_requested: '', renamed: '', retargeted: '', merged: '', closed or reopened: ''}
+        actor: {type: string}
+        actor_name: {type: string}
+        body: {type: string}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        commit_sha: {type: string}
+        path: {type: string}
+        line: {type: integer}
+        diff_hunk: {type: string}
+        review_id: {type: integer, format: int64}
+        review_state: {type: string}
+        review_comment_count: {type: integer}
+        label: {type: string}
+        label_color: {type: string}
+        old_title: {type: string}
+        new_title: {type: string}
+        old_ref: {type: string}
+        new_ref: {type: string}
+        assignee: {type: string}
+        assignee_team: {type: string}
+        removed_assignee: {type: boolean}
+        ref_issue_number: {type: integer}
+        ref_issue_title: {type: string}
+        ref_action: {type: string}
+        html_url: {type: string}

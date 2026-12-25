@@ -924,6 +924,229 @@ properties:
     items:
       $ref: '#/components/schemas/RepositoryBlameLine'
   partial: { type: boolean, description: True when the bounded history window or diff size prevented complete attribution. }`,
+	"PullRequestLabel": `type: object
+required: [id, name]
+properties:
+  id: { type: integer, format: int64 }
+  name: { type: string }
+  color: { type: string }
+  description: { type: string }`,
+	"PullRequest": `type: object
+required: [id, repository_id, number, title, author, status, review_status, target_branch, created_at, updated_at]
+properties:
+  id: { type: string, format: uuid }
+  repository_id: { type: string, format: uuid }
+  work_item_id: { type: [string, "null"], format: uuid }
+  number: { type: integer, minimum: 1 }
+  title: { type: string }
+  description: { type: string }
+  source_branch_id: { type: [string, "null"], format: uuid }
+  source_branch: { type: string }
+  target_branch: { type: string }
+  author: { type: string }
+  status: { type: string, enum: [open, draft, closed, merged] }
+  review_status: { type: string, enum: [pending, approved, changes_requested] }
+  merge_commit_sha: { type: string }
+  labels:
+    type: array
+    items:
+      $ref: '#/components/schemas/PullRequestLabel'
+  requested_reviewers:
+    type: array
+    items: { type: string }
+  head_sha: { type: string }
+  base_sha: { type: string }
+  html_url: { type: string }
+  additions: { type: integer, minimum: 0 }
+  deletions: { type: integer, minimum: 0 }
+  changed_files: { type: integer, minimum: 0 }
+  comments_count: { type: integer, minimum: 0 }
+  draft: { type: boolean }
+  mergeable: { type: boolean }
+  closed_at: { type: [string, "null"], format: date-time }
+  merged_by: { type: string }
+  created_at: { type: string, format: date-time }
+  updated_at: { type: string, format: date-time }
+  merged_at: { type: [string, "null"], format: date-time }`,
+	"PullRequestList": `type: object
+required: [pull_requests, page, limit, has_more, source, warnings, available_labels, filters]
+properties:
+  pull_requests:
+    type: array
+    items:
+      $ref: '#/components/schemas/PullRequest'
+  page: { type: integer, minimum: 1 }
+  limit: { type: integer, minimum: 1, maximum: 100 }
+  has_more: { type: boolean }
+  source: { type: string, enum: [provider, cache] }
+  warnings:
+    type: array
+    items: { type: string }
+  available_labels:
+    type: array
+    items:
+      $ref: '#/components/schemas/PullRequestLabel'
+  filters:
+    type: object
+    properties:
+      state: { type: string }
+      author: { type: string }
+      reviewer: { type: string }
+      label: { type: string }`,
+	"PullRequestTimelineEvent": `type: object
+required: [id, type, actor, actor_name, created_at]
+properties:
+  id: { type: string }
+  type: { type: string, description: normalized event type such as opened, commented, reviewed, review_comment, commits_pushed, labeled, review_requested, renamed, retargeted, merged, closed or reopened }
+  actor: { type: string }
+  actor_name: { type: string }
+  body: { type: string }
+  created_at: { type: string, format: date-time }
+  updated_at: { type: string, format: date-time }
+  commit_sha: { type: string }
+  path: { type: string }
+  line: { type: integer }
+  diff_hunk: { type: string }
+  review_id: { type: integer, format: int64 }
+  review_state: { type: string }
+  review_comment_count: { type: integer }
+  label: { type: string }
+  label_color: { type: string }
+  old_title: { type: string }
+  new_title: { type: string }
+  old_ref: { type: string }
+  new_ref: { type: string }
+  assignee: { type: string }
+  assignee_team: { type: string }
+  removed_assignee: { type: boolean }
+  ref_issue_number: { type: integer }
+  ref_issue_title: { type: string }
+  ref_action: { type: string }
+  html_url: { type: string }`,
+	"PullRequestDetail": `type: object
+required: [pull_request, timeline, available_labels, warnings, source]
+properties:
+  pull_request:
+    $ref: '#/components/schemas/PullRequest'
+  timeline:
+    type: array
+    items:
+      $ref: '#/components/schemas/PullRequestTimelineEvent'
+  available_labels:
+    type: array
+    items:
+      $ref: '#/components/schemas/PullRequestLabel'
+  warnings:
+    type: array
+    items: { type: string }
+  source: { type: string, enum: [provider, cache] }`,
+	"PullRequestCommit": `type: object
+required: [sha, message]
+properties:
+  sha: { type: string }
+  message: { type: string }
+  author_name: { type: string }
+  author_email: { type: string }
+  author_login: { type: string }
+  committed_at: { type: string, format: date-time }
+  html_url: { type: string }
+  files_count: { type: integer, minimum: 0 }
+  additions: { type: integer, minimum: 0 }
+  deletions: { type: integer, minimum: 0 }`,
+	"PullRequestCommitList": `type: object
+required: [number, commits, page, limit, has_more]
+properties:
+  number: { type: integer }
+  commits:
+    type: array
+    items:
+      $ref: '#/components/schemas/PullRequestCommit'
+  page: { type: integer, minimum: 1 }
+  limit: { type: integer, minimum: 1, maximum: 100 }
+  has_more: { type: boolean }`,
+	"PullRequestCheckStep": `type: object
+required: [number, name, status]
+properties:
+  number: { type: integer }
+  name: { type: string }
+  status: { type: string, enum: [success, failure, cancelled, timed_out, skipped, neutral, warning, pending, queued, running, missing] }
+  conclusion: { type: string }
+  duration_ms: { type: integer, format: int64, minimum: 0 }`,
+	"PullRequestCheck": `type: object
+required: [id, kind, name, context, status, required, required_known, duration_ms, commit_sha, steps]
+properties:
+  id: { type: string }
+  kind: { type: string, enum: [job, run, status, required] }
+  name: { type: string }
+  context: { type: string }
+  workflow: { type: string }
+  job_name: { type: string }
+  event: { type: string }
+  status: { type: string, enum: [success, failure, cancelled, timed_out, skipped, neutral, warning, pending, queued, running, missing] }
+  conclusion: { type: string }
+  required: { type: boolean }
+  required_known: { type: boolean }
+  duration_ms: { type: integer, format: int64, minimum: 0 }
+  failure_reason: { type: string }
+  description: { type: string }
+  logs_url: { type: string, description: SPM proxy URL for job logs; provider tokens are never exposed. }
+  provider_url: { type: string }
+  commit_sha: { type: string }
+  build_id: { type: string, format: uuid }
+  job_id: { type: string, format: uuid }
+  external_id: { type: string }
+  attempt: { type: integer }
+  started_at: { type: [string, "null"], format: date-time }
+  completed_at: { type: [string, "null"], format: date-time }
+  steps:
+    type: array
+    items:
+      $ref: '#/components/schemas/PullRequestCheckStep'`,
+	"PullRequestCheckList": `type: object
+required: [pull_request_id, number, head_sha, base_branch, checks, required_contexts, required_known, warnings, source]
+properties:
+  pull_request_id: { type: string, format: uuid }
+  number: { type: integer }
+  head_sha: { type: string }
+  base_branch: { type: string }
+  checks:
+    type: array
+    items:
+      $ref: '#/components/schemas/PullRequestCheck'
+  required_contexts:
+    type: array
+    items: { type: string }
+  required_known: { type: boolean }
+  warnings:
+    type: array
+    items: { type: string }
+  source: { type: string, enum: [provider, local] }`,
+	"PullRequestFile": `type: object
+required: [filename, status, additions, deletions, changes, patch, binary]
+properties:
+  filename: { type: string }
+  previous_filename: { type: string }
+  status: { type: string }
+  additions: { type: integer, minimum: 0 }
+  deletions: { type: integer, minimum: 0 }
+  changes: { type: integer, minimum: 0 }
+  patch: { type: string }
+  binary: { type: boolean }`,
+	"PullRequestFileList": `type: object
+required: [number, files, page, limit, has_more, patch_limited, warnings]
+properties:
+  number: { type: integer }
+  files:
+    type: array
+    items:
+      $ref: '#/components/schemas/PullRequestFile'
+  page: { type: integer, minimum: 1 }
+  limit: { type: integer, minimum: 1, maximum: 100 }
+  has_more: { type: boolean }
+  patch_limited: { type: boolean, description: True when the provider diff exceeded the 2 MiB browser patch bound. }
+  warnings:
+    type: array
+    items: { type: string }`,
 	"WebhookTokenRotationInput": `type: object
 properties:
   overlap_seconds:
@@ -1633,6 +1856,8 @@ func operationYAML(route server.Route, openAPIPath string) string {
 			b.WriteString("    content:\n      application/octet-stream:\n        schema:\n          type: string\n          format: binary\n    headers:\n      Content-Disposition:\n        description: Attachment filename.\n        schema: { type: string }\n      ETag:\n        description: SHA-256 checksum of the stored bytes.\n        schema: { type: string }\n")
 		} else if isRepositoryRawDownload(route.Method, openAPIPath) {
 			b.WriteString("    content:\n      application/octet-stream:\n        schema:\n          type: string\n          format: binary\n    headers:\n      Content-Disposition:\n        description: Attachment filename.\n        schema: { type: string }\n")
+		} else if strings.HasSuffix(openAPIPath, "/checks/{jobId}/logs") {
+			b.WriteString("    content:\n      text/plain:\n        schema: { type: string }\n    headers:\n      Cache-Control:\n        description: Provider logs are never cached.\n        schema: { type: string }\n      X-Content-Type-Options:\n        description: Always nosniff.\n        schema: { type: string }\n")
 		} else if strings.HasSuffix(openAPIPath, "/admin/audit/export") {
 			b.WriteString("    content:\n      text/csv:\n        schema: { type: string }\n      application/json:\n        schema:\n          type: array\n          items:\n            $ref: '#/components/schemas/AuditEvent'\n")
 		} else if schema := successSchema(route.Method, openAPIPath); schema != "" {
@@ -1906,6 +2131,23 @@ func repositoryQueryParameters(method, path string) string {
 			"  - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 30}}\n"
 	case strings.HasSuffix(path, "/repositories/{repoId}/branches"),
 		strings.HasSuffix(path, "/repositories/{repoId}/tags"):
+		return "parameters:\n" +
+			"  - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}\n" +
+			"  - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}\n"
+	case strings.HasSuffix(path, "/pull-requests"):
+		return "parameters:\n" +
+			"  - {name: repository_id, in: query, schema: {type: string, format: uuid}, description: Restrict to one repository; omit to serve the synchronized project cache}\n" +
+			"  - {name: state, in: query, schema: {type: string, enum: [all, open, closed, merged, draft], default: all}}\n" +
+			"  - {name: author, in: query, schema: {type: string}, description: Case-insensitive author login filter}\n" +
+			"  - {name: reviewer, in: query, schema: {type: string}, description: Case-insensitive requested or submitted reviewer login filter}\n" +
+			"  - {name: label, in: query, schema: {type: string}, description: Case-insensitive label name filter}\n" +
+			"  - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}\n" +
+			"  - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}\n"
+	case strings.Contains(path, "/pull-requests/{prId}/commits"):
+		return "parameters:\n" +
+			"  - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}\n" +
+			"  - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 30}}\n"
+	case strings.HasSuffix(path, "/pull-requests/{prId}/files"):
 		return "parameters:\n" +
 			"  - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}\n" +
 			"  - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}\n"
@@ -2190,6 +2432,18 @@ func successSchema(method, path string) string {
 		return "RepositoryBranchPage"
 	case strings.HasSuffix(path, "/repositories") && strings.EqualFold(method, "GET"):
 		return "RepositoryList"
+	case strings.HasSuffix(path, "/checks/{jobId}/logs"):
+		return ""
+	case strings.HasSuffix(path, "/pull-requests/{prId}/files"):
+		return "PullRequestFileList"
+	case strings.HasSuffix(path, "/pull-requests/{prId}/commits"):
+		return "PullRequestCommitList"
+	case strings.HasSuffix(path, "/pull-requests/{prId}/checks"):
+		return "PullRequestCheckList"
+	case strings.HasSuffix(path, "/pull-requests/{prId}") && strings.EqualFold(method, "GET"):
+		return "PullRequestDetail"
+	case strings.HasSuffix(path, "/pull-requests") && strings.EqualFold(method, "GET"):
+		return "PullRequestList"
 	case strings.HasSuffix(path, "/sprints/{sprintId}/metrics"):
 		return "SprintMetrics"
 	case strings.HasSuffix(path, "/sprints/{sprintId}/close-preview"):
@@ -2400,6 +2654,12 @@ var summaryOverrides = map[string]string{
 	"GET /api/v1/projects/{id}/ai/search":                                                           "Search with AI",
 	"POST /api/v1/projects/{id}/ai/ask":                                                             "Ask a question",
 	"GET /api/v1/projects/{id}/ai/insights":                                                         "Get AI insights",
+	"GET /api/v1/projects/{id}/pull-requests":                                                       "List pull requests",
+	"GET /api/v1/projects/{id}/pull-requests/{prId}":                                                "Get a pull request",
+	"GET /api/v1/projects/{id}/pull-requests/{prId}/commits":                                        "List pull request commits",
+	"GET /api/v1/projects/{id}/pull-requests/{prId}/checks":                                         "Get pull request checks",
+	"GET /api/v1/projects/{id}/pull-requests/{prId}/checks/{jobId}/logs":                            "Get check job logs",
+	"GET /api/v1/projects/{id}/pull-requests/{prId}/files":                                          "List pull request files",
 	"POST /api/v1/projects/{id}/pull-requests/{prId}/merge":                                         "Merge a pull request",
 	"POST /api/v1/projects/{id}/repositories/{repoId}/provision":                                    "Provision a repository",
 	"POST /api/v1/projects/{id}/repositories/{repoId}/sync":                                         "Synchronize a repository from Gitea",

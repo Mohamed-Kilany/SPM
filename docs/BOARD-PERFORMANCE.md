@@ -196,14 +196,18 @@ Current measured values on the reference branch:
 
 | Asset | Measured | Budget | Headroom |
 |---|---|---|---|
-| JavaScript, all chunks | 199.6 KiB | 224.6 KiB (230,000 B) | 25.0 KiB |
-| CSS, all chunks | 11.3 KiB | 15.6 KiB (16,000 B) | 4.3 KiB |
-| Largest chunk (`ProjectWorkspaceView`) | 103.3 KiB | 122.1 KiB (125,000 B) | 18.8 KiB |
+| JavaScript, all chunks | 224.2 KiB (229,631 B) | 224.6 KiB (230,000 B) | 0.4 KiB |
+| CSS, all chunks | 11.6 KiB (11,910 B) | 15.6 KiB (16,000 B) | 4.0 KiB |
+| Largest chunk (`ProjectWorkspaceView`) | 112.3 KiB (115,024 B) | 122.1 KiB (125,000 B) | 9.7 KiB |
 
 The largest chunk is the workspace view, which contains the board, planning,
-test lab, delivery and reports tabs in one lazy route chunk. Splitting it
-further is a future option if the budget tightens; the board itself is not a
-separate route.
+test lab, delivery and reports tabs in one lazy route chunk. The pull request
+list/detail/checks/files view is a separate lazy chunk
+(`WorkspacePullRequests`, ~11.1 KiB gzip) loaded only when the Pull requests tab
+opens, and `ui/vite.config.ts` disables Vite's legacy modulepreload polyfill so
+the total JavaScript budget stays within 230,000 bytes. Splitting the remaining
+workspace tabs is a future option if the budget tightens; the board itself is
+not a separate route.
 
 Run the analysis locally with:
 

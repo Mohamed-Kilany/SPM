@@ -34,7 +34,11 @@ import type {
 import type {
   ProjectReport,
   ProjectSettings,
-  PullRequestFile,
+  PullRequestChecksResponse,
+  PullRequestCommitsResponse,
+  PullRequestDetailResponse,
+  PullRequestFileListResponse,
+  PullRequestListResponse,
   ReleaseReadiness,
   ReleaseScopeException,
   RepositoryBlameResponse,
@@ -66,6 +70,11 @@ import type {
 } from '../types/workspace'
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
+
+function pullRequestPath(projectId: string, prId?: string): string {
+  const base = `/api/v1/projects/${encodeURIComponent(projectId)}/pull-requests`
+  return prId ? `${base}/${encodeURIComponent(prId)}` : base
+}
 
 export class ApiError extends Error {
   readonly status: number
@@ -1640,13 +1649,70 @@ export const api = {
     )
   },
 
+  async listPullRequests(
+    projectId: string,
+    params: {
+      repository_id?: string
+      state?: string
+      author?: string
+      reviewer?: string
+      label?: string
+      page?: number
+      limit?: number
+    } = {},
+  ): Promise<PullRequestListResponse> {
+    const query = new URLSearchParams()
+    for (const key of ['repository_id', 'state', 'author', 'reviewer', 'label'] as const) {
+      const value = params[key]
+      if (value) query.set(key, value)
+    }
+    query.set('page', String(params.page ?? 1))
+    query.set('limit', String(params.limit ?? 20))
+    return request<PullRequestListResponse>(`${pullRequestPath(projectId)}?${query}`, { timeoutMs: 60_000 })
+  },
+
+  async getPullRequest(projectId: string, prId: string): Promise<PullRequestDetailResponse> {
+    return request<PullRequestDetailResponse>(pullRequestPath(projectId, prId), { timeoutMs: 60_000 })
+  },
+
+  async getPullRequestCommits(
+    projectId: string,
+    prId: string,
+    page = 1,
+    limit = 30,
+  ): Promise<PullRequestCommitsResponse> {
+    return request<PullRequestCommitsResponse>(
+      `${pullRequestPath(projectId, prId)}/commits?page=${page}&limit=${limit}`,
+    )
+  },
+
+  async getPullRequestChecks(projectId: string, prId: string): Promise<PullRequestChecksResponse> {
+    return request<PullRequestChecksResponse>(`${pullRequestPath(projectId, prId)}/checks`, {
+      timeoutMs: 60_000,
+    })
+  },
+
   async getPullRequestFiles(
     projectId: string,
     prId: string,
-  ): Promise<{ number: number; files: PullRequestFile[] }> {
-    return request<{ number: number; files: PullRequestFile[] }>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/pull-requests/${encodeURIComponent(prId)}/files`,
+    page = 1,
+    limit = 50,
+  ): Promise<PullRequestFileListResponse> {
+    return request<PullRequestFileListResponse>(
+      `${pullRequestPath(projectId, prId)}/files?page=${page}&limit=${limit}`,
+      { timeoutMs: 60_000 },
     )
+  },
+
+  async getPullRequestJobLogs(
+    projectId: string,
+    prId: string,
+    jobId: string,
+  ): Promise<string> {
+    const response = await fetchBinary(
+      `${pullRequestPath(projectId, prId)}/checks/${encodeURIComponent(jobId)}/logs`,
+    )
+    return response.text()
   },
 
   async provisionRepository(
@@ -1667,10 +1733,11 @@ export const api = {
   },
 
   async createPullRequest(projectId: string, payload: unknown): Promise<{ id: string; number: number; html_url: string }> {
-    return request<{ id: string; number: number; html_url: string }>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/pull-requests`,
-      { method: 'POST', body: payload, timeoutMs: 30_000 },
-    )
+    return request<{ id: string; number: number; html_url: string }>(pullRequestPath(projectId), {
+      method: 'POST',
+      body: payload,
+      timeoutMs: 30_000,
+    })
   },
 
   async updatePullRequest(
@@ -1679,14 +1746,14 @@ export const api = {
     payload: unknown,
   ): Promise<{ id: string; status: string; build_id?: string | null }> {
     return request<{ id: string; status: string; build_id?: string | null }>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/pull-requests/${encodeURIComponent(prId)}`,
+      pullRequestPath(projectId, prId),
       { method: 'PUT', body: payload },
     )
   },
 
   async mergePullRequest(projectId: string, prId: string, mergeSHA = ''): Promise<{ id: string; status: string; number: number; build_id?: string | null }> {
     return request<{ id: string; status: string; number: number; build_id?: string | null }>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/pull-requests/${encodeURIComponent(prId)}/merge`,
+      `${pullRequestPath(projectId, prId)}/merge`,
       { method: 'POST', body: { merge_commit_sha: mergeSHA }, timeoutMs: 30_000 },
     )
   },

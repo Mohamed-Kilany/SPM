@@ -1,7 +1,9 @@
 package webhook
 
 import (
+	"encoding/json"
 	"testing"
+	"time"
 
 	"spm-platform/api/internal/cdengine"
 )
@@ -158,5 +160,82 @@ func TestPayloadHelpers(t *testing.T) {
 	}
 	if got := getString(payload, "missing", "value"); got != "" {
 		t.Fatalf("missing getString() = %q", got)
+	}
+}
+
+func TestPullRequestSyncInputCarriesProjection(t *testing.T) {
+	body := `{
+		"action":"closed",
+		"pull_request":{
+			"number":7,"title":"Ship checks","body":"details","state":"closed",
+			"draft":false,"merged":true,"mergeable":false,"merge_commit_sha":"merge123",
+			"html_url":"https://gitea.example/spm/atlas/pulls/7",
+			"labels":[{"id":3,"name":"bug","color":"ff0000","description":"defect"}],
+			"requested_reviewers":[{"login":"grace"},{"login":" "},{"login":"linus"}],
+			"head":{"ref":"feature/ATL-7-checks","sha":"head123"},
+			"base":{"ref":"main","sha":"base123"},
+			"created_at":"2026-12-01T10:00:00Z","closed_at":"2026-12-02T11:30:00Z",
+			"merged_at":"2026-12-02T12:00:00Z","merged_by":{"login":"maintainer"},
+			"additions":42,"deletions":7,"changed_files":5,"comments":3,
+			"user":{"login":"ada"}
+		}
+	}`
+	var payload PullRequestPayload
+	if err := json.Unmarshal([]byte(body), &payload); err != nil {
+		t.Fatalf("unmarshal pull_request payload: %v", err)
+	}
+	updatedAt := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	in := pullRequestSyncInput(payload, updatedAt)
+	if in.Number != 7 || in.Title != "Ship checks" || in.Author != "ada" || in.State != "closed" {
+		t.Fatalf("basic mapping = %#v", in)
+	}
+	if !in.Merged || in.MergeSHA != "merge123" || in.HeadSHA != "head123" || in.BaseSHA != "base123" {
+		t.Fatalf("revision mapping = %#v", in)
+	}
+	if in.HTMLURL != "https://gitea.example/spm/atlas/pulls/7" || in.MergedBy != "maintainer" {
+		t.Fatalf("provider metadata mapping = %#v", in)
+	}
+	if in.CreatedAt.IsZero() || in.ClosedAt == nil || in.MergedAt == nil || !in.MergedAt.Equal(updatedAt) {
+		t.Fatalf("timestamp mapping = %#v", in)
+	}
+	if in.Additions == nil || *in.Additions != 42 || in.Deletions == nil || *in.Deletions != 7 ||
+		in.ChangedFiles == nil || *in.ChangedFiles != 5 || in.Comments == nil || *in.Comments != 3 {
+		t.Fatalf("stats mapping = %#v", in)
+	}
+	if in.Draft == nil || *in.Draft || in.Mergeable == nil || *in.Mergeable {
+		t.Fatalf("boolean mapping = %#v", in)
+	}
+	var labels []prSyncLabel
+	if err := json.Unmarshal(in.LabelsJSON, &labels); err != nil || len(labels) != 1 || labels[0].Name != "bug" {
+		t.Fatalf("labels = %s (%v)", in.LabelsJSON, err)
+	}
+	var reviewers []string
+	if err := json.Unmarshal(in.RequestedReviewersJSON, &reviewers); err != nil ||
+		len(reviewers) != 2 || reviewers[0] != "grace" || reviewers[1] != "linus" {
+		t.Fatalf("reviewers = %s (%v)", in.RequestedReviewersJSON, err)
+	}
+}
+
+func TestPullRequestProjectionStatus(t *testing.T) {
+	draft := true
+	notDraft := false
+	cases := []struct {
+		state  string
+		merged bool
+		draft  *bool
+		want   string
+	}{
+		{"open", false, nil, "open"},
+		{"open", false, &draft, "draft"},
+		{"draft", false, nil, "draft"},
+		{"closed", true, &notDraft, "merged"},
+		{"closed", false, &draft, "closed"},
+		{"", false, nil, ""},
+	}
+	for _, tc := range cases {
+		if got := pullRequestProjectionStatus(tc.state, tc.merged, tc.draft); got != tc.want {
+			t.Errorf("pullRequestProjectionStatus(%q, %v, %v) = %q, want %q",
+				tc.state, tc.merged, tc.draft, got, tc.want)
+		}
 	}
 }

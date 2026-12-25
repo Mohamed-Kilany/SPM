@@ -196,6 +196,11 @@ func Register(r *gin.Engine, h Handlers) {
 		project(http.MethodGet, "/repositories/:repoId/commits", auth.CapCodeRead, h.Workspace.GetRepositoryCommits)
 		project(http.MethodGet, "/repositories/:repoId/branches", auth.CapCodeRead, h.Workspace.GetRepositoryBranches)
 		project(http.MethodGet, "/repositories/:repoId/tags", auth.CapCodeRead, h.Workspace.GetRepositoryTags)
+		project(http.MethodGet, "/pull-requests", auth.CapCodeRead, h.Workspace.ListPullRequests)
+		project(http.MethodGet, "/pull-requests/:prId", auth.CapCodeRead, h.Workspace.GetPullRequest)
+		project(http.MethodGet, "/pull-requests/:prId/commits", auth.CapCodeRead, h.Workspace.GetPullRequestCommits)
+		project(http.MethodGet, "/pull-requests/:prId/checks", auth.CapCodeRead, h.Workspace.GetPullRequestChecks)
+		project(http.MethodGet, "/pull-requests/:prId/checks/:jobId/logs", auth.CapCodeRead, h.Workspace.GetPullRequestJobLogs)
 		project(http.MethodGet, "/pull-requests/:prId/files", auth.CapCodeRead, h.Workspace.GetPullRequestFiles)
 
 		// Project settings and membership.

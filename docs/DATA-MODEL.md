@@ -132,6 +132,15 @@ provider `commit_message` and `protected`; `git_tags` caches provider tags with
 a leading `(repository_id, name)` index. Synchronization semantics and bounds
 are documented in [`REPOSITORY-SYNC.md`](REPOSITORY-SYNC.md).
 
+`pull_requests` stores the read-only provider projection used for filtered
+lists, offline cache fallback and workspace snapshots. Migration `029` adds
+labels and requested reviewers (JSONB arrays), head/base SHAs, source branch,
+provider HTML URL, additions/deletions/changed-file/comment counts, draft and
+mergeable flags, closure time and merge author, plus leading indexes on
+`(repository_id, status, updated_at)`, `(repository_id, author)` and
+`(repository_id, head_sha)`. Gitea remains the source of truth and no column is
+a client-written review or check result; see [`PR-CHECKS.md`](PR-CHECKS.md).
+
 `work_items.parent_id` additionally has a `CHECK (parent_id IS NULL OR parent_id
 <> id)` constraint (`work_items_no_self_parent`) so a direct write cannot create
 a self-cycle. Deeper cycles are rejected by the application hierarchy validation.
