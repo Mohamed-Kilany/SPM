@@ -197,10 +197,7 @@ func (h *Handler) upsertProviderPullRequest(ctx context.Context, projectID uuid.
 	if branchID != nil {
 		sourceID = *branchID
 	}
-	var mergedBy any
-	if strings.TrimSpace(info.MergedBy) != "" {
-		mergedBy = info.MergedBy
-	}
+	mergedBy := strings.TrimSpace(info.MergedBy)
 	var itemText, sourceText, reviewStatusText string
 	err := h.store.DB().QueryRow(ctx, `
 		INSERT INTO pull_requests (
