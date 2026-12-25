@@ -174,12 +174,12 @@ func TestCodeBrowser_TreePaginationBlameHistoryAndGuards(t *testing.T) {
 	handler := workspace.NewHandler(pool, nil)
 	handler.SetGitClient(gitengine.NewWithConfig(provider.URL, "test-token", "org"))
 	router := gin.New()
+	router.GET("/api/v1/projects/:id/repositories/:repoId/tree", handler.GetRepositoryTree)
+	router.GET("/api/v1/projects/:id/repositories/:repoId/blob", handler.GetRepositoryFile)
+	router.GET("/api/v1/projects/:id/repositories/:repoId/blame", handler.GetRepositoryBlame)
+	router.GET("/api/v1/projects/:id/repositories/:repoId/raw", handler.GetRepositoryRaw)
+	router.GET("/api/v1/projects/:id/repositories/:repoId/commits", handler.GetRepositoryCommits)
 	prefix := fmt.Sprintf("/api/v1/projects/%s/repositories/%s", projectID, repoID)
-	router.GET(prefix+"/tree", handler.GetRepositoryTree)
-	router.GET(prefix+"/blob", handler.GetRepositoryFile)
-	router.GET(prefix+"/blame", handler.GetRepositoryBlame)
-	router.GET(prefix+"/raw", handler.GetRepositoryRaw)
-	router.GET(prefix+"/commits", handler.GetRepositoryCommits)
 
 	// 10,000-file directory: bounded pages and server-side filtering.
 	started := time.Now()
