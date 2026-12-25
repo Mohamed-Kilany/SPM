@@ -120,20 +120,20 @@ Full local gates: `powershell -File scripts/verify.ps1` (Docker-based),
 
 ## Current maintenance state (update this section per task)
 
-**Snapshot:** 2026-12-25.
+**Snapshot:** 2026-12-26.
 
-- `master` contains DEL-01 (`630cd9d`), DEL-02 (PR #87, code head `08e32c2`) and
-  COD-01 (PR #93, code head `513d36a`). All are DONE in `TASKS.md`; Phase 5 is
-  4 done / 8 todo and the overall plan is 35 done / 93 todo. Open Dependabot
-  alerts: **1 high** (`klauspost/compress`, fixed by open PR #88). Run
-  `git log -1` for the exact current head.
-- Open PRs are Dependabot #88, #89, #90 and #92; none is part of this task.
-  Next ready cards: **COD-02** (code browser, blame and history, branch
-  `feature/code-browser`) and **COD-03** (PR list/detail/checks, branch
-  `feature/code-prs`, optionally split into 3a/3b); both are unblocked by COD-01.
-  Start COD-02 from `master`; keep highlighting offline and tree/file loading
-  lazy and guarded. `DEL-03` is not ready: it also needs `GOV-03`, which still
-  depends on `COD-03`; `DEL-04` needs DEL-03.
+- `master` contains DEL-01 (`630cd9d`), DEL-02 (PR #87, code head `08e32c2`),
+  COD-01 (PR #93, code head `513d36a`) and COD-02 (PR #95, code head `a14f37c`).
+  All are DONE in `TASKS.md`; Phase 5 is 5 done / 7 todo and the overall plan
+  is 36 done / 92 todo. Open Dependabot alerts: **1 medium**
+  (`postcss-selector-parser`, alert #24), fixed by PR #95 and expected to close
+  when merged; re-check after merge. Run `git log -1` for the exact current head.
+- Next ready cards: **COD-03** (PR list/detail/checks, branch
+  `feature/code-prs`, optionally split into 3a/3b), unblocked by COD-01, and
+  **COD-07** (code search, blame performance and large repositories, branch
+  `feature/code-search`), unblocked by COD-02. Keep code-browser highlighting
+  offline and tree/file loading lazy and guarded. `DEL-03` is not ready: it also
+  needs `GOV-03`, which still depends on `COD-03`; `DEL-04` needs DEL-03.
 - Blocked/deferred: `GOV-03` needs `COD-03`; `COD-04` needs `COD-03` and
   `GOV-03`; `COD-05` needs `COD-04` and `TST-05`; `DEL-03` needs `GOV-03`;
   `DEL-04` needs DEL-03; `QAT-01` is at 22.2% Go coverage versus the 75%/90%
