@@ -31,7 +31,7 @@ evidence.
 
 ## Local development
 
-Prerequisites: Go 1.27.4 (installed automatically by the `go` directive), Node 24, Python 3.12,
+Prerequisites: Go 1.27.5 (installed automatically by the `go` directive), Node 24, Python 3.12,
 and Docker for the Compose stack. The unit-test path does not require Docker.
 
 ```powershell

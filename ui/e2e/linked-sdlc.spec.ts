@@ -27,6 +27,7 @@ function isoDate(offsetDays: number): string {
 const SPRINT_START = isoDate(0)
 const SPRINT_END = isoDate(13)
 const BRANCH_NAME = `feature/e2e-${RUN}-checkout`
+const TAG_NAME = `v1.0.${RUN}`
 const ARGO_APP_FALLBACK = `e2e-${RUN}`
 const CI_WORKFLOW = `name: ci
 on:
@@ -221,6 +222,34 @@ async function putGiteaFile(
   expect(response.ok(), await response.text()).toBeTruthy()
 }
 
+async function createGiteaTag(
+  request: APIRequestContext,
+  repoName: string,
+  tagName: string,
+  target: string,
+  message: string,
+): Promise<void> {
+  const root = envValue('GITEA_ROOT_URL', 'http://localhost:3000')
+  const token = envValue('GITEA_API_TOKEN')
+  const org = envValue('GITEA_ORG', 'spm')
+  expect(token, 'GITEA_API_TOKEN must be configured for the E2E tag').not.toBe('')
+  const headers = { Authorization: `token ${token}` }
+  const branchResponse = await request.get(
+    `${root}/api/v1/repos/${encodeURIComponent(org)}/${encodeURIComponent(repoName)}/branches/${encodeURIComponent(target)}`,
+    { headers },
+  )
+  let sha = ''
+  if (branchResponse.ok()) {
+    const branch = (await branchResponse.json()) as { commit?: { id?: string } }
+    sha = branch.commit?.id ?? ''
+  }
+  const response = await request.post(
+    `${root}/api/v1/repos/${encodeURIComponent(org)}/${encodeURIComponent(repoName)}/tags`,
+    { headers, data: { tag_name: tagName, target: sha || target, message } },
+  )
+  expect(response.ok(), await response.text()).toBeTruthy()
+}
+
 async function createArgoApplication(
   request: APIRequestContext,
   appName: string,
@@ -386,6 +415,7 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
     DEPLOY_MANIFEST,
     `deploy: add Argo CD demo manifest ${RUN}`,
   )
+  await createGiteaTag(request, repoName, TAG_NAME, 'main', `e2e release tag ${RUN}`)
   await expect(page.getByRole('button', { name: /refresh/i })).toHaveCount(0)
   await expect(page.getByText('Live', { exact: true })).toHaveCount(0)
   await expectAccessible(page, 'workspace overview')
@@ -1040,6 +1070,8 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   await expect(page.getByRole('heading', { name: 'Code', exact: true })).toBeVisible()
   const repoPicker = page.getByRole('combobox', { name: 'Repository' })
   await expect(repoPicker.locator('option:checked')).toHaveText(repoName)
+  await page.getByRole('button', { name: 'Sync', exact: true }).click()
+  await expect(page.getByText('Synced', { exact: true })).toBeVisible({ timeout: 30_000 })
   await page.getByRole('button', { name: 'deploy', exact: true }).click()
   await expect(page.getByText('configmap.yaml', { exact: true })).toBeVisible()
   await page.getByText('configmap.yaml', { exact: true }).click()
@@ -1049,6 +1081,10 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   await expect(branchRow).toBeVisible()
   await page.getByRole('button', { name: /^Commits/ }).click()
   await expect(page.getByText(`deploy: add Argo CD demo manifest ${RUN}`)).toBeVisible()
+  await page.getByRole('button', { name: /^Tags/ }).click()
+  const tagRow = page.locator(`[id="code-tag-${TAG_NAME}"]`)
+  await expect(tagRow).toBeVisible()
+  await expect(tagRow).toContainText(`e2e release tag ${RUN}`)
   await page.getByRole('button', { name: /^Pull requests/ }).click()
   await expect(page.getByText(new RegExp(`#\\d+ Implement ${FEATURE_TITLE}`))).toBeVisible()
   await expectAccessible(page, 'code')

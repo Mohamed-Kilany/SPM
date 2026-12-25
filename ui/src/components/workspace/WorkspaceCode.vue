@@ -12,6 +12,8 @@ import { api } from '../../api/client'
 import { formatDateTime, shortId, timeAgo } from '../../lib/format'
 import type {
   GitBranch,
+  GitCommit,
+  GitTag,
   PullRequest,
   PullRequestFile,
   RepositoryBranch,
@@ -30,7 +32,7 @@ const route = useRoute()
 const canWriteCode = computed(() => auth.can(store.projectId, 'code.write'))
 const canMerge = computed(() => auth.can(store.projectId, 'pr.merge'))
 
-type CodeView = 'source' | 'commits' | 'branches' | 'pull-requests'
+type CodeView = 'source' | 'commits' | 'branches' | 'tags' | 'pull-requests'
 const activeView = ref<CodeView>('source')
 
 const selectedRepoId = ref('')
@@ -47,10 +49,23 @@ const fileError = ref('')
 
 const liveBranches = ref<RepositoryBranch[]>([])
 const liveCommits = ref<RepositoryCommit[]>([])
+const liveTags = ref<GitTag[]>([])
 const liveLoading = ref(false)
-const liveError = ref('')
+const branchesError = ref('')
+const commitsError = ref('')
+const tagsError = ref('')
+const branchSource = ref<'provider' | 'cache'>('provider')
+const commitSource = ref<'provider' | 'cache'>('provider')
+const branchPage = ref(1)
+const commitPage = ref(1)
+const tagPage = ref(1)
+const branchesHasMore = ref(false)
+const commitsHasMore = ref(false)
+const tagsHasMore = ref(false)
+const listMoreBusy = ref('')
 
 const provisionBusy = ref(false)
+const syncBusy = ref(false)
 
 const prFilesOpen = ref(false)
 const prFilesLoading = ref(false)
@@ -158,8 +173,67 @@ const views = computed<Array<{ key: CodeView; label: string; count: number }>>((
   { key: 'source', label: 'Source', count: sortedTreeEntries.value.length },
   { key: 'commits', label: 'Commits', count: liveCommits.value.length },
   { key: 'branches', label: 'Branches', count: branchOptions.value.length },
+  { key: 'tags', label: 'Tags', count: liveTags.value.length },
   { key: 'pull-requests', label: 'Pull requests', count: openPullRequests.value },
 ])
+
+function syncStatusLabel(status?: string): string {
+  switch (status) {
+    case 'ok':
+      return 'Synced'
+    case 'missing':
+      return 'Missing in Gitea'
+    case 'renamed':
+      return 'Renamed in Gitea'
+    case 'error':
+      return 'Sync error'
+    case 'never':
+    default:
+      return 'Never synced'
+  }
+}
+
+function syncStatusClass(status?: string): string {
+  switch (status) {
+    case 'ok':
+      return 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+    case 'missing':
+    case 'renamed':
+      return 'bg-amber-50 text-amber-700 ring-amber-200'
+    case 'error':
+      return 'bg-red-50 text-red-700 ring-red-200'
+    default:
+      return 'bg-slate-100 text-slate-600 ring-slate-200'
+  }
+}
+
+function cachedBranchRows(repositoryId: string): RepositoryBranch[] {
+  return store.branches
+    .filter((branch) => branch.repository_id === repositoryId && branch.status !== 'deleted')
+    .map((branch) => ({
+      name: branch.name,
+      commit_sha: branch.head_commit_sha,
+      commit_message: branch.commit_message || '',
+      protected: Boolean(branch.protected),
+      updated_at: branch.updated_at,
+    }))
+}
+
+function cachedCommitRows(repositoryId: string): RepositoryCommit[] {
+  return store.commits
+    .filter((commit) => commit.repository_id === repositoryId)
+    .map((commit: GitCommit) => ({
+      sha: commit.sha,
+      message: commit.message,
+      author_name: commit.author_name,
+      author_email: commit.author_email,
+      committed_at: commit.committed_at,
+    }))
+}
+
+function cachedTagRows(repositoryId: string): GitTag[] {
+  return (store.tags ?? []).filter((tag) => tag.repository_id === repositoryId)
+}
 
 function matchesFeature(workItemId: string | null): boolean {
   if (!featureFilter.value) return true
@@ -242,20 +316,132 @@ async function loadLive(): Promise<void> {
   const repository = selectedRepository.value
   if (!repository) return
   liveLoading.value = true
-  liveError.value = ''
+  branchesError.value = ''
+  commitsError.value = ''
+  tagsError.value = ''
+  branchPage.value = 1
+  commitPage.value = 1
+  tagPage.value = 1
+  const fallbackBranches = cachedBranchRows(repository.id)
+  const fallbackCommits = cachedCommitRows(repository.id)
+  const fallbackTags = cachedTagRows(repository.id)
   try {
-    const [branchResponse, commitResponse] = await Promise.all([
-      api.getRepositoryBranches(store.projectId, repository.id),
+    const [branchResult, commitResult, tagResult] = await Promise.allSettled([
+      api.getRepositoryBranches(store.projectId, repository.id, 1, 50),
       api.getRepositoryCommits(store.projectId, repository.id, effectiveRef.value, 1, 50),
+      api.getRepositoryTags(store.projectId, repository.id, 1, 50),
     ])
-    liveBranches.value = branchResponse.branches
-    liveCommits.value = commitResponse.commits
-  } catch (error) {
-    liveBranches.value = []
-    liveCommits.value = []
-    liveError.value = error instanceof Error ? error.message : 'Failed to load branches and commits'
+    if (branchResult.status === 'fulfilled') {
+      liveBranches.value = branchResult.value.branches
+      branchesHasMore.value = Boolean(branchResult.value.has_more)
+      branchSource.value = branchResult.value.source === 'cache' ? 'cache' : 'provider'
+    } else if (fallbackBranches.length) {
+      liveBranches.value = fallbackBranches
+      branchesHasMore.value = false
+      branchSource.value = 'cache'
+    } else {
+      liveBranches.value = []
+      branchesHasMore.value = false
+      branchSource.value = 'provider'
+      branchesError.value =
+        branchResult.reason instanceof Error ? branchResult.reason.message : 'Failed to load branches'
+    }
+    if (commitResult.status === 'fulfilled') {
+      liveCommits.value = commitResult.value.commits
+      commitsHasMore.value = Boolean(commitResult.value.has_more)
+      commitSource.value = commitResult.value.source === 'cache' ? 'cache' : 'provider'
+    } else if (fallbackCommits.length) {
+      liveCommits.value = fallbackCommits
+      commitsHasMore.value = false
+      commitSource.value = 'cache'
+    } else {
+      liveCommits.value = []
+      commitsHasMore.value = false
+      commitSource.value = 'provider'
+      commitsError.value =
+        commitResult.reason instanceof Error ? commitResult.reason.message : 'Failed to load commits'
+    }
+    if (tagResult.status === 'fulfilled') {
+      liveTags.value = tagResult.value.tags
+      tagsHasMore.value = Boolean(tagResult.value.has_more)
+    } else if (fallbackTags.length) {
+      liveTags.value = fallbackTags
+      tagsHasMore.value = false
+    } else {
+      liveTags.value = []
+      tagsHasMore.value = false
+      tagsError.value = tagResult.reason instanceof Error ? tagResult.reason.message : 'Failed to load tags'
+    }
   } finally {
     liveLoading.value = false
+  }
+}
+
+async function loadMoreCommits(): Promise<void> {
+  const repository = selectedRepository.value
+  if (!repository || listMoreBusy.value) return
+  listMoreBusy.value = 'commits'
+  try {
+    const nextPage = commitPage.value + 1
+    const response = await api.getRepositoryCommits(
+      store.projectId,
+      repository.id,
+      effectiveRef.value,
+      nextPage,
+      50,
+    )
+    const seen = new Set(liveCommits.value.map((commit) => commit.sha))
+    liveCommits.value = [
+      ...liveCommits.value,
+      ...response.commits.filter((commit) => !seen.has(commit.sha)),
+    ]
+    commitPage.value = nextPage
+    commitsHasMore.value = Boolean(response.has_more)
+    commitSource.value = response.source === 'cache' ? 'cache' : 'provider'
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : 'Failed to load more commits', 'Source control')
+  } finally {
+    listMoreBusy.value = ''
+  }
+}
+
+async function loadMoreBranches(): Promise<void> {
+  const repository = selectedRepository.value
+  if (!repository || listMoreBusy.value) return
+  listMoreBusy.value = 'branches'
+  try {
+    const nextPage = branchPage.value + 1
+    const response = await api.getRepositoryBranches(store.projectId, repository.id, nextPage, 50)
+    const seen = new Set(liveBranches.value.map((branch) => branch.name))
+    liveBranches.value = [
+      ...liveBranches.value,
+      ...response.branches.filter((branch) => !seen.has(branch.name)),
+    ]
+    branchPage.value = nextPage
+    branchesHasMore.value = Boolean(response.has_more)
+    branchSource.value = response.source === 'cache' ? 'cache' : 'provider'
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : 'Failed to load more branches', 'Source control')
+  } finally {
+    listMoreBusy.value = ''
+  }
+}
+
+async function loadMoreTags(): Promise<void> {
+  const repository = selectedRepository.value
+  if (!repository || listMoreBusy.value) return
+  listMoreBusy.value = 'tags'
+  try {
+    const nextPage = tagPage.value + 1
+    const response = await api.getRepositoryTags(store.projectId, repository.id, nextPage, 50)
+    const seen = new Set(liveTags.value.map((tag) => tag.id))
+    liveTags.value = [...liveTags.value, ...response.tags.filter((tag) => !seen.has(tag.id))]
+    tagPage.value = nextPage
+    tagsHasMore.value = Boolean(response.has_more)
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : 'Failed to load more tags', 'Source control')
+  } finally {
+    listMoreBusy.value = ''
   }
 }
 
@@ -348,6 +534,30 @@ async function repairRepository(): Promise<void> {
     toast.error(error instanceof Error ? error.message : 'Failed to repair repository', 'Source control')
   } finally {
     provisionBusy.value = false
+  }
+}
+
+async function syncRepository(): Promise<void> {
+  if (!canWriteCode.value) return
+  const repository = selectedRepository.value
+  if (!repository || syncBusy.value) return
+  syncBusy.value = true
+  try {
+    const result = await api.syncRepository(store.projectId, repository.id)
+    await store.refresh()
+    await loadRepository()
+    if (result.sync_status === 'ok') {
+      toast.success(
+        `Repository synchronized from Gitea: ${result.branch_count} branches, ${result.tag_count} tags.`,
+        'Source control',
+      )
+    } else {
+      toast.error(result.last_sync_error || `Repository sync ${result.sync_status}.`, 'Source control')
+    }
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : 'Failed to synchronize repository', 'Source control')
+  } finally {
+    syncBusy.value = false
   }
 }
 
@@ -563,6 +773,11 @@ watch(
           <AppIcon name="refresh" :size="15" :class="{ 'animate-spin': treeLoading }" />
           Refresh
         </button>
+        <button v-if="selectedRepository && canWriteCode" type="button" class="btn-secondary" :disabled="syncBusy" @click="syncRepository">
+          <AppIcon v-if="syncBusy" name="loader" :size="15" class="animate-spin" />
+          <AppIcon v-else name="refresh" :size="15" />
+          {{ syncBusy ? 'Syncing…' : 'Sync' }}
+        </button>
         <button v-if="selectedRepository && canWriteCode" type="button" class="btn-secondary" :disabled="provisionBusy" @click="repairRepository">
           <AppIcon v-if="provisionBusy" name="loader" :size="15" class="animate-spin" />
           <AppIcon v-else name="shield" :size="15" />
@@ -615,10 +830,25 @@ watch(
               </select>
               <span class="badge bg-emerald-50 text-emerald-700 ring-emerald-200">Internal Git</span>
             </div>
-            <p class="mt-1 text-xs text-slate-500">
-              {{ selectedRepository?.provider === 'gitea' ? 'Gitea engine' : selectedRepository?.provider }}
-              · default branch <span class="font-mono">{{ selectedRepository?.default_branch }}</span>
-              <span v-if="selectedRepository?.webhook_url"> · webhook registered</span>
+            <p class="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+              <span>{{ selectedRepository?.provider === 'gitea' ? 'Gitea engine' : selectedRepository?.provider }}</span>
+              <span>· default branch <span class="font-mono">{{ selectedRepository?.default_branch }}</span></span>
+              <span
+                v-if="selectedRepository?.default_branch_protected"
+                class="badge bg-amber-50 text-amber-700 ring-amber-200"
+              >Protected</span>
+              <span class="badge ring-1" :class="syncStatusClass(selectedRepository?.sync_status)">
+                {{ syncStatusLabel(selectedRepository?.sync_status) }}
+              </span>
+              <span v-if="selectedRepository?.last_synced_at">· synced {{ timeAgo(selectedRepository.last_synced_at) }}</span>
+              <span v-else>· never synced</span>
+              <span v-if="selectedRepository?.webhook_url">· webhook registered</span>
+            </p>
+            <p
+              v-if="selectedRepository?.last_sync_error"
+              class="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+            >
+              {{ selectedRepository.last_sync_error }}
             </p>
           </div>
           <label class="flex items-center gap-2 text-xs text-slate-600">
@@ -746,32 +976,51 @@ watch(
             <AppIcon name="loader" :size="16" class="animate-spin" />
             Loading commits…
           </div>
-          <div v-else-if="liveError" class="p-6">
-            <div class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{{ liveError }}</div>
+          <div v-else-if="commitsError && !liveCommits.length" class="p-6">
+            <div class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{{ commitsError }}</div>
           </div>
-          <div v-else-if="liveCommits.length" class="divide-y divide-slate-100">
+          <template v-else>
             <div
-              v-for="commit in liveCommits"
-              :id="`code-commit-${commit.sha}`"
-              :key="commit.sha"
-              class="flex scroll-mt-24 items-start gap-3 px-4 py-4 transition-colors sm:px-6"
+              v-if="commitSource === 'cache'"
+              class="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 sm:px-6"
             >
-              <span class="mt-0.5 flex h-8 w-8 flex-none items-center justify-center rounded-full bg-slate-100 font-mono text-[10px] font-semibold text-slate-600">
-                {{ shortId(commit.sha, 2) }}
-              </span>
-              <div class="min-w-0 flex-1">
-                <p class="text-sm font-medium text-slate-900">{{ commit.message }}</p>
-                <p class="mt-1 text-[11px] text-slate-500">
-                  <span class="font-mono">{{ shortId(commit.sha, 10) }}</span>
-                  · {{ commit.author_name || commit.author_email }}
-                  · {{ timeAgo(commit.committed_at) }}
-                </p>
+              Live Gitea read is unavailable; showing the last synchronized commit inventory.
+            </div>
+            <div v-if="liveCommits.length" class="divide-y divide-slate-100">
+              <div
+                v-for="commit in liveCommits"
+                :id="`code-commit-${commit.sha}`"
+                :key="commit.sha"
+                class="flex scroll-mt-24 items-start gap-3 px-4 py-4 transition-colors sm:px-6"
+              >
+                <span class="mt-0.5 flex h-8 w-8 flex-none items-center justify-center rounded-full bg-slate-100 font-mono text-[10px] font-semibold text-slate-600">
+                  {{ shortId(commit.sha, 2) }}
+                </span>
+                <div class="min-w-0 flex-1">
+                  <p class="text-sm font-medium text-slate-900">{{ commit.message }}</p>
+                  <p class="mt-1 text-[11px] text-slate-500">
+                    <span class="font-mono">{{ shortId(commit.sha, 10) }}</span>
+                    · {{ commit.author_name || commit.author_email }}
+                    · {{ timeAgo(commit.committed_at) }}
+                  </p>
+                </div>
               </div>
             </div>
-          </div>
-          <div v-else class="p-6">
-            <EmptyState title="No commits" />
-          </div>
+            <div v-if="commitsHasMore" class="border-t border-slate-100 p-4 text-center">
+              <button
+                type="button"
+                class="btn-secondary text-xs"
+                :disabled="listMoreBusy === 'commits'"
+                @click="loadMoreCommits"
+              >
+                <AppIcon v-if="listMoreBusy === 'commits'" name="loader" :size="13" class="animate-spin" />
+                Load more commits
+              </button>
+            </div>
+            <div v-else-if="!liveCommits.length" class="p-6">
+              <EmptyState title="No commits" />
+            </div>
+          </template>
         </div>
 
         <div v-else-if="activeView === 'branches'">
@@ -779,45 +1028,113 @@ watch(
             <AppIcon name="loader" :size="16" class="animate-spin" />
             Loading branches…
           </div>
-          <div v-else-if="liveError" class="p-6">
-            <div class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{{ liveError }}</div>
+          <div v-else-if="branchesError && !liveBranches.length" class="p-6">
+            <div class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{{ branchesError }}</div>
           </div>
-          <div v-else-if="liveBranches.length" class="divide-y divide-slate-100">
+          <template v-else>
             <div
-              v-for="branch in liveBranches"
-              :id="`code-branch-${branch.name}`"
-              :key="branch.name"
-              class="flex scroll-mt-24 flex-wrap items-center gap-3 px-4 py-3.5 transition-colors sm:px-6"
+              v-if="branchSource === 'cache'"
+              class="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 sm:px-6"
             >
-              <AppIcon name="branch" :size="17" class="flex-none text-slate-500" />
-              <div class="min-w-0 flex-1">
-                <div class="flex flex-wrap items-center gap-2">
-                  <p class="truncate font-mono text-sm font-medium text-slate-900">{{ branch.name }}</p>
-                  <span v-if="branch.protected" class="badge bg-amber-50 text-amber-700 ring-amber-200">Protected</span>
-                  <span v-if="branch.name === selectedRepository?.default_branch" class="badge bg-slate-100 text-slate-600 ring-slate-200">Default</span>
-                </div>
-                <p class="mt-0.5 text-[11px] text-slate-500">
-                  {{ branch.commit_message || 'No commit message' }}
-                  · <span class="font-mono">{{ shortId(branch.commit_sha, 10) }}</span>
-                  · updated {{ timeAgo(branch.updated_at) }}
-                </p>
-              </div>
-              <button
-                v-if="branchWorkItem(branch.name)"
-                type="button"
-                class="badge bg-indigo-50 font-mono text-indigo-700 ring-indigo-200 hover:bg-indigo-100"
-                @click="openWorkItem(branchWorkItem(branch.name))"
+              Live Gitea read is unavailable; showing the last synchronized branch inventory.
+            </div>
+            <div v-if="liveBranches.length" class="divide-y divide-slate-100">
+              <div
+                v-for="branch in liveBranches"
+                :id="`code-branch-${branch.name}`"
+                :key="branch.name"
+                class="flex scroll-mt-24 flex-wrap items-center gap-3 px-4 py-3.5 transition-colors sm:px-6"
               >
-                {{ branchLink(branch.name) }}
-              </button>
-              <button type="button" class="btn-secondary py-1.5 text-xs" @click="selectRef(branch.name)">
-                Browse
+                <AppIcon name="branch" :size="17" class="flex-none text-slate-500" />
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <p class="truncate font-mono text-sm font-medium text-slate-900">{{ branch.name }}</p>
+                    <span v-if="branch.protected" class="badge bg-amber-50 text-amber-700 ring-amber-200">Protected</span>
+                    <span v-if="branch.name === selectedRepository?.default_branch" class="badge bg-slate-100 text-slate-600 ring-slate-200">Default</span>
+                  </div>
+                  <p class="mt-0.5 text-[11px] text-slate-500">
+                    {{ branch.commit_message || 'No commit message' }}
+                    · <span class="font-mono">{{ shortId(branch.commit_sha, 10) }}</span>
+                    · updated {{ timeAgo(branch.updated_at) }}
+                  </p>
+                </div>
+                <button
+                  v-if="branchWorkItem(branch.name)"
+                  type="button"
+                  class="badge bg-indigo-50 font-mono text-indigo-700 ring-indigo-200 hover:bg-indigo-100"
+                  @click="openWorkItem(branchWorkItem(branch.name))"
+                >
+                  {{ branchLink(branch.name) }}
+                </button>
+                <button type="button" class="btn-secondary py-1.5 text-xs" @click="selectRef(branch.name)">
+                  Browse
+                </button>
+              </div>
+            </div>
+            <div v-if="branchesHasMore" class="border-t border-slate-100 p-4 text-center">
+              <button
+                type="button"
+                class="btn-secondary text-xs"
+                :disabled="listMoreBusy === 'branches'"
+                @click="loadMoreBranches"
+              >
+                <AppIcon v-if="listMoreBusy === 'branches'" name="loader" :size="13" class="animate-spin" />
+                Load more branches
               </button>
             </div>
+            <div v-else-if="!liveBranches.length" class="p-6">
+              <EmptyState title="No branches" />
+            </div>
+          </template>
+        </div>
+
+        <div v-else-if="activeView === 'tags'">
+          <div v-if="liveLoading" class="flex items-center gap-2 p-6 text-sm text-slate-500">
+            <AppIcon name="loader" :size="16" class="animate-spin" />
+            Loading tags…
           </div>
-          <div v-else class="p-6">
-            <EmptyState title="No branches" />
+          <div v-else-if="tagsError && !liveTags.length" class="p-6">
+            <div class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{{ tagsError }}</div>
           </div>
+          <template v-else>
+            <div v-if="liveTags.length" class="divide-y divide-slate-100">
+              <div
+                v-for="tag in liveTags"
+                :id="`code-tag-${tag.name}`"
+                :key="tag.id"
+                class="flex scroll-mt-24 items-start gap-3 px-4 py-3.5 transition-colors sm:px-6"
+              >
+                <AppIcon name="tag" :size="17" class="mt-0.5 flex-none text-slate-500" />
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <p class="truncate font-mono text-sm font-medium text-slate-900">{{ tag.name }}</p>
+                    <span class="badge bg-slate-100 font-mono text-slate-600 ring-slate-200">
+                      {{ shortId(tag.commit_sha, 10) }}
+                    </span>
+                  </div>
+                  <p class="mt-0.5 text-[11px] text-slate-500">
+                    {{ tag.message || 'No tag message' }}
+                    · {{ tag.tagger_name || tag.tagger_email || 'Unknown tagger' }}
+                    · {{ tag.tagged_at ? timeAgo(tag.tagged_at) : 'Unknown date' }}
+                  </p>
+                </div>
+              </div>
+            </div>
+            <div v-if="tagsHasMore" class="border-t border-slate-100 p-4 text-center">
+              <button
+                type="button"
+                class="btn-secondary text-xs"
+                :disabled="listMoreBusy === 'tags'"
+                @click="loadMoreTags"
+              >
+                <AppIcon v-if="listMoreBusy === 'tags'" name="loader" :size="13" class="animate-spin" />
+                Load more tags
+              </button>
+            </div>
+            <div v-else-if="!liveTags.length" class="p-6">
+              <EmptyState title="No tags" />
+            </div>
+          </template>
         </div>
 
         <div v-else>

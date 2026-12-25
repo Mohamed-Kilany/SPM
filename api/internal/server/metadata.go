@@ -124,13 +124,16 @@ func Routes() []Route {
 		p(http.MethodGet, "/api/v1/projects/:id/ai/insights", auth.CapProjectRead),
 
 		// Repository browsing and pull requests.
+		p(http.MethodGet, "/api/v1/projects/:id/repositories", auth.CapCodeRead),
 		p(http.MethodGet, "/api/v1/projects/:id/repositories/:repoId/tree", auth.CapCodeRead),
 		p(http.MethodGet, "/api/v1/projects/:id/repositories/:repoId/blob", auth.CapCodeRead),
 		p(http.MethodGet, "/api/v1/projects/:id/repositories/:repoId/commits", auth.CapCodeRead),
 		p(http.MethodGet, "/api/v1/projects/:id/repositories/:repoId/branches", auth.CapCodeRead),
+		p(http.MethodGet, "/api/v1/projects/:id/repositories/:repoId/tags", auth.CapCodeRead),
 		p(http.MethodGet, "/api/v1/projects/:id/pull-requests/:prId/files", auth.CapCodeRead),
 		p(http.MethodPost, "/api/v1/projects/:id/repositories", auth.CapCodeWrite),
 		p(http.MethodPost, "/api/v1/projects/:id/repositories/:repoId/provision", auth.CapCodeWrite),
+		p(http.MethodPost, "/api/v1/projects/:id/repositories/:repoId/sync", auth.CapCodeWrite),
 		p(http.MethodPost, "/api/v1/projects/:id/repositories/:repoId/webhook-token/rotate", auth.CapCodeWrite),
 		p(http.MethodPost, "/api/v1/projects/:id/branches", auth.CapCodeWrite),
 		p(http.MethodPost, "/api/v1/projects/:id/pull-requests", auth.CapCodeWrite),

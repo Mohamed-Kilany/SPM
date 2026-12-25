@@ -188,10 +188,12 @@ func Register(r *gin.Engine, h Handlers) {
 		project(http.MethodGet, "/ai/insights", auth.CapProjectRead, h.Workspace.AIInsights)
 		project(http.MethodGet, "/settings", auth.CapProjectRead, h.Workspace.GetSettings)
 		project(http.MethodGet, "/members", auth.CapProjectRead, h.Workspace.ListMembers)
+		project(http.MethodGet, "/repositories", auth.CapCodeRead, h.Workspace.ListRepositories)
 		project(http.MethodGet, "/repositories/:repoId/tree", auth.CapCodeRead, h.Workspace.GetRepositoryTree)
 		project(http.MethodGet, "/repositories/:repoId/blob", auth.CapCodeRead, h.Workspace.GetRepositoryFile)
 		project(http.MethodGet, "/repositories/:repoId/commits", auth.CapCodeRead, h.Workspace.GetRepositoryCommits)
 		project(http.MethodGet, "/repositories/:repoId/branches", auth.CapCodeRead, h.Workspace.GetRepositoryBranches)
+		project(http.MethodGet, "/repositories/:repoId/tags", auth.CapCodeRead, h.Workspace.GetRepositoryTags)
 		project(http.MethodGet, "/pull-requests/:prId/files", auth.CapCodeRead, h.Workspace.GetPullRequestFiles)
 
 		// Project settings and membership.
@@ -304,6 +306,7 @@ func Register(r *gin.Engine, h Handlers) {
 		// never edited through the SPM API.
 		project(http.MethodPost, "/repositories", auth.CapCodeWrite, h.Workspace.CreateRepository)
 		project(http.MethodPost, "/repositories/:repoId/provision", auth.CapCodeWrite, h.Workspace.ProvisionRepository)
+		project(http.MethodPost, "/repositories/:repoId/sync", auth.CapCodeWrite, h.Workspace.SyncRepository)
 		project(http.MethodPost, "/repositories/:repoId/webhook-token/rotate", auth.CapCodeWrite, h.Workspace.RotateRepositoryWebhookToken)
 		project(http.MethodPost, "/branches", auth.CapCodeWrite, h.Workspace.CreateBranch)
 		project(http.MethodPost, "/pull-requests", auth.CapCodeWrite, h.Workspace.CreatePullRequest)

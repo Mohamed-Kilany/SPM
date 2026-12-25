@@ -450,19 +450,29 @@ type TestStepResult struct {
 	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
-// GitRepository is a linked source repository.
+// GitRepository is a linked source repository. Provider metadata and sync
+// state are refreshed from Gitea; SPM never invents them.
 type GitRepository struct {
-	ID            uuid.UUID `json:"id"`
-	ProjectID     uuid.UUID `json:"project_id"`
-	Provider      string    `json:"provider"`
-	Name          string    `json:"name"`
-	URL           string    `json:"url"`
-	DefaultBranch string    `json:"default_branch"`
-	ExternalID    string    `json:"external_id"`
-	WebhookToken  string    `json:"webhook_token"`
-	WebhookURL    string    `json:"webhook_url"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID                     uuid.UUID  `json:"id"`
+	ProjectID              uuid.UUID  `json:"project_id"`
+	Provider               string     `json:"provider"`
+	Name                   string     `json:"name"`
+	URL                    string     `json:"url"`
+	DefaultBranch          string     `json:"default_branch"`
+	DefaultBranchSHA       string     `json:"default_branch_sha"`
+	DefaultBranchProtected bool       `json:"default_branch_protected"`
+	ExternalID             string     `json:"external_id"`
+	ProviderRepoID         *int64     `json:"provider_repo_id"`
+	ProviderFullName       string     `json:"provider_full_name"`
+	SyncStatus             string     `json:"sync_status"`
+	LastSyncAttemptAt      *time.Time `json:"last_sync_attempt_at"`
+	LastSyncedAt           *time.Time `json:"last_synced_at"`
+	LastSyncError          string     `json:"last_sync_error"`
+	ProviderUpdatedAt      *time.Time `json:"provider_updated_at"`
+	WebhookToken           string     `json:"webhook_token"`
+	WebhookURL             string     `json:"webhook_url"`
+	CreatedAt              time.Time  `json:"created_at"`
+	UpdatedAt              time.Time  `json:"updated_at"`
 }
 
 // GitBranch is a branch linked to a work item.
@@ -472,6 +482,8 @@ type GitBranch struct {
 	WorkItemID    *uuid.UUID `json:"work_item_id"`
 	Name          string     `json:"name"`
 	HeadCommitSHA string     `json:"head_commit_sha"`
+	CommitMessage string     `json:"commit_message"`
+	Protected     bool       `json:"protected"`
 	Status        string     `json:"status"`
 	CreatedBy     *uuid.UUID `json:"created_by"`
 	CreatedAt     time.Time  `json:"created_at"`
@@ -490,6 +502,20 @@ type GitCommit struct {
 	AuthorEmail  string    `json:"author_email"`
 	CommittedAt  time.Time `json:"committed_at"`
 	CreatedAt    time.Time `json:"created_at"`
+}
+
+// GitTag is a provider tag cached by inventory synchronization.
+type GitTag struct {
+	ID           uuid.UUID  `json:"id"`
+	RepositoryID uuid.UUID  `json:"repository_id"`
+	Name         string     `json:"name"`
+	CommitSHA    string     `json:"commit_sha"`
+	Message      string     `json:"message"`
+	TaggerName   string     `json:"tagger_name"`
+	TaggerEmail  string     `json:"tagger_email"`
+	TaggedAt     *time.Time `json:"tagged_at"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
 }
 
 // PullRequest is a reviewable code change.
@@ -883,6 +909,7 @@ type Workspace struct {
 	Repositories []GitRepository    `json:"repositories"`
 	Branches     []GitBranch        `json:"branches"`
 	Commits      []GitCommit        `json:"commits"`
+	Tags         []GitTag           `json:"tags"`
 	PullRequests []PullRequest      `json:"pull_requests"`
 	Builds       []Build            `json:"builds"`
 	Deployments  []Deployment       `json:"deployments"`

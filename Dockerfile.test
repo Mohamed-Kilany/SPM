@@ -6,7 +6,7 @@
 # integration_only   — compiles and runs only the tagged integration suite for CI.
 
 # ── Go test stage ────────────────────────────────────────────────────────────
-FROM golang:1.27.4-alpine AS go_test
+FROM golang:1.27.5-alpine AS go_test
 
 WORKDIR /app
 
@@ -49,7 +49,7 @@ RUN npm run typecheck \
 # instructions below force Docker to execute the Go unit-test and frontend
 # typecheck/Vitest stages, so the image represents the complete local gate
 # rather than integration tests alone. The PR gate uses `integration_only`.
-FROM golang:1.27.4-alpine AS integration_runner
+FROM golang:1.27.5-alpine AS integration_runner
 
 RUN apk add --no-cache curl
 
@@ -81,7 +81,7 @@ CMD /integration.test -test.v -test.count=1 -test.timeout=300s \
 # integration suite in separate jobs, so this target deliberately does not
 # re-run the unit stages. It compiles the tagged suite once and runs it against
 # the live PostgreSQL/NATS/Gitea stack.
-FROM golang:1.27.4-alpine AS integration_only
+FROM golang:1.27.5-alpine AS integration_only
 
 WORKDIR /app
 

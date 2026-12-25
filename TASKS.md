@@ -3488,18 +3488,48 @@ its loading, empty, error, partial, permission-denied and responsive states exis
 ### Phase 5 — Code workspace and automated delivery
 
 #### COD-01 · Repository inventory and synchronization
-- **Status:** TODO · **Priority:** P1 · **Estimate:** L · **Branch:** `feature/code-repo-sync`
+- **Status:** DONE · **Priority:** P1 · **Estimate:** L · **Branch:** `feature/code-repo-sync`
 - **Depends on:** GOV-01
 - **Scope:** Synchronize repositories, branches, commits, tags and default branch from Gitea;
   add pagination, caching, last-sync status and manual reconciliation (audited).
 - **Acceptance criteria:**
-  - [ ] Repository list/tree/branches/commits load from the provider with pagination.
-  - [ ] Default branch and protection state are stored and refreshed.
-  - [ ] Sync is idempotent and records last success/error.
-  - [ ] A deleted/renamed repo is detected and surfaced, not silently stale.
-  - [ ] Large histories paginate; no unbounded query.
-- **Tests/evidence:** Mock Gitea integration tests, pagination tests, sync idempotency.
-- **Docs/telemetry:** Sync runbook + provider latency metric.
+  - [x] Repository list/tree/branches/commits load from the provider with pagination.
+  - [x] Default branch and protection state are stored and refreshed.
+  - [x] Sync is idempotent and records last success/error.
+  - [x] A deleted/renamed repo is detected and surfaced, not silently stale.
+  - [x] Large histories paginate; no unbounded query.
+- **Tests/evidence:** Migration `028_repository_sync` plus rollback adds provider identity,
+  sync status/attempt/success/error and default-branch SHA/protection columns, branch
+  `commit_message`/`protected` and `git_tags` with a leading repository index.
+  `reposync.Syncer` runs startup and `SPM_REPO_SYNC_SECONDS` (default 300, 30-3600) passes
+  plus audited manual reconciliation: provider metadata refresh, repository-by-id rename
+  resolution, bounded provider pages (branches 10, tags 5, commits 2 at 50/page), advisory-
+  locked idempotent upserts, a 500-row commit cache cap, complete-page-only branch/tag
+  removal, and explicit `ok`/`missing`/`renamed`/`error` states that preserve the cache and
+  last successful timestamp on failure/deletion/rename. New APIs: paginated cached
+  `GET .../repositories` and `.../tags`, paginated live `.../branches|commits` with
+  `has_more`/`source` cache fallback and `POST .../sync` (`code.write`, `repository.sync`);
+  workspace snapshots are bounded per repository (200 branches/100 commits/100 tags). Unit
+  tests cover provider metadata/pagination/404 parsing and env/message bounds;
+  `api/tests/integration/repository_sync_test.go` proves multi-page 55/55/60 sync, idempotent
+  row identity, error cache preservation, renamed/missing detection, branch/tag removal on
+  recovery and manual trigger against mock Gitea plus real PostgreSQL. The linked-SDLC
+  Playwright spec creates a Gitea tag, clicks Sync and asserts Synced state, tag and code
+  views with axe. The final code head `513d36a` passed all 11 required contexts in run
+  [51838850169](https://github.com/Mohamed-Kilany/SPM/actions/runs/51838850169):
+  `Go: fmt, vet, test, build` in 1m58s, `UI: typecheck, test, build` in 28s,
+  `Integration: real dependencies` in 3m24s and `E2E: Playwright and axe` in 6m47s, with
+  CodeQL run [51838850149](https://github.com/Mohamed-Kilany/SPM/actions/runs/51838850149),
+  dependency review, Compose, images and pytest green. The gate exposed PostgreSQL parameter
+  type inference in the sync update and a stale timestamp assertion; both fixed. Because
+  `govulncheck` reported new reachable GO-2026-7051/7052 advisories during the run, the
+  baseline toolchain moved to Go `1.27.5` and `golang.org/x/net` `v0.64.0` (with the
+  required `x/crypto` `v0.60.0` MVS bump) across `go.mod` and all Go builder images. Merged
+  as PR #93.
+- **Docs/telemetry:** `docs/REPOSITORY-SYNC.md` is the sync/endpoint/operator runbook;
+  `docs/OBSERVABILITY.md` documents the `gitea-repos` reconcile source and Gitea provider
+  latency (`spm_dependency_request_duration_seconds{dependency="gitea"}`), and
+  `docs/DATA-MODEL.md` covers `git_tags` and the sync columns.
 
 #### COD-02 · Code browser, blame and history
 - **Status:** TODO · **Priority:** P1 · **Estimate:** L · **Branch:** `feature/code-browser`
@@ -5595,12 +5625,12 @@ labels must exist in the repository.
 | 2 — Design system and shell | `UX` | 16 | 0 | 0 | 16 |
 | 3 — Screen redesigns | `UI` | 16 | 0 | 0 | 16 |
 | 4 - Planning, board, test depth | `PLN`, `BRD`, `TST` | 13 | 11 | 0 | 2 |
-| 5 — Code and delivery | `COD`, `DEL` | 12 | 3 | 0 | 9 |
+| 5 — Code and delivery | `COD`, `DEL` | 12 | 4 | 0 | 8 |
 | 6 — Search and analytics | `SRH`, `ANL` | 11 | 0 | 0 | 11 |
 | 7 — AI | `AI` | 9 | 0 | 0 | 9 |
 | 8 - Observability and operations | `OBS`, `OPS` | 20 | 3 | 0 | 17 |
 | 9 - Quality and certification | `QAT` | 10 | 4 | 0 | 6 |
-| **Total** | - | **128** | **34** | **0** | **94** |
+| **Total** | - | **128** | **35** | **0** | **93** |
 
 ### C.2 Card index by phase
 
@@ -5672,6 +5702,7 @@ labels must exist in the repository.
 | 2026-12-07 | Closed COD-08: hardened every inbound webhook with a durable delivery ledger (attempt accounting, audit-only event ids, crash reclaim and a `dead` state), an optional timestamp replay window, constant-time signature/token checks, repository-token rotation with a bounded overlap and `*_PREVIOUS` shared-secret fallbacks, admin delivery visibility with keyset pagination and audited requeue, and bounded `spm_webhook_*` metrics. The final code head `2829e39` passed all 11 required contexts in run [47804817111](https://github.com/Mohamed-Kilany/SPM/actions/runs/47804817111): `Go: fmt, vet, test, build` in 2m32s, `UI: typecheck, test, build` in 36s, `Integration: real dependencies` in 3m44s and `E2E: Playwright and axe` in 5m53s, with CodeQL run [47804817223](https://github.com/Mohamed-Kilany/SPM/actions/runs/47804817223), dependency review, Compose, images and pytest green. The gate exposed a misformatted `workspace_sync.go` and an unquoted OpenAPI description, both fixed before the green run. Merged as PR #82; DEL-01 and DEL-02 are unblocked | Maintainer |
 | 2026-12-09 | Closed DEL-01: Gitea Actions runs are now the only build evidence source. Migration `026` adds PR/work-item links, attempt, trigger identity, duration, freshness columns and normalized `build_jobs`/`build_steps`/`build_artifacts`; the reconciler reads the task list plus 1.25+ run detail, jobs and artifacts, keys one build per `(repository_id, external_id)`, keeps terminal results against late observations, replaces evidence on re-runs and times out stale in-flight runs. The workspace snapshot and delivery UI show attempt, trigger, jobs, inline steps, artifacts and log/run links. Added provider fixtures, real-PostgreSQL rerun/stale integration coverage, Playwright job/step assertions, `docs/DELIVERY-INGESTION.md` and the `spm_delivery_reconcile_*` metrics. The final code head `16d59f6` passed all 11 required contexts in run [48255834857](https://github.com/Mohamed-Kilany/SPM/actions/runs/48255834857): `Go: fmt, vet, test, build` in 2m25s, `UI: typecheck, test, build` in 35s, `Integration: real dependencies` in 4m48s and `E2E: Playwright and axe` in 5m43s, with CodeQL run [48255834917](https://github.com/Mohamed-Kilany/SPM/actions/runs/48255834917), dependency review, Compose, images and pytest green. The gate exposed an unmapped `completed` status reaching `builds_status_check` and Gitea 1.24 lacking the run-detail/jobs routes; status normalization, run-detail reconciliation and Gitea 1.27.3 fixed both. Merged as PR #83 | Maintainer |
 | 2026-12-09 | Closed DEL-02: Argo CD is now the only deployment-state source. Migration `027` adds sync status, live/target revision, manifest source, images, observation freshness and the append-only `deployment_syncs` history; `syncArgo` serializes webhook/poll observations with an advisory lock, advances freshness on every pass and writes history/activity/SSE only on a real state change. Polling reads the full Application and the webhook parses the same object, resolving project/environment from explicit labels. Drift is a first-class `out_of_sync` state with bounded resource evidence; provider downtime keeps the last known projection. The delivery room shows per-environment sync/health, revisions, manifest, last observation, drift alerts, history and evidence dialogs; a contract test rejects manual deployment/health writes. Added the `argo-stub` status simulation, unit/provider fixtures, real-PostgreSQL idempotency/drift/downtime/recovery integration coverage, Playwright drift/recovery and axe assertions, `docs/DELIVERY-ARGOCD.md` and the three Argo gauges. The final code head `08e32c2` passed all 11 required contexts in run [48274117338](https://github.com/Mohamed-Kilany/SPM/actions/runs/48274117338): `Go: fmt, vet, test, build` in 2m54s, `UI: typecheck, test, build` in 34s, `Integration: real dependencies` in 4m2s and `E2E: Playwright and axe` in 6m43s, with CodeQL run [48274117407](https://github.com/Mohamed-Kilany/SPM/actions/runs/48274117407), dependency review, Compose, images and pytest green. The E2E Argo surface is the deterministic API double; no real Argo CD control-plane claim is made. Merged as PR #87 | Maintainer |
+| 2026-12-25 | Closed COD-01: Gitea inventory sync now refreshes repositories, default-branch protection, branches, tags and commits into a bounded cache with explicit `ok`/`missing`/`renamed`/`error` state and audited manual reconciliation. Migration `028_repository_sync` plus rollback adds provider/sync columns, branch metadata and `git_tags` with a leading repository index; `reposync.Syncer` bounds provider pages (branches 10, tags 5, commits 2 at 50/page), applies under an advisory lock with idempotent upserts and a 500-commit cap, preserves cached history on failures/deletion/rename and emits `gitea-repos` reconcile metrics plus shared Gitea latency. Added paginated repository/tag/branch/commit endpoints with cache fallback and `POST .../repoId/sync`; the Code workspace shows sync state/error, protected default branch, Tags, load-more pagination and cache notices. Added provider/unit tests, mock-Gitea real-PostgreSQL integration coverage, linked-SDLC sync/tag Playwright assertions, `docs/REPOSITORY-SYNC.md` and updated observability/data-model docs. The final code head `513d36a` passed all 11 required contexts in run [51838850169](https://github.com/Mohamed-Kilany/SPM/actions/runs/51838850169): `Go: fmt, vet, test, build` in 1m58s, `UI: typecheck, test, build` in 28s, `Integration: real dependencies` in 3m24s and `E2E: Playwright and axe` in 6m47s, with CodeQL run [51838850149](https://github.com/Mohamed-Kilany/SPM/actions/runs/51838850149), dependency review, Compose, images and pytest green. The gate exposed a PostgreSQL parameter-type mismatch and test timestamp comparison; both fixed. New reachable GO-2026-7051/7052 advisories also required bumping the baseline to Go `1.27.5`, `x/net` `v0.64.0` and `x/crypto` `v0.60.0` across `go.mod` and builder images. Merged as PR #93 | Maintainer |
 
 > **Maintenance rule:** when a task moves to `DONE`, update its card status, the totals in
 > C.1, and (if a P0) mark it closed in C.3 in the same PR. `TASKS.md` is reviewed at every

@@ -55,6 +55,7 @@ Project
 ├── Git repository
 │   ├── Branch
 │   ├── Commit
+│   ├── Tag
 │   └── Pull request
 │       └── Pull request review
 ├── Build
@@ -98,7 +99,7 @@ only an explicit purge deletes rows.
 | `test_plans`/`test_suites` → `test_runs` | `SET NULL` | Historical runs keep `plan_name`/`suite_name` snapshots. |
 | `test_results` → `test_step_results` | `CASCADE` | Step results are owned by their result. |
 | `test_steps` → `test_step_results` | `SET NULL` | Step results keep the text they snapshotted when the live step is replaced. |
-| `git_repositories` → branches, commits, pull requests | `CASCADE` | Repository history is removed with the repository. |
+| `git_repositories` → branches, commits, tags, pull requests | `CASCADE` | Repository history is removed with the repository. |
 | `pull_requests` → reviews | `CASCADE` | Reviews are owned by their pull request. |
 | `deployments` → approvals, health checks | `CASCADE` | Evidence is owned by its deployment. |
 | `prds` → `epics` | `SET NULL` | The epic remains in the project but loses its PRD link. |
@@ -123,6 +124,13 @@ working even if the registry row is gone.
 inserts them, never updates them, and reading history is a plain query. A live
 case can therefore be rewritten or deleted-safe (cascading its own history)
 without ever mutating a snapshot that a run already recorded.
+
+`git_repositories` stores the provider projection plus explicit synchronization
+state (`provider_repo_id`, `provider_full_name`, default-branch SHA/protection,
+`sync_status`, attempt/success timestamps and last error). Branches carry
+provider `commit_message` and `protected`; `git_tags` caches provider tags with
+a leading `(repository_id, name)` index. Synchronization semantics and bounds
+are documented in [`REPOSITORY-SYNC.md`](REPOSITORY-SYNC.md).
 
 `work_items.parent_id` additionally has a `CHECK (parent_id IS NULL OR parent_id
 <> id)` constraint (`work_items_no_self_parent`) so a direct write cannot create

@@ -584,9 +584,22 @@ func (s *Store) loadTests(ctx context.Context, projectID uuid.UUID, w *Workspace
 	return nil
 }
 
+// Workspace snapshots are a bounded cache view. Full history, branch lists
+// and tags are served by paginated repository endpoints; keeping these limits
+// prevents a large repository from turning every workspace load into an
+// unbounded query.
+const (
+	workspaceBranchesPerRepo = 200
+	workspaceCommitsPerRepo  = 100
+	workspaceTagsPerRepo     = 100
+)
+
 func (s *Store) loadGit(ctx context.Context, projectID uuid.UUID, w *Workspace) error {
 	repoRows, err := s.db.Query(ctx, `
-		SELECT id, project_id, provider, name, COALESCE(url, ''), default_branch, COALESCE(external_id, ''),
+		SELECT id, project_id, provider, name, COALESCE(url, ''), default_branch,
+		       COALESCE(default_branch_sha, ''), default_branch_protected, COALESCE(external_id, ''),
+		       provider_repo_id, COALESCE(provider_full_name, ''), sync_status,
+		       last_sync_attempt_at, last_synced_at, COALESCE(last_sync_error, ''), provider_updated_at,
 		       COALESCE(webhook_token, ''), COALESCE(webhook_url, ''), created_at, updated_at
 		FROM git_repositories WHERE project_id = $1 ORDER BY name`, projectID)
 	if err != nil {
@@ -597,7 +610,10 @@ func (s *Store) loadGit(ctx context.Context, projectID uuid.UUID, w *Workspace) 
 	for repoRows.Next() {
 		var r GitRepository
 		if err := repoRows.Scan(&r.ID, &r.ProjectID, &r.Provider, &r.Name, &r.URL,
-			&r.DefaultBranch, &r.ExternalID, &r.WebhookToken, &r.WebhookURL, &r.CreatedAt, &r.UpdatedAt); err != nil {
+			&r.DefaultBranch, &r.DefaultBranchSHA, &r.DefaultBranchProtected, &r.ExternalID,
+			&r.ProviderRepoID, &r.ProviderFullName, &r.SyncStatus, &r.LastSyncAttemptAt,
+			&r.LastSyncedAt, &r.LastSyncError, &r.ProviderUpdatedAt, &r.WebhookToken,
+			&r.WebhookURL, &r.CreatedAt, &r.UpdatedAt); err != nil {
 			return err
 		}
 		w.Repositories = append(w.Repositories, r)
@@ -607,12 +623,18 @@ func (s *Store) loadGit(ctx context.Context, projectID uuid.UUID, w *Workspace) 
 	}
 
 	branchRows, err := s.db.Query(ctx, `
-		SELECT b.id, b.repository_id, COALESCE(b.work_item_id::text, ''), b.name,
-		       COALESCE(b.head_commit_sha, ''), b.status, COALESCE(b.created_by::text, ''),
-		       b.created_at, b.updated_at, b.merged_at
-		FROM git_branches b
-		JOIN git_repositories r ON r.id = b.repository_id
-		WHERE r.project_id = $1 ORDER BY b.updated_at DESC`, projectID)
+		SELECT id, repository_id, work_item_id, name, head_commit_sha, commit_message, protected,
+		       status, created_by, created_at, updated_at, merged_at
+		FROM (
+			SELECT b.id, b.repository_id, COALESCE(b.work_item_id::text, '') AS work_item_id, b.name,
+			       COALESCE(b.head_commit_sha, '') AS head_commit_sha,
+			       COALESCE(b.commit_message, '') AS commit_message, b.protected, b.status,
+			       COALESCE(b.created_by::text, '') AS created_by, b.created_at, b.updated_at, b.merged_at,
+			       ROW_NUMBER() OVER (PARTITION BY b.repository_id ORDER BY b.updated_at DESC, b.name) AS rn
+			FROM git_branches b
+			JOIN git_repositories r ON r.id = b.repository_id
+			WHERE r.project_id = $1 AND b.status <> 'deleted'
+		) ranked WHERE rn <= $2 ORDER BY updated_at DESC, name`, projectID, workspaceBranchesPerRepo)
 	if err != nil {
 		return err
 	}
@@ -622,7 +644,8 @@ func (s *Store) loadGit(ctx context.Context, projectID uuid.UUID, w *Workspace) 
 		var b GitBranch
 		var item, creator string
 		if err := branchRows.Scan(&b.ID, &b.RepositoryID, &item, &b.Name, &b.HeadCommitSHA,
-			&b.Status, &creator, &b.CreatedAt, &b.UpdatedAt, &b.MergedAt); err != nil {
+			&b.CommitMessage, &b.Protected, &b.Status, &creator, &b.CreatedAt, &b.UpdatedAt,
+			&b.MergedAt); err != nil {
 			return err
 		}
 		b.WorkItemID = parseUUIDPtr(item)
@@ -634,11 +657,17 @@ func (s *Store) loadGit(ctx context.Context, projectID uuid.UUID, w *Workspace) 
 	}
 
 	commitRows, err := s.db.Query(ctx, `
-		SELECT c.id, c.repository_id, c.sha, COALESCE(c.branch_name, ''), COALESCE(c.message, ''),
-		       COALESCE(c.author_name, ''), COALESCE(c.author_email, ''), c.committed_at, c.created_at
-		FROM git_commits c
-		JOIN git_repositories r ON r.id = c.repository_id
-		WHERE r.project_id = $1 ORDER BY c.committed_at DESC`, projectID)
+		SELECT id, repository_id, sha, branch_name, message, author_name, author_email,
+		       committed_at, created_at
+		FROM (
+			SELECT c.id, c.repository_id, c.sha, COALESCE(c.branch_name, '') AS branch_name,
+			       COALESCE(c.message, '') AS message, COALESCE(c.author_name, '') AS author_name,
+			       COALESCE(c.author_email, '') AS author_email, c.committed_at, c.created_at,
+			       ROW_NUMBER() OVER (PARTITION BY c.repository_id ORDER BY c.committed_at DESC, c.sha) AS rn
+			FROM git_commits c
+			JOIN git_repositories r ON r.id = c.repository_id
+			WHERE r.project_id = $1
+		) ranked WHERE rn <= $2 ORDER BY committed_at DESC, sha`, projectID, workspaceCommitsPerRepo)
 	if err != nil {
 		return err
 	}
@@ -653,6 +682,35 @@ func (s *Store) loadGit(ctx context.Context, projectID uuid.UUID, w *Workspace) 
 		w.Commits = append(w.Commits, c)
 	}
 	if err := commitRows.Err(); err != nil {
+		return err
+	}
+
+	tagRows, err := s.db.Query(ctx, `
+		SELECT id, repository_id, name, commit_sha, message, tagger_name, tagger_email,
+		       tagged_at, created_at, updated_at
+		FROM (
+			SELECT t.id, t.repository_id, t.name, COALESCE(t.commit_sha, '') AS commit_sha,
+			       COALESCE(t.message, '') AS message, COALESCE(t.tagger_name, '') AS tagger_name,
+			       COALESCE(t.tagger_email, '') AS tagger_email, t.tagged_at, t.created_at, t.updated_at,
+			       ROW_NUMBER() OVER (PARTITION BY t.repository_id ORDER BY t.name) AS rn
+			FROM git_tags t
+			JOIN git_repositories r ON r.id = t.repository_id
+			WHERE r.project_id = $1
+		) ranked WHERE rn <= $2 ORDER BY name`, projectID, workspaceTagsPerRepo)
+	if err != nil {
+		return err
+	}
+	defer tagRows.Close()
+	w.Tags = []GitTag{}
+	for tagRows.Next() {
+		var tag GitTag
+		if err := tagRows.Scan(&tag.ID, &tag.RepositoryID, &tag.Name, &tag.CommitSHA, &tag.Message,
+			&tag.TaggerName, &tag.TaggerEmail, &tag.TaggedAt, &tag.CreatedAt, &tag.UpdatedAt); err != nil {
+			return err
+		}
+		w.Tags = append(w.Tags, tag)
+	}
+	if err := tagRows.Err(); err != nil {
 		return err
 	}
 

@@ -11,6 +11,7 @@ import type {
   Epic,
   Feature,
   GitCommit,
+  GitTag,
   Member,
   PRD,
   ProjectLabel,
@@ -82,6 +83,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const repositories = computed(() => workspace.value?.repositories ?? [])
   const branches = computed(() => workspace.value?.branches ?? [])
   const commits = computed<GitCommit[]>(() => workspace.value?.commits ?? [])
+  const tags = computed<GitTag[]>(() => workspace.value?.tags ?? [])
   const pullRequests = computed<PullRequest[]>(() => workspace.value?.pull_requests ?? [])
   const builds = computed<Build[]>(() => workspace.value?.builds ?? [])
   const deployments = computed<Deployment[]>(() => workspace.value?.deployments ?? [])
@@ -231,6 +233,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     repositories,
     branches,
     commits,
+    tags,
     pullRequests,
     builds,
     deployments,

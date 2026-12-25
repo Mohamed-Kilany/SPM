@@ -37,9 +37,12 @@ import type {
   PullRequestFile,
   ReleaseReadiness,
   ReleaseScopeException,
-  RepositoryBranch,
-  RepositoryCommit,
+  RepositoryBranchPage,
+  RepositoryCommitPage,
   RepositoryFile,
+  RepositoryListResponse,
+  RepositorySyncResult,
+  RepositoryTagPage,
   RepositoryTreeResponse,
   SprintClosePreview,
   SprintMetrics,
@@ -1469,16 +1472,37 @@ export const api = {
     )
   },
 
+  async listRepositories(
+    projectId: string,
+    page = 1,
+    limit = 50,
+  ): Promise<RepositoryListResponse> {
+    const params = new URLSearchParams({ page: String(page), limit: String(limit) })
+    return request<RepositoryListResponse>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/repositories?${params.toString()}`,
+    )
+  },
+
+  async syncRepository(
+    projectId: string,
+    repoId: string,
+  ): Promise<RepositorySyncResult> {
+    return request<RepositorySyncResult>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repoId)}/sync`,
+      { method: 'POST', timeoutMs: 30_000 },
+    )
+  },
+
   async getRepositoryCommits(
     projectId: string,
     repoId: string,
     ref = '',
     page = 1,
     limit = 30,
-  ): Promise<{ ref: string; commits: RepositoryCommit[] }> {
+  ): Promise<RepositoryCommitPage> {
     const params = new URLSearchParams({ page: String(page), limit: String(limit) })
     if (ref) params.set('ref', ref)
-    return request<{ ref: string; commits: RepositoryCommit[] }>(
+    return request<RepositoryCommitPage>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repoId)}/commits?${params.toString()}`,
     )
   },
@@ -1486,9 +1510,24 @@ export const api = {
   async getRepositoryBranches(
     projectId: string,
     repoId: string,
-  ): Promise<{ branches: RepositoryBranch[] }> {
-    return request<{ branches: RepositoryBranch[] }>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repoId)}/branches`,
+    page = 1,
+    limit = 50,
+  ): Promise<RepositoryBranchPage> {
+    const params = new URLSearchParams({ page: String(page), limit: String(limit) })
+    return request<RepositoryBranchPage>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repoId)}/branches?${params.toString()}`,
+    )
+  },
+
+  async getRepositoryTags(
+    projectId: string,
+    repoId: string,
+    page = 1,
+    limit = 50,
+  ): Promise<RepositoryTagPage> {
+    const params = new URLSearchParams({ page: String(page), limit: String(limit) })
+    return request<RepositoryTagPage>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repoId)}/tags?${params.toString()}`,
     )
   },
 

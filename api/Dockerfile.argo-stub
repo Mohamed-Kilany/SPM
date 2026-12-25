@@ -4,7 +4,7 @@
 # reconciler without a privileged Kubernetes control plane. The production stack
 # still runs the real Argo CD distribution.
 
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 
 WORKDIR /build
 
