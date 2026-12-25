@@ -771,13 +771,22 @@ export interface RepositorySyncResult {
   commit_count: number
 }
 
+export interface PullRequestLabel {
+  id: number
+  name: string
+  color: string
+  description: string
+}
+
 export interface PullRequestFile {
   filename: string
+  previous_filename?: string
   status: string
   additions: number
   deletions: number
   changes: number
   patch: string
+  binary?: boolean
 }
 
 export interface PullRequest {
@@ -793,9 +802,157 @@ export interface PullRequest {
   status: string
   review_status: string
   merge_commit_sha: string
+  labels?: PullRequestLabel[]
+  requested_reviewers?: string[]
+  head_sha?: string
+  base_sha?: string
+  source_branch?: string
+  html_url?: string
+  additions?: number
+  deletions?: number
+  changed_files?: number
+  comments_count?: number
+  draft?: boolean
+  mergeable?: boolean
+  closed_at?: string | null
+  merged_by?: string
   created_at: string
   updated_at: string
   merged_at: string | null
+}
+
+export interface PullRequestFilters {
+  state: string
+  author: string
+  reviewer: string
+  label: string
+}
+
+export interface PullRequestListResponse {
+  pull_requests: PullRequest[]
+  page: number
+  limit: number
+  has_more: boolean
+  source: 'provider' | 'cache' | string
+  warnings: string[]
+  available_labels: PullRequestLabel[]
+  filters: PullRequestFilters
+}
+
+export interface PullRequestTimelineEvent {
+  id: string
+  type: string
+  actor: string
+  actor_name: string
+  body: string
+  created_at: string
+  updated_at?: string
+  commit_sha?: string
+  path?: string
+  line?: number
+  diff_hunk?: string
+  review_id?: number
+  review_state?: string
+  review_comment_count?: number
+  label?: string
+  label_color?: string
+  old_title?: string
+  new_title?: string
+  old_ref?: string
+  new_ref?: string
+  assignee?: string
+  assignee_team?: string
+  removed_assignee?: boolean
+  ref_issue_number?: number
+  ref_issue_title?: string
+  ref_action?: string
+  html_url?: string
+}
+
+export interface PullRequestDetailResponse {
+  pull_request: PullRequest
+  timeline: PullRequestTimelineEvent[]
+  available_labels: PullRequestLabel[]
+  warnings: string[]
+  source: 'provider' | 'cache' | string
+}
+
+export interface PullRequestCommit {
+  sha: string
+  message: string
+  author_name: string
+  author_email: string
+  author_login: string
+  committed_at: string
+  html_url: string
+  files_count: number
+  additions: number
+  deletions: number
+}
+
+export interface PullRequestCommitsResponse {
+  number: number
+  commits: PullRequestCommit[]
+  page: number
+  limit: number
+  has_more: boolean
+}
+
+export interface PullRequestCheckStep {
+  number: number
+  name: string
+  status: string
+  conclusion: string
+  duration_ms: number
+}
+
+export interface PullRequestCheck {
+  id: string
+  kind: 'job' | 'run' | 'status' | 'required' | string
+  name: string
+  context: string
+  workflow: string
+  job_name: string
+  event: string
+  status: string
+  conclusion: string
+  required: boolean
+  required_known: boolean
+  duration_ms: number
+  failure_reason: string
+  description: string
+  logs_url: string
+  provider_url: string
+  commit_sha: string
+  build_id?: string
+  job_id?: string
+  external_id?: string
+  attempt?: number
+  started_at: string | null
+  completed_at: string | null
+  steps: PullRequestCheckStep[]
+}
+
+export interface PullRequestChecksResponse {
+  pull_request_id: string
+  number: number
+  head_sha: string
+  base_branch: string
+  checks: PullRequestCheck[]
+  required_contexts: string[]
+  required_known: boolean
+  warnings: string[]
+  source: 'provider' | 'local' | string
+}
+
+export interface PullRequestFileListResponse {
+  number: number
+  files: PullRequestFile[]
+  page: number
+  limit: number
+  has_more: boolean
+  patch_limited: boolean
+  warnings: string[]
 }
 
 export interface Build {

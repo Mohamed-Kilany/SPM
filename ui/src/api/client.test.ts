@@ -238,4 +238,105 @@ describe('API client code browser requests', () => {
     expect(raw.contentType).toBe('application/octet-stream')
     expect(raw.blob.size).toBe(4)
   })
+
+  it('sends pull request filters, detail sub-resources and text job logs', async () => {
+    const urls: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        urls.push(url)
+        expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer code-token')
+        if (url.includes('/pull-requests?')) {
+          return jsonResponse(200, {
+            pull_requests: [],
+            page: 2,
+            limit: 20,
+            has_more: true,
+            source: 'provider',
+            warnings: [],
+            available_labels: [],
+            filters: { state: 'merged', author: 'ada', reviewer: 'grace', label: 'bug' },
+          })
+        }
+        if (url.endsWith('/pull-requests/pr-1')) {
+          return jsonResponse(200, {
+            pull_request: { id: 'pr-1' },
+            timeline: [],
+            available_labels: [],
+            warnings: [],
+            source: 'provider',
+          })
+        }
+        if (url.includes('/commits?')) {
+          return jsonResponse(200, { number: 7, commits: [], page: 2, limit: 30, has_more: false })
+        }
+        if (url.endsWith('/checks')) {
+          return jsonResponse(200, {
+            pull_request_id: 'pr-1',
+            number: 7,
+            head_sha: 'abc',
+            base_branch: 'main',
+            checks: [],
+            required_contexts: [],
+            required_known: false,
+            warnings: [],
+            source: 'local',
+          })
+        }
+        if (url.includes('/files?')) {
+          return jsonResponse(200, {
+            number: 7,
+            files: [],
+            page: 2,
+            limit: 50,
+            has_more: false,
+            patch_limited: false,
+            warnings: [],
+          })
+        }
+        if (url.endsWith('/checks/42/logs')) {
+          return new Response('line one\nline two\n', {
+            status: 200,
+            headers: { 'content-type': 'text/plain; charset=utf-8' },
+          })
+        }
+        throw new Error(`unexpected request: ${url}`)
+      }),
+    )
+
+    await api.listPullRequests('project-1', {
+      repository_id: 'repo-1',
+      state: 'merged',
+      author: 'ada',
+      reviewer: 'grace',
+      label: 'bug',
+      page: 2,
+      limit: 20,
+    })
+    expect(urls[0]).toContain('/api/v1/projects/project-1/pull-requests?')
+    expect(urls[0]).toContain('repository_id=repo-1')
+    expect(urls[0]).toContain('state=merged')
+    expect(urls[0]).toContain('author=ada')
+    expect(urls[0]).toContain('reviewer=grace')
+    expect(urls[0]).toContain('label=bug')
+    expect(urls[0]).toContain('page=2')
+    expect(urls[0]).toContain('limit=20')
+
+    await api.getPullRequest('project-1', 'pr-1')
+    expect(urls[1]).toContain('/api/v1/projects/project-1/pull-requests/pr-1')
+
+    await api.getPullRequestCommits('project-1', 'pr-1', 2, 30)
+    expect(urls[2]).toContain('/pull-requests/pr-1/commits?page=2&limit=30')
+
+    await api.getPullRequestChecks('project-1', 'pr-1')
+    expect(urls[3]).toContain('/pull-requests/pr-1/checks')
+
+    await api.getPullRequestFiles('project-1', 'pr-1', 2, 50)
+    expect(urls[4]).toContain('/pull-requests/pr-1/files?page=2&limit=50')
+
+    const log = await api.getPullRequestJobLogs('project-1', 'pr-1', '42')
+    expect(log).toBe('line one\nline two\n')
+    expect(urls[5]).toContain('/pull-requests/pr-1/checks/42/logs')
+  })
 })

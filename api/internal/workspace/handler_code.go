@@ -591,41 +591,6 @@ func (h *Handler) SyncRepository(c *gin.Context) {
 	c.JSON(http.StatusOK, state)
 }
 
-// GetPullRequestFiles handles GET /projects/:id/pull-requests/:prId/files.
-func (h *Handler) GetPullRequestFiles(c *gin.Context) {
-	projectID, ok := parseProjectID(c)
-	if !ok {
-		return
-	}
-	prID, ok := parseParamID(c, "prId")
-	if !ok {
-		return
-	}
-	var number int
-	var provider, repoName string
-	err := h.store.DB().QueryRow(c.Request.Context(), `
-		SELECT p.number, r.provider, r.name
-		FROM pull_requests p JOIN git_repositories r ON r.id = p.repository_id
-		WHERE p.id=$1 AND r.project_id=$2`, prID, projectID).Scan(&number, &provider, &repoName)
-	if errors.Is(err, pgx.ErrNoRows) {
-		apiError(c, http.StatusNotFound, "NOT_FOUND", "Pull request not found")
-		return
-	}
-	if err != nil {
-		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load pull request")
-		return
-	}
-	if !h.requireGiteaRepository(c, provider) {
-		return
-	}
-	files, err := h.git.GetPullRequestFiles(c.Request.Context(), repoName, number)
-	if err != nil {
-		gitReadError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"number": number, "files": files})
-}
-
 // ProvisionRepository handles POST /projects/:id/repositories/:repoId/provision.
 // It repairs a missing remote repository and re-registers the SPM webhook. The
 // operation is idempotent and is useful when a local Gitea volume was reset.

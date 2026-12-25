@@ -1146,7 +1146,58 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   await expect(tagRow).toBeVisible()
   await expect(tagRow).toContainText(`e2e release tag ${RUN}`)
   await page.getByRole('button', { name: /^Pull requests/ }).click()
-  await expect(page.getByText(new RegExp(`#\\d+ Implement ${FEATURE_TITLE}`))).toBeVisible()
+  const prTitlePattern = new RegExp(`#\\d+ Implement ${FEATURE_TITLE}`)
+  await expect(page.getByText(prTitlePattern)).toBeVisible({ timeout: 30_000 })
+  await page.getByTestId('pr-filter-state').selectOption('merged')
+  await expect(page.getByText(prTitlePattern)).toBeVisible({ timeout: 30_000 })
+  await page.getByTestId('pr-filter-reset').click()
+  await expect(page.getByText(prTitlePattern)).toBeVisible({ timeout: 30_000 })
+  await expectAccessible(page, 'code')
+
+  // Detail tabs: conversation timeline, commits, checks, logs and split diff.
+  await page.getByRole('button', { name: prTitlePattern }).first().click()
+  await expect(page.getByTestId('pr-detail-back')).toBeVisible()
+  await expect(page.getByTestId('pr-timeline')).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByTestId('pr-timeline')).toContainText('opened this pull request')
+
+  await page.getByTestId('pr-tab-commits').click()
+  await expect(page.getByTestId('pr-commits')).toContainText(
+    `test: add branch evidence ${RUN}`,
+    { timeout: 30_000 },
+  )
+
+  await page.getByTestId('pr-tab-checks').click()
+  await expect(page.getByTestId('pr-checks')).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByTestId('pr-checks-summary')).toContainText('checks')
+  const firstCheck = page
+    .getByTestId('pr-checks')
+    .locator('article')
+    .filter({ has: page.getByTestId('pr-check-log') })
+    .first()
+  await expect(firstCheck).toContainText('Passed')
+  await expect(firstCheck.getByTestId('pr-check-commit')).toBeVisible()
+  await firstCheck.getByTestId('pr-check-log').click()
+  await expect(page.getByTestId('pr-log-content')).toContainText(
+    `SPM E2E CI evidence ${RUN}`,
+    { timeout: 30_000 },
+  )
+  await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+
+  await page.getByTestId('pr-tab-files').click()
+  await expect(page.getByTestId('pr-files')).toContainText(
+    `.spm/${RUN}-branch.md`,
+    { timeout: 30_000 },
+  )
+  await expect(page.getByTestId('pr-files')).toContainText('# SPM E2E evidence')
+  await page.getByTestId('pr-file-viewed-0').check()
+  await expect(page.getByTestId('pr-file-viewed-0')).toBeChecked()
+  await page.getByTestId('pr-diff-split').click()
+  await expect(page.getByTestId('pr-diff-split')).toHaveAttribute('aria-pressed', 'true')
+  await page.getByTestId('pr-file-toggle-0').click()
+  await expect(page.getByTestId('pr-file-row-0')).not.toContainText('# SPM E2E evidence')
+  await page.getByTestId('pr-file-toggle-0').click()
+  await expect(page.getByTestId('pr-file-row-0')).toContainText('# SPM E2E evidence')
   await expectAccessible(page, 'code')
 
   // -----------------------------------------------------------------------

@@ -1,10 +1,18 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import {
+  computed,
+  defineAsyncComponent,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+} from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '../AppIcon.vue'
 import BaseModal from '../BaseModal.vue'
 import EmptyState from './EmptyState.vue'
-import StatusPill from './StatusPill.vue'
 import { useWorkspaceStore } from '../../stores/workspaceStore'
 import { useAuthStore } from '../../stores/authStore'
 import { useToastStore } from '../../stores/toastStore'
@@ -22,7 +30,6 @@ import type {
   GitCommit,
   GitTag,
   PullRequest,
-  PullRequestFile,
   RepositoryBlameResponse,
   RepositoryBranch,
   RepositoryCommit,
@@ -30,6 +37,11 @@ import type {
   RepositoryTreeEntry,
   RepositoryTreeResponse,
 } from '../../types/workspace'
+
+// The PR list/detail view, diff renderer and checks UI are loaded only when
+// the Pull requests tab is opened, keeping the initial workspace chunk within
+// the offline performance budget.
+const WorkspacePullRequests = defineAsyncComponent(() => import('./WorkspacePullRequests.vue'))
 
 const store = useWorkspaceStore()
 const auth = useAuthStore()
@@ -94,11 +106,7 @@ const listMoreBusy = ref('')
 const provisionBusy = ref(false)
 const syncBusy = ref(false)
 
-const prFilesOpen = ref(false)
-const prFilesLoading = ref(false)
-const prFilesError = ref('')
-const prFilesTarget = ref<PullRequest | null>(null)
-const prFiles = ref<PullRequestFile[]>([])
+const prRefreshKey = ref(0)
 
 const branchModal = ref(false)
 const branchBusy = ref(false)
@@ -121,8 +129,6 @@ const mergeOpen = ref(false)
 const mergeBusy = ref(false)
 const mergeTarget = ref<PullRequest | null>(null)
 const mergeSha = ref('')
-
-const featureFilter = computed(() => String(route.query.feature ?? ''))
 
 const repositories = computed(() => store.repositories)
 const selectedRepository = computed(
@@ -202,13 +208,6 @@ const workItemByID = computed(() => {
 
 const pullRequests = computed(() =>
   [...store.pullRequests].sort((a, b) => b.number - a.number),
-)
-const visiblePullRequests = computed(() =>
-  pullRequests.value.filter(
-    (pr) =>
-      (!selectedRepository.value || pr.repository_id === selectedRepository.value.id) &&
-      matchesFeature(pr.work_item_id),
-  ),
 )
 const openPullRequests = computed(
   () =>
@@ -290,12 +289,6 @@ function cachedCommitRows(repositoryId: string): RepositoryCommit[] {
 
 function cachedTagRows(repositoryId: string): GitTag[] {
   return (store.tags ?? []).filter((tag) => tag.repository_id === repositoryId)
-}
-
-function matchesFeature(workItemId: string | null): boolean {
-  if (!featureFilter.value) return true
-  if (!workItemId) return false
-  return workItemByID.value.get(workItemId)?.feature_id === featureFilter.value
 }
 
 function linkedItem(id: string | null): string {
@@ -923,20 +916,13 @@ async function syncRepository(): Promise<void> {
   }
 }
 
-async function openPrFiles(pr: PullRequest): Promise<void> {
-  prFilesTarget.value = pr
-  prFilesOpen.value = true
-  prFiles.value = []
-  prFilesError.value = ''
-  prFilesLoading.value = true
-  try {
-    const result = await api.getPullRequestFiles(store.projectId, pr.id)
-    prFiles.value = result.files
-  } catch (error) {
-    prFilesError.value = error instanceof Error ? error.message : 'Failed to load changed files'
-  } finally {
-    prFilesLoading.value = false
-  }
+async function openCommitFromPr(sha: string): Promise<void> {
+  if (!sha) return
+  selectedRef.value = sha
+  currentPath.value = ''
+  selectedFile.value = null
+  activeView.value = 'source'
+  await loadTree(true)
 }
 
 function openBranchModal(): void {
@@ -1028,6 +1014,7 @@ async function savePr(): Promise<void> {
     selectedRepoId.value = prForm.repository_id
     selectedRef.value = prForm.target_branch.trim() || selectedRepository.value?.default_branch || 'main'
     activeView.value = 'pull-requests'
+    prRefreshKey.value += 1
     await store.refresh()
     await loadLive()
     toast.success(`Pull request #${created.number} opened.`, 'Source control')
@@ -1053,6 +1040,7 @@ async function confirmMerge(): Promise<void> {
   try {
     await api.mergePullRequest(store.projectId, pr.id, mergeSha.value.trim())
     mergeOpen.value = false
+    prRefreshKey.value += 1
     await store.refresh()
     await loadLive()
     toast.success(`PR #${pr.number} merged and recorded.`, 'Merge complete')
@@ -1736,61 +1724,16 @@ watch(
           </template>
         </div>
 
-        <div v-else>
-          <div v-if="visiblePullRequests.length" class="divide-y divide-slate-100">
-            <div
-              v-for="pr in visiblePullRequests"
-              :id="`code-pr-${pr.id}`"
-              :key="pr.id"
-              class="flex scroll-mt-24 flex-wrap items-start gap-3 px-4 py-4 transition-colors sm:px-6"
-            >
-              <span class="mt-0.5 flex h-9 w-9 flex-none items-center justify-center rounded-full bg-violet-50 text-violet-700">
-                <AppIcon name="pullRequest" :size="17" />
-              </span>
-              <div class="min-w-0 flex-1">
-                <div class="flex flex-wrap items-center gap-2">
-                  <p class="text-sm font-semibold text-slate-900">#{{ pr.number }} {{ pr.title }}</p>
-                  <StatusPill :status="pr.status" />
-                  <span v-if="pr.review_status" class="badge bg-slate-100 text-slate-600 ring-slate-200">Review {{ pr.review_status }}</span>
-                </div>
-                <p class="mt-1 text-xs text-slate-500">
-                  {{ pr.author || 'Unknown author' }} wants to merge
-                  <span class="font-mono">{{ pr.target_branch }}</span>
-                  · {{ timeAgo(pr.created_at) }}
-                </p>
-                <div class="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
-                  <button
-                    v-if="pr.work_item_id"
-                    type="button"
-                    class="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-1 font-mono font-semibold text-indigo-700 hover:bg-indigo-100"
-                    @click="openWorkItem(pr.work_item_id)"
-                  >
-                    <AppIcon name="link" :size="11" />
-                    {{ linkedItem(pr.work_item_id) }}
-                  </button>
-                  <span class="text-slate-500">{{ formatDateTime(pr.created_at) }}</span>
-                </div>
-              </div>
-              <div class="flex flex-wrap items-center gap-2">
-                <button type="button" class="btn-secondary py-1.5 text-xs" @click="openPrFiles(pr)">
-                  <AppIcon name="file" :size="12" />
-                  Files
-                </button>
-                <button
-                  v-if="pr.status === 'open' && canMerge"
-                  type="button"
-                  class="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
-                  @click="openMerge(pr)"
-                >
-                  Merge PR
-                </button>
-              </div>
-            </div>
-          </div>
-          <div v-else class="p-6">
-            <EmptyState title="No pull requests" />
-          </div>
-        </div>
+        <WorkspacePullRequests
+          v-else
+          :project-id="store.projectId"
+          :repository-id="selectedRepository?.id ?? ''"
+          :refresh-key="prRefreshKey"
+          :can-merge="canMerge"
+          @merge="openMerge"
+          @open-work-item="openWorkItem"
+          @open-commit="openCommitFromPr"
+        />
       </section>
     </template>
 
@@ -1901,38 +1844,6 @@ watch(
           <AppIcon v-if="mergeBusy" name="loader" :size="14" class="animate-spin" />
           {{ mergeBusy ? 'Merging…' : 'Merge pull request' }}
         </button>
-      </template>
-    </BaseModal>
-
-    <BaseModal
-      v-model="prFilesOpen"
-      :title="prFilesTarget ? `#${prFilesTarget.number} ${prFilesTarget.title}` : 'Pull request files'"
-      max-width="lg"
-    >
-      <div v-if="prFilesLoading" class="flex items-center gap-2 p-4 text-sm text-slate-500">
-        <AppIcon name="loader" :size="16" class="animate-spin" />
-        Loading changed files…
-      </div>
-      <div v-else-if="prFilesError" class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
-        {{ prFilesError }}
-      </div>
-      <div v-else-if="prFiles.length" class="space-y-3">
-        <div v-for="file in prFiles" :key="file.filename" class="overflow-hidden rounded-xl border border-slate-200">
-          <div class="flex flex-wrap items-center gap-2 bg-slate-50 px-3 py-2">
-            <span class="badge bg-slate-100 text-slate-600 ring-slate-200">{{ file.status }}</span>
-            <span class="min-w-0 flex-1 truncate font-mono text-xs text-slate-800">{{ file.filename }}</span>
-            <span class="text-[11px] font-semibold text-emerald-700">+{{ file.additions }}</span>
-            <span class="text-[11px] font-semibold text-red-700">-{{ file.deletions }}</span>
-          </div>
-          <pre v-if="file.patch" class="max-h-72 overflow-auto bg-slate-950 px-3 py-3 font-mono text-[11px] leading-5 text-slate-100" tabindex="0"><code>{{ file.patch }}</code></pre>
-          <p v-else class="px-3 py-3 text-xs text-slate-500">No textual diff available.</p>
-        </div>
-      </div>
-      <div v-else class="p-4">
-        <EmptyState compact title="No changed files" />
-      </div>
-      <template #footer>
-        <button type="button" class="btn-secondary" @click="prFilesOpen = false">Close</button>
       </template>
     </BaseModal>
   </div>

@@ -512,16 +512,6 @@ func (c *Client) GetRepositoryByID(ctx context.Context, repoID int64) (Repositor
 	return info, nil
 }
 
-// PullRequestFile is one changed file in a pull request review.
-type PullRequestFile struct {
-	Filename  string `json:"filename"`
-	Status    string `json:"status"`
-	Additions int    `json:"additions"`
-	Deletions int    `json:"deletions"`
-	Changes   int    `json:"changes"`
-	Patch     string `json:"patch"`
-}
-
 func (c *Client) repoAPIPath(repoName string, suffix string) string {
 	return fmt.Sprintf("%s/api/v1/repos/%s/%s%s", c.baseURL, c.org, url.PathEscape(repoName), suffix)
 }
@@ -1146,15 +1136,6 @@ func (c *Client) ListRepositoryTagsPage(ctx context.Context, repoName string, pa
 		tags = append(tags, tag)
 	}
 	return tags, pageHasMore(headers, page, limit, len(tags)), nil
-}
-
-// GetPullRequestFiles returns changed files and patches for an internal review.
-func (c *Client) GetPullRequestFiles(ctx context.Context, repoName string, number int) ([]PullRequestFile, error) {
-	var files []PullRequestFile
-	if err := c.getJSON(ctx, c.repoAPIPath(repoName, fmt.Sprintf("/pulls/%d/files", number)), &files); err != nil {
-		return nil, err
-	}
-	return files, nil
 }
 
 // WorkflowRun is a Gitea Actions run. It is the authoritative source for CI

@@ -115,31 +115,34 @@ Full local gates: `powershell -File scripts/verify.ps1` (Docker-based),
   integration/E2E/restore/RPO-RTO evidence that was not actually run; CI is the
   authority.
 - Security claims must match the code. Self-approval tests stay unclaimed until
-  `GOV-03`/`COD-03` exist; `OPS-01` stays in progress until a real restore drill
-  and measured RPO/RTO exist.
+  `GOV-03` exists; `OPS-01` stays in progress until a real restore drill and
+  measured RPO/RTO exist.
 
 ## Current maintenance state (update this section per task)
 
 **Snapshot:** 2026-12-26.
 
 - `master` contains DEL-01 (`630cd9d`), DEL-02 (PR #87, code head `08e32c2`),
-  COD-01 (PR #93, code head `513d36a`) and COD-02 (PR #95, code head `a14f37c`).
-  All are DONE in `TASKS.md`; Phase 5 is 5 done / 7 todo and the overall plan
-  is 36 done / 92 todo. Open Dependabot alerts: **1 medium**
-  (`postcss-selector-parser`, alert #24), fixed by PR #95 and expected to close
-  when merged; re-check after merge. Run `git log -1` for the exact current head.
-- Next ready cards: **COD-03** (PR list/detail/checks, branch
-  `feature/code-prs`, optionally split into 3a/3b), unblocked by COD-01, and
+  COD-01 (PR #93, code head `513d36a`), COD-02 (PR #95, code head `a14f37c`)
+  and COD-03 (PR #96, code head `114aa5f`, all 11 required contexts green).
+  All are DONE in `TASKS.md`; Phase 5 is 6 done / 6 todo and the overall plan
+  is 37 done / 91 todo. Open Dependabot alerts: **0** (alert #24 closed after
+  PR #95); re-check after dependency changes. Run `git log -1` for the exact
+  current head.
+- Next ready cards: **GOV-03** (reviewer identity and anti-self-approval, branch
+  `feature/code-reviews-identity`), unblocked by GOV-01 and COD-03, and
   **COD-07** (code search, blame performance and large repositories, branch
-  `feature/code-search`), unblocked by COD-02. Keep code-browser highlighting
-  offline and tree/file loading lazy and guarded. `DEL-03` is not ready: it also
-  needs `GOV-03`, which still depends on `COD-03`; `DEL-04` needs DEL-03.
-- Blocked/deferred: `GOV-03` needs `COD-03`; `COD-04` needs `COD-03` and
-  `GOV-03`; `COD-05` needs `COD-04` and `TST-05`; `DEL-03` needs `GOV-03`;
-  `DEL-04` needs DEL-03; `QAT-01` is at 22.2% Go coverage versus the 75%/90%
-  target; `QAT-04/05/06/10` have TODO dependencies. `OPS-01` remains IN PROGRESS
-  pending WAL/PITR, a real restore drill and measured RPO/RTO; `OPS-02`,
-  `OPS-03`, `OPS-11` depend on it.
+  `feature/code-search`), unblocked by COD-02. GOV-03 is the P0 blocker that
+  unblocks COD-04 and DEL-03. Keep code-browser highlighting offline and
+  tree/file loading lazy and guarded.
+- Blocked/deferred: `COD-04` needs `GOV-03`; `COD-05` needs `COD-04` and
+  `TST-05`; `DEL-03` needs `GOV-03`; `DEL-04` needs DEL-03; `QAT-01` is at
+  22.2% Go coverage versus the 75%/90% target; `QAT-04/05/06/10` have TODO
+  dependencies. `OPS-01` remains IN PROGRESS pending WAL/PITR, a real restore
+  drill and measured RPO/RTO; `OPS-02`, `OPS-03`, `OPS-11` depend on it.
+- UI gzip budget is tight after COD-03 (`224.2 KiB` JS of `224.6 KiB`), so new
+  view code for upcoming cards must stay lazy or compact and pass
+  `npm run bundle:check`.
 - Baseline toolchain is now Go `1.27.5` with `golang.org/x/net` `v0.64.0` and
   `golang.org/x/crypto` `v0.60.0` (security bump in PR #93 for reachable
   GO-2026-7051/7052); all Go builder images use `golang:1.27.5-alpine`.

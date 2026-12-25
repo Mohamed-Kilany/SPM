@@ -264,25 +264,48 @@ func (h *GiteaHandler) handlePush(ctx context.Context, body []byte) error {
 // Pull request
 // ---------------------------------------------------------------------------
 
+type PullRequestPayloadLabel struct {
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Color       string `json:"color"`
+	Description string `json:"description"`
+}
+
 type PullRequestPayload struct {
 	Action      string `json:"action"`
 	Number      int    `json:"number"`
 	PullRequest struct {
-		Number         int       `json:"number"`
-		Title          string    `json:"title"`
-		Body           string    `json:"body"`
-		State          string    `json:"state"`
-		Merged         bool      `json:"merged"`
-		MergeCommitSHA string    `json:"merge_commit_sha"`
-		CreatedAt      time.Time `json:"created_at"`
-		UpdatedAt      time.Time `json:"updated_at"`
-		MergedAt       time.Time `json:"merged_at"`
-		Head           struct {
+		Number             int                       `json:"number"`
+		Title              string                    `json:"title"`
+		Body               string                    `json:"body"`
+		State              string                    `json:"state"`
+		Draft              *bool                     `json:"draft"`
+		Merged             bool                      `json:"merged"`
+		Mergeable          *bool                     `json:"mergeable"`
+		MergeCommitSHA     string                    `json:"merge_commit_sha"`
+		HTMLURL            string                    `json:"html_url"`
+		Labels             []PullRequestPayloadLabel `json:"labels"`
+		RequestedReviewers []struct {
+			Login string `json:"login"`
+		} `json:"requested_reviewers"`
+		CreatedAt    time.Time  `json:"created_at"`
+		UpdatedAt    time.Time  `json:"updated_at"`
+		MergedAt     time.Time  `json:"merged_at"`
+		ClosedAt     *time.Time `json:"closed_at"`
+		Additions    *int       `json:"additions"`
+		Deletions    *int       `json:"deletions"`
+		ChangedFiles *int       `json:"changed_files"`
+		Comments     *int       `json:"comments"`
+		MergedBy     *struct {
+			Login string `json:"login"`
+		} `json:"merged_by"`
+		Head struct {
 			Ref string `json:"ref"`
 			Sha string `json:"sha"`
 		} `json:"head"`
 		Base struct {
 			Ref string `json:"ref"`
+			Sha string `json:"sha"`
 		} `json:"base"`
 		User struct {
 			Login string `json:"login"`
@@ -292,6 +315,57 @@ type PullRequestPayload struct {
 		Name     string `json:"name"`
 		FullName string `json:"full_name"`
 	} `json:"repository"`
+}
+
+// pullRequestSyncInput maps a Gitea pull_request webhook onto the projection
+// upsert. Provider lists and detail reads use the same projection fields, so
+// webhook-driven updates keep the offline cache complete and consistent.
+func pullRequestSyncInput(payload PullRequestPayload, updatedAt time.Time) prSyncInput {
+	number := payload.PullRequest.Number
+	if number == 0 {
+		number = payload.Number
+	}
+	in := prSyncInput{
+		Number: number, Title: payload.PullRequest.Title, Description: payload.PullRequest.Body,
+		Branch: payload.PullRequest.Head.Ref, TargetBranch: payload.PullRequest.Base.Ref,
+		Author: payload.PullRequest.User.Login, State: payload.PullRequest.State,
+		Merged: payload.PullRequest.Merged, MergeSHA: payload.PullRequest.MergeCommitSHA,
+		HeadSHA: payload.PullRequest.Head.Sha, BaseSHA: payload.PullRequest.Base.Sha,
+		HTMLURL: payload.PullRequest.HTMLURL, CreatedAt: payload.PullRequest.CreatedAt,
+		UpdatedAt: updatedAt, Draft: payload.PullRequest.Draft, Mergeable: payload.PullRequest.Mergeable,
+		Additions: payload.PullRequest.Additions, Deletions: payload.PullRequest.Deletions,
+		ChangedFiles: payload.PullRequest.ChangedFiles, Comments: payload.PullRequest.Comments,
+		ClosedAt: payload.PullRequest.ClosedAt,
+	}
+	if payload.PullRequest.Labels != nil {
+		labels := make([]prSyncLabel, 0, len(payload.PullRequest.Labels))
+		for _, label := range payload.PullRequest.Labels {
+			labels = append(labels, prSyncLabel{
+				ID: label.ID, Name: label.Name, Color: label.Color, Description: label.Description,
+			})
+		}
+		in.LabelsJSON, _ = json.Marshal(labels)
+	}
+	if payload.PullRequest.RequestedReviewers != nil {
+		reviewers := make([]string, 0, len(payload.PullRequest.RequestedReviewers))
+		for _, reviewer := range payload.PullRequest.RequestedReviewers {
+			if login := strings.TrimSpace(reviewer.Login); login != "" {
+				reviewers = append(reviewers, login)
+			}
+		}
+		in.RequestedReviewersJSON, _ = json.Marshal(reviewers)
+	}
+	if payload.PullRequest.MergedBy != nil {
+		in.MergedBy = strings.TrimSpace(payload.PullRequest.MergedBy.Login)
+	}
+	mergedAt := payload.PullRequest.MergedAt
+	if mergedAt.IsZero() && payload.PullRequest.Merged && payload.PullRequest.ClosedAt != nil {
+		mergedAt = *payload.PullRequest.ClosedAt
+	}
+	if !mergedAt.IsZero() {
+		in.MergedAt = &mergedAt
+	}
+	return in
 }
 
 func (h *GiteaHandler) handlePullRequest(ctx context.Context, body []byte) error {
@@ -307,17 +381,14 @@ func (h *GiteaHandler) handlePullRequest(ctx context.Context, body []byte) error
 	if payload.PullRequest.MergedAt.After(updatedAt) {
 		updatedAt = payload.PullRequest.MergedAt
 	}
+	if payload.PullRequest.ClosedAt != nil && payload.PullRequest.ClosedAt.After(updatedAt) {
+		updatedAt = *payload.PullRequest.ClosedAt
+	}
 	if updatedAt.IsZero() {
 		updatedAt = time.Now().UTC()
 	}
 	if repo, repoErr := resolveWorkspaceRepo(ctx, h.db, "gitea", []string{payload.Repository.FullName, payload.Repository.Name}, ""); repoErr == nil {
-		if _, err := syncPullRequest(ctx, h.db, h.events, repo, prSyncInput{
-			Number: number, Title: payload.PullRequest.Title, Description: payload.PullRequest.Body,
-			Branch: payload.PullRequest.Head.Ref, TargetBranch: payload.PullRequest.Base.Ref,
-			Author: payload.PullRequest.User.Login, State: payload.PullRequest.State,
-			Merged: payload.PullRequest.Merged, MergeSHA: payload.PullRequest.MergeCommitSHA,
-			HeadSHA: payload.PullRequest.Head.Sha, UpdatedAt: updatedAt,
-		}); err != nil {
+		if _, err := syncPullRequest(ctx, h.db, h.events, repo, pullRequestSyncInput(payload, updatedAt)); err != nil {
 			return err
 		}
 	}

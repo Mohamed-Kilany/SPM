@@ -4,6 +4,12 @@ import { fileURLToPath, URL } from 'node:url'
 
 export default defineConfig({
   plugins: [vue()],
+  build: {
+    // The offline SPA loads lazy workspace chunks on demand with native ESM
+    // imports; skipping Vite's preload polyfill/helper keeps the gzip budget
+    // for application code.
+    modulePreload: false,
+  },
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
