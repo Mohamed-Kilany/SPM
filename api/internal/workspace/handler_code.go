@@ -208,7 +208,7 @@ func (h *Handler) cachedCommits(ctx context.Context, target repositoryTarget, re
 		return nil, false, false
 	}
 	defer rows.Close()
-	commits := make([]gitengine.RepositoryCommit, 0, limit)
+	commits := make([]gitengine.RepositoryCommit, 0)
 	for rows.Next() {
 		var commit gitengine.RepositoryCommit
 		if err := rows.Scan(&commit.SHA, &commit.Message, &commit.AuthorName,
@@ -275,7 +275,7 @@ func (h *Handler) cachedBranches(ctx context.Context, target repositoryTarget, p
 		return nil, false, false
 	}
 	defer rows.Close()
-	branches := make([]gitengine.RepositoryBranch, 0, limit)
+	branches := make([]gitengine.RepositoryBranch, 0)
 	for rows.Next() {
 		var branch gitengine.RepositoryBranch
 		if err := rows.Scan(&branch.Name, &branch.CommitSHA, &branch.CommitMessage,
@@ -316,7 +316,7 @@ func (h *Handler) GetRepositoryTags(c *gin.Context) {
 		return
 	}
 	defer rows.Close()
-	tags := make([]GitTag, 0, limit)
+	tags := make([]GitTag, 0)
 	for rows.Next() {
 		var tag GitTag
 		if err := rows.Scan(&tag.ID, &tag.RepositoryID, &tag.Name, &tag.CommitSHA, &tag.Message,
@@ -363,7 +363,7 @@ func (h *Handler) ListRepositories(c *gin.Context) {
 		return
 	}
 	defer rows.Close()
-	repositories := make([]GitRepository, 0, limit)
+	repositories := make([]GitRepository, 0)
 	for rows.Next() {
 		var r GitRepository
 		if err := rows.Scan(&r.ID, &r.ProjectID, &r.Provider, &r.Name, &r.URL,

@@ -404,20 +404,20 @@ func (s *Syncer) applyInventory(ctx context.Context, repo repositoryRow, attempt
 	_, err = tx.Exec(ctx, `
 		UPDATE git_repositories SET
 			provider_repo_id=$2,
-			provider_full_name=$3,
-			url=CASE WHEN $4 <> '' THEN $4 ELSE url END,
-			default_branch=$5,
-			default_branch_sha=$6,
+			provider_full_name=$3::text,
+			url=CASE WHEN $4::text <> '' THEN $4::text ELSE url::text END,
+			default_branch=$5::text,
+			default_branch_sha=$6::text,
 			default_branch_protected=$7,
 			provider_updated_at=$8,
 			sync_status='ok',
 			last_sync_attempt_at=$9,
 			last_synced_at=$9,
 			last_sync_error='',
-			updated_at=CASE WHEN sync_status <> 'ok' OR last_sync_error <> '' OR default_branch <> $5
-				OR COALESCE(default_branch_sha, '') <> $6 OR default_branch_protected <> $7
-				OR COALESCE(provider_full_name, '') <> $3 OR provider_repo_id IS DISTINCT FROM $2
-				OR ($4 <> '' AND COALESCE(url, '') <> $4)
+			updated_at=CASE WHEN sync_status <> 'ok' OR last_sync_error <> '' OR default_branch::text <> $5::text
+				OR COALESCE(default_branch_sha, '')::text <> $6::text OR default_branch_protected <> $7
+				OR COALESCE(provider_full_name, '')::text <> $3::text OR provider_repo_id IS DISTINCT FROM $2
+				OR ($4::text <> '' AND COALESCE(url, '')::text <> $4::text)
 				THEN NOW() ELSE updated_at END
 		WHERE id=$1 AND project_id=$10`,
 		repo.ID, providerRepoID, fullName, repoURL, defaultBranch, defaultSHA, defaultProtected,
@@ -550,10 +550,10 @@ func (s *Syncer) recordUnavailable(ctx context.Context, repo repositoryRow, atte
 		(fullName != "" && repo.ProviderFullName != fullName)
 	if _, err := s.db.Exec(ctx, `
 		UPDATE git_repositories SET
-			sync_status=$3,
+			sync_status=$3::text,
 			last_sync_attempt_at=$4,
-			last_sync_error=$5,
-			provider_full_name=CASE WHEN $6 <> '' THEN $6 ELSE provider_full_name END,
+			last_sync_error=$5::text,
+			provider_full_name=CASE WHEN $6::text <> '' THEN $6::text ELSE provider_full_name::text END,
 			updated_at=CASE WHEN $7 THEN NOW() ELSE updated_at END
 		WHERE id=$1 AND project_id=$2`,
 		repo.ID, repo.ProjectID, status, attemptAt, message, fullName, stateChanged); err != nil {
