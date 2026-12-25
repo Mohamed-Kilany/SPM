@@ -292,13 +292,14 @@ func TestRepositorySync_PaginatesIdempotentlyAndSurfacesProviderState(t *testing
 	var firstTagID string
 	require.NoError(t, pool.QueryRow(ctx, `
 		SELECT id::text FROM git_tags WHERE repository_id=$1 AND name='v1.0.000'`, repoID).Scan(&firstTagID))
-	firstSynced := *first.LastSyncedAt
 	idle, err := syncer.SyncRepository(ctx, projectID, repoID, "scheduled")
 	require.NoError(t, err)
 	assert.Equal(t, "ok", idle.SyncStatus)
 	assert.Equal(t, 55, idle.BranchCount)
 	assert.Equal(t, 55, idle.TagCount)
 	assert.Equal(t, 60, idle.CommitCount)
+	require.NotNil(t, idle.LastSyncedAt)
+	previousSynced := *idle.LastSyncedAt
 	var secondTagID string
 	require.NoError(t, pool.QueryRow(ctx, `
 		SELECT id::text FROM git_tags WHERE repository_id=$1 AND name='v1.0.000'`, repoID).Scan(&secondTagID))
@@ -315,7 +316,7 @@ func TestRepositorySync_PaginatesIdempotentlyAndSurfacesProviderState(t *testing
 	assert.Equal(t, "error", failed.SyncStatus)
 	assert.NotEmpty(t, failed.LastSyncError)
 	require.NotNil(t, failed.LastSyncedAt)
-	assert.Equal(t, firstSynced.UTC(), failed.LastSyncedAt.UTC())
+	assert.Equal(t, previousSynced.UTC(), failed.LastSyncedAt.UTC())
 	assert.Equal(t, 55, failed.BranchCount)
 	assert.Equal(t, 55, failed.TagCount)
 	assert.Equal(t, 60, failed.CommitCount)
