@@ -6860,7 +6860,7 @@ components:
       required: [id, type, actor, actor_name, created_at]
       properties:
         id: {type: string}
-        type: {type: string, description: normalized event type such as opened, commented: '', reviewed: '', review_comment: '', commits_pushed: '', labeled: '', review_requested: '', renamed: '', retargeted: '', merged: '', closed or reopened: ''}
+        type: {type: string, description: 'normalized event type such as opened, commented, reviewed, review_comment, commits_pushed, labeled, review_requested, renamed, retargeted, merged, closed or reopened'}
         actor: {type: string}
         actor_name: {type: string}
         body: {type: string}
