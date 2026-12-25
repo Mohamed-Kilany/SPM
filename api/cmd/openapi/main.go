@@ -756,6 +756,119 @@ properties:
   provider: { type: string, enum: [gitea, github, gitlab, bitbucket] }
   default_branch: { type: string }
   description: { type: string }`,
+	"Repository": `type: object
+required: [id, project_id, provider, name, default_branch, sync_status, created_at, updated_at]
+properties:
+  id: { type: string, format: uuid }
+  project_id: { type: string, format: uuid }
+  provider: { type: string }
+  name: { type: string }
+  url: { type: string }
+  default_branch: { type: string }
+  default_branch_sha: { type: string }
+  default_branch_protected: { type: boolean }
+  external_id: { type: string }
+  provider_repo_id: { type: [integer, "null"], format: int64 }
+  provider_full_name: { type: string }
+  sync_status: { type: string, enum: [never, ok, missing, renamed, error] }
+  last_sync_attempt_at: { type: [string, "null"], format: date-time }
+  last_synced_at: { type: [string, "null"], format: date-time }
+  last_sync_error: { type: string }
+  provider_updated_at: { type: [string, "null"], format: date-time }
+  webhook_url: { type: string }
+  created_at: { type: string, format: date-time }
+  updated_at: { type: string, format: date-time }`,
+	"RepositoryList": `type: object
+required: [repositories, page, limit, has_more]
+properties:
+  repositories:
+    type: array
+    items:
+      $ref: '#/components/schemas/Repository'
+  page: { type: integer, minimum: 1 }
+  limit: { type: integer, minimum: 1, maximum: 100 }
+  has_more: { type: boolean }`,
+	"RepositorySyncResult": `type: object
+required: [repository_id, project_id, name, provider, sync_status, branch_count, tag_count, commit_count]
+description: Result of one provider reconciliation. missing/renamed/error statuses are returned with the cached inventory left intact and last_sync_error populated.
+properties:
+  repository_id: { type: string, format: uuid }
+  project_id: { type: string, format: uuid }
+  name: { type: string }
+  provider: { type: string }
+  provider_repo_id: { type: [integer, "null"], format: int64 }
+  provider_full_name: { type: string }
+  default_branch: { type: string }
+  default_branch_sha: { type: string }
+  default_branch_protected: { type: boolean }
+  sync_status: { type: string, enum: [never, ok, missing, renamed, error] }
+  last_sync_attempt_at: { type: [string, "null"], format: date-time }
+  last_synced_at: { type: [string, "null"], format: date-time }
+  last_sync_error: { type: string }
+  branch_count: { type: integer, minimum: 0 }
+  tag_count: { type: integer, minimum: 0 }
+  commit_count: { type: integer, minimum: 0 }`,
+	"RepositoryTag": `type: object
+required: [id, repository_id, name]
+properties:
+  id: { type: string, format: uuid }
+  repository_id: { type: string, format: uuid }
+  name: { type: string }
+  commit_sha: { type: string }
+  message: { type: string }
+  tagger_name: { type: string }
+  tagger_email: { type: string }
+  tagged_at: { type: [string, "null"], format: date-time }
+  created_at: { type: string, format: date-time }
+  updated_at: { type: string, format: date-time }`,
+	"RepositoryTagList": `type: object
+required: [tags, page, limit, has_more]
+properties:
+  tags:
+    type: array
+    items:
+      $ref: '#/components/schemas/RepositoryTag'
+  page: { type: integer, minimum: 1 }
+  limit: { type: integer, minimum: 1, maximum: 100 }
+  has_more: { type: boolean }
+  source: { type: string, enum: [cache] }`,
+	"RepositoryCommit": `type: object
+properties:
+  sha: { type: string }
+  message: { type: string }
+  author_name: { type: string }
+  author_email: { type: string }
+  committed_at: { type: string, format: date-time }`,
+	"RepositoryCommitPage": `type: object
+required: [ref, commits, page, limit, has_more]
+properties:
+  ref: { type: string }
+  commits:
+    type: array
+    items:
+      $ref: '#/components/schemas/RepositoryCommit'
+  page: { type: integer, minimum: 1 }
+  limit: { type: integer, minimum: 1, maximum: 100 }
+  has_more: { type: boolean }
+  source: { type: string, enum: [provider, cache] }`,
+	"RepositoryBranch": `type: object
+properties:
+  name: { type: string }
+  commit_sha: { type: string }
+  commit_message: { type: string }
+  protected: { type: boolean }
+  updated_at: { type: string, format: date-time }`,
+	"RepositoryBranchPage": `type: object
+required: [branches, page, limit, has_more]
+properties:
+  branches:
+    type: array
+    items:
+      $ref: '#/components/schemas/RepositoryBranch'
+  page: { type: integer, minimum: 1 }
+  limit: { type: integer, minimum: 1, maximum: 100 }
+  has_more: { type: boolean }
+  source: { type: string, enum: [provider, cache] }`,
 	"WebhookTokenRotationInput": `type: object
 properties:
   overlap_seconds:
@@ -1505,6 +1618,9 @@ func operationYAML(route server.Route, openAPIPath string) string {
 	if params := auditQueryParameters(openAPIPath); params != "" {
 		b.WriteString(params)
 	}
+	if params := repositoryQueryParameters(route.Method, openAPIPath); params != "" {
+		b.WriteString(params)
+	}
 	if params := revisionParameters(route.Method, openAPIPath); params != "" {
 		b.WriteString(params)
 	}
@@ -1697,6 +1813,31 @@ func auditQueryParameters(path string) string {
 	return b.String()
 }
 
+// repositoryQueryParameters documents the bounded pagination and ref filters
+// used by the cached/live repository inventory endpoints.
+func repositoryQueryParameters(method, path string) string {
+	if !strings.EqualFold(method, "GET") {
+		return ""
+	}
+	switch {
+	case strings.HasSuffix(path, "/repositories"):
+		return "parameters:\n" +
+			"  - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}\n" +
+			"  - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}\n"
+	case strings.HasSuffix(path, "/repositories/{repoId}/commits"):
+		return "parameters:\n" +
+			"  - {name: ref, in: query, schema: {type: string}, description: Branch or ref; defaults to the default branch}\n" +
+			"  - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}\n" +
+			"  - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 30}}\n"
+	case strings.HasSuffix(path, "/repositories/{repoId}/branches"),
+		strings.HasSuffix(path, "/repositories/{repoId}/tags"):
+		return "parameters:\n" +
+			"  - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}\n" +
+			"  - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}\n"
+	}
+	return ""
+}
+
 func securityFor(auth server.AuthLevel) string {
 	if auth == server.AuthPublic {
 		return "security: []\n"
@@ -1729,6 +1870,7 @@ func successCode(method, path string) string {
 			strings.HasSuffix(path, "/auth/stream-ticket"),
 			strings.HasSuffix(path, "/ai/ask"),
 			strings.HasSuffix(path, "/provision"),
+			strings.HasSuffix(path, "/sync"),
 			strings.HasSuffix(path, "/watch"),
 			strings.HasSuffix(path, "/webhook-token/rotate"),
 			strings.HasSuffix(path, "/requeue"),
@@ -1816,6 +1958,7 @@ func requestSchema(method, path string) string {
 	}
 	switch {
 	case strings.HasSuffix(path, "/provision"),
+		strings.HasSuffix(path, "/sync"),
 		strings.HasSuffix(path, "/requeue"),
 		strings.HasSuffix(path, "/auth/logout"),
 		strings.HasSuffix(path, "/auth/sessions/revoke-others"):
@@ -1956,6 +2099,16 @@ func successSchema(method, path string) string {
 	switch {
 	case isAttachmentDownload(method, path):
 		return ""
+	case strings.HasSuffix(path, "/repositories/{repoId}/sync"):
+		return "RepositorySyncResult"
+	case strings.HasSuffix(path, "/repositories/{repoId}/tags"):
+		return "RepositoryTagList"
+	case strings.HasSuffix(path, "/repositories/{repoId}/commits"):
+		return "RepositoryCommitPage"
+	case strings.HasSuffix(path, "/repositories/{repoId}/branches"):
+		return "RepositoryBranchPage"
+	case strings.HasSuffix(path, "/repositories") && strings.EqualFold(method, "GET"):
+		return "RepositoryList"
 	case strings.HasSuffix(path, "/sprints/{sprintId}/metrics"):
 		return "SprintMetrics"
 	case strings.HasSuffix(path, "/sprints/{sprintId}/close-preview"):
@@ -2168,7 +2321,12 @@ var summaryOverrides = map[string]string{
 	"GET /api/v1/projects/{id}/ai/insights":                                                         "Get AI insights",
 	"POST /api/v1/projects/{id}/pull-requests/{prId}/merge":                                         "Merge a pull request",
 	"POST /api/v1/projects/{id}/repositories/{repoId}/provision":                                    "Provision a repository",
+	"POST /api/v1/projects/{id}/repositories/{repoId}/sync":                                         "Synchronize a repository from Gitea",
 	"POST /api/v1/projects/{id}/repositories/{repoId}/webhook-token/rotate":                         "Rotate a repository webhook token",
+	"GET /api/v1/projects/{id}/repositories":                                                        "List project repositories",
+	"GET /api/v1/projects/{id}/repositories/{repoId}/commits":                                       "List repository commits",
+	"GET /api/v1/projects/{id}/repositories/{repoId}/branches":                                      "List repository branches",
+	"GET /api/v1/projects/{id}/repositories/{repoId}/tags":                                          "List repository tags",
 	"POST /api/v1/projects/{id}/test-runs/import":                                                   "Import test results",
 	"POST /api/v1/projects/{id}/repositories":                                                       "Create a repository",
 	"POST /api/v1/projects/{id}/branches":                                                           "Create a branch",

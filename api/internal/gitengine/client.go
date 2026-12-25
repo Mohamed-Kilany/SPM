@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -388,6 +389,66 @@ type RepositoryBranch struct {
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
+// RepositoryTag is a provider tag summary stored in the inventory cache.
+type RepositoryTag struct {
+	Name        string    `json:"name"`
+	CommitSHA   string    `json:"commit_sha"`
+	Message     string    `json:"message"`
+	TaggerName  string    `json:"tagger_name"`
+	TaggerEmail string    `json:"tagger_email"`
+	TaggedAt    time.Time `json:"tagged_at"`
+}
+
+// RepositoryInfo is the provider metadata refreshed by inventory sync. It is
+// read-only: SPM never creates or renames repositories from this model.
+type RepositoryInfo struct {
+	ID            int64      `json:"id"`
+	Name          string     `json:"name"`
+	FullName      string     `json:"full_name"`
+	HTMLURL       string     `json:"html_url"`
+	CloneURL      string     `json:"clone_url"`
+	SSHURL        string     `json:"ssh_url"`
+	DefaultBranch string     `json:"default_branch"`
+	Description   string     `json:"description"`
+	Empty         bool       `json:"empty"`
+	Archived      bool       `json:"archived"`
+	Private       bool       `json:"private"`
+	UpdatedAt     *time.Time `json:"updated_at"`
+	CreatedAt     *time.Time `json:"created_at"`
+}
+
+// GetRepository reads one repository by name. A 404 is wrapped as
+// ErrRepositoryNotFound so the syncer can classify deleted or renamed repos.
+func (c *Client) GetRepository(ctx context.Context, repoName string) (RepositoryInfo, error) {
+	var info RepositoryInfo
+	status, _, err := c.fetchJSON(ctx, c.repoAPIPath(repoName, ""), &info)
+	if status == http.StatusNotFound {
+		return info, fmt.Errorf("gitengine: repository %q not found: %w", repoName, ErrRepositoryNotFound)
+	}
+	if err != nil {
+		return info, err
+	}
+	return info, nil
+}
+
+// GetRepositoryByID resolves a repository by its stable provider ID. The
+// syncer uses it to detect a rename after the linked name starts returning 404.
+func (c *Client) GetRepositoryByID(ctx context.Context, repoID int64) (RepositoryInfo, error) {
+	var info RepositoryInfo
+	if repoID <= 0 {
+		return info, fmt.Errorf("gitengine: invalid repository id %d", repoID)
+	}
+	endpoint := fmt.Sprintf("%s/api/v1/repositories/%d", c.baseURL, repoID)
+	status, _, err := c.fetchJSON(ctx, endpoint, &info)
+	if status == http.StatusNotFound {
+		return info, fmt.Errorf("gitengine: repository id %d not found: %w", repoID, ErrRepositoryNotFound)
+	}
+	if err != nil {
+		return info, err
+	}
+	return info, nil
+}
+
 // PullRequestFile is one changed file in a pull request review.
 type PullRequestFile struct {
 	Filename  string `json:"filename"`
@@ -403,28 +464,46 @@ func (c *Client) repoAPIPath(repoName string, suffix string) string {
 }
 
 func (c *Client) getJSON(ctx context.Context, endpoint string, out interface{}) error {
+	_, _, err := c.fetchJSON(ctx, endpoint, out)
+	return err
+}
+
+// fetchJSON returns the HTTP status and headers alongside the decoded body so
+// inventory sync can distinguish provider 404s and read pagination headers.
+func (c *Client) fetchJSON(ctx context.Context, endpoint string, out interface{}) (int, http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return fmt.Errorf("gitengine: build request: %w", err)
+		return 0, nil, fmt.Errorf("gitengine: build request: %w", err)
 	}
 	req.Header.Set("Authorization", "token "+c.token)
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("gitengine: request failed: %w", err)
+		return 0, nil, fmt.Errorf("gitengine: request failed: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return fmt.Errorf("gitengine: Gitea rejected GITEA_API_TOKEN (status %d); re-run start-stack.ps1 to provision a valid service token", resp.StatusCode)
+		return resp.StatusCode, resp.Header, fmt.Errorf("gitengine: Gitea rejected GITEA_API_TOKEN (status %d); re-run start-stack.ps1 to provision a valid service token", resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("gitengine: unexpected status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return resp.StatusCode, resp.Header, fmt.Errorf("gitengine: unexpected status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return fmt.Errorf("gitengine: decode response: %w", err)
+		return resp.StatusCode, resp.Header, fmt.Errorf("gitengine: decode response: %w", err)
 	}
-	return nil
+	return resp.StatusCode, resp.Header, nil
+}
+
+// pageHasMore uses the provider total when Gitea returns X-Total-Count and
+// otherwise treats a full page as evidence that another page may exist.
+func pageHasMore(headers http.Header, page, limit, count int) bool {
+	if raw := strings.TrimSpace(headers.Get("X-Total-Count")); raw != "" {
+		if total, err := strconv.ParseInt(raw, 10, 64); err == nil && total >= 0 {
+			return int64(page*limit) < total
+		}
+	}
+	return limit > 0 && count >= limit
 }
 
 func escapeContentPath(value string) string {
@@ -487,8 +566,9 @@ func (c *Client) GetRepositoryFile(ctx context.Context, repoName, ref, filePath 
 	return file, nil
 }
 
-// ListRepositoryCommits returns the newest commits for a ref.
-func (c *Client) ListRepositoryCommits(ctx context.Context, repoName, ref string, page, limit int) ([]RepositoryCommit, error) {
+// ListRepositoryCommits returns one page of commits for a ref and whether the
+// provider reports more pages.
+func (c *Client) ListRepositoryCommitsPage(ctx context.Context, repoName, ref string, page, limit int) ([]RepositoryCommit, bool, error) {
 	if page < 1 {
 		page = 1
 	}
@@ -510,8 +590,9 @@ func (c *Client) ListRepositoryCommits(ctx context.Context, repoName, ref string
 			} `json:"author"`
 		} `json:"commit"`
 	}
-	if err := c.getJSON(ctx, c.repoAPIPath(repoName, suffix), &payload); err != nil {
-		return nil, err
+	_, headers, err := c.fetchJSON(ctx, c.repoAPIPath(repoName, suffix), &payload)
+	if err != nil {
+		return nil, false, err
 	}
 	commits := make([]RepositoryCommit, 0, len(payload))
 	for _, entry := range payload {
@@ -521,11 +602,27 @@ func (c *Client) ListRepositoryCommits(ctx context.Context, repoName, ref string
 			CommittedAt: entry.Commit.Author.Date,
 		})
 	}
-	return commits, nil
+	return commits, pageHasMore(headers, page, limit, len(commits)), nil
 }
 
-// ListRepositoryBranches returns remote branches for the SPM branch browser.
-func (c *Client) ListRepositoryBranches(ctx context.Context, repoName string) ([]RepositoryBranch, error) {
+// ListRepositoryCommits returns the newest commits for a ref. Callers that
+// expose history use ListRepositoryCommitsPage so the UI can paginate.
+func (c *Client) ListRepositoryCommits(ctx context.Context, repoName, ref string, page, limit int) ([]RepositoryCommit, error) {
+	commits, _, err := c.ListRepositoryCommitsPage(ctx, repoName, ref, page, limit)
+	return commits, err
+}
+
+// ListRepositoryBranchesPage returns one page of remote branches. Gitea's
+// branch endpoint is paginated so large repositories never produce unbounded
+// responses.
+func (c *Client) ListRepositoryBranchesPage(ctx context.Context, repoName string, page, limit int) ([]RepositoryBranch, bool, error) {
+	if page < 1 {
+		page = 1
+	}
+	if limit < 1 || limit > 100 {
+		limit = 50
+	}
+	suffix := fmt.Sprintf("/branches?page=%d&limit=%d", page, limit)
 	var payload []struct {
 		Name      string `json:"name"`
 		Protected bool   `json:"protected"`
@@ -535,8 +632,9 @@ func (c *Client) ListRepositoryBranches(ctx context.Context, repoName string) ([
 			Timestamp time.Time `json:"timestamp"`
 		} `json:"commit"`
 	}
-	if err := c.getJSON(ctx, c.repoAPIPath(repoName, "/branches?limit=100"), &payload); err != nil {
-		return nil, err
+	_, headers, err := c.fetchJSON(ctx, c.repoAPIPath(repoName, suffix), &payload)
+	if err != nil {
+		return nil, false, err
 	}
 	branches := make([]RepositoryBranch, 0, len(payload))
 	for _, entry := range payload {
@@ -545,7 +643,71 @@ func (c *Client) ListRepositoryBranches(ctx context.Context, repoName string) ([
 			Protected: entry.Protected, UpdatedAt: entry.Commit.Timestamp,
 		})
 	}
-	return branches, nil
+	return branches, pageHasMore(headers, page, limit, len(branches)), nil
+}
+
+// ListRepositoryBranches returns the first page of remote branches.
+func (c *Client) ListRepositoryBranches(ctx context.Context, repoName string) ([]RepositoryBranch, error) {
+	branches, _, err := c.ListRepositoryBranchesPage(ctx, repoName, 1, 100)
+	return branches, err
+}
+
+// ListRepositoryTagsPage returns one page of tags with their target commit and
+// annotation metadata.
+func (c *Client) ListRepositoryTagsPage(ctx context.Context, repoName string, page, limit int) ([]RepositoryTag, bool, error) {
+	if page < 1 {
+		page = 1
+	}
+	if limit < 1 || limit > 100 {
+		limit = 50
+	}
+	suffix := fmt.Sprintf("/tags?page=%d&limit=%d", page, limit)
+	var payload []struct {
+		Name    string `json:"name"`
+		Message string `json:"message"`
+		Tagger  *struct {
+			Name  string    `json:"name"`
+			Email string    `json:"email"`
+			Date  time.Time `json:"date"`
+		} `json:"tagger"`
+		Commit struct {
+			SHA     string `json:"sha"`
+			Message string `json:"message"`
+			Author  struct {
+				Name  string    `json:"name"`
+				Email string    `json:"email"`
+				Date  time.Time `json:"date"`
+			} `json:"author"`
+		} `json:"commit"`
+	}
+	_, headers, err := c.fetchJSON(ctx, c.repoAPIPath(repoName, suffix), &payload)
+	if err != nil {
+		return nil, false, err
+	}
+	tags := make([]RepositoryTag, 0, len(payload))
+	for _, entry := range payload {
+		tag := RepositoryTag{
+			Name: entry.Name, CommitSHA: entry.Commit.SHA,
+			Message: entry.Message, TaggerName: entry.Commit.Author.Name,
+			TaggerEmail: entry.Commit.Author.Email, TaggedAt: entry.Commit.Author.Date,
+		}
+		if entry.Tagger != nil {
+			if entry.Tagger.Name != "" {
+				tag.TaggerName = entry.Tagger.Name
+			}
+			if entry.Tagger.Email != "" {
+				tag.TaggerEmail = entry.Tagger.Email
+			}
+			if !entry.Tagger.Date.IsZero() {
+				tag.TaggedAt = entry.Tagger.Date
+			}
+		}
+		if tag.Message == "" {
+			tag.Message = entry.Commit.Message
+		}
+		tags = append(tags, tag)
+	}
+	return tags, pageHasMore(headers, page, limit, len(tags)), nil
 }
 
 // GetPullRequestFiles returns changed files and patches for an internal review.

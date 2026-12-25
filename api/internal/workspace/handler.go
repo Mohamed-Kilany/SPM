@@ -23,6 +23,7 @@ import (
 	"spm-platform/api/internal/gitengine"
 	"spm-platform/api/internal/metrics"
 	"spm-platform/api/internal/models"
+	"spm-platform/api/internal/reposync"
 )
 
 // Handler serves the normalized workspace API.
@@ -31,6 +32,7 @@ type Handler struct {
 	events      *events.Client
 	ai          *ai.Client
 	git         *gitengine.Client
+	repoSyncer  *reposync.Syncer
 	audit       *audit.Logger
 	attachments *attachments.Store
 }
@@ -48,6 +50,11 @@ func (h *Handler) SetAIClient(client *ai.Client) {
 // SetGitClient enables real branch, pull request and merge actions in Gitea.
 func (h *Handler) SetGitClient(client *gitengine.Client) {
 	h.git = client
+}
+
+// SetRepositorySyncer enables manual repository inventory reconciliation.
+func (h *Handler) SetRepositorySyncer(syncer *reposync.Syncer) {
+	h.repoSyncer = syncer
 }
 
 // SetAuditLogger attaches the audit log to security-relevant workspace actions.

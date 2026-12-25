@@ -14,6 +14,11 @@ var ErrBranchExists = errors.New("gitengine: branch already exists")
 // specified source branch does not exist in the remote repository.
 var ErrSourceBranchNotFound = errors.New("gitengine: source branch not found")
 
+// ErrRepositoryNotFound is returned when the provider does not contain the
+// named repository. Inventory sync treats this as a deleted or renamed
+// repository rather than silently keeping stale metadata.
+var ErrRepositoryNotFound = errors.New("gitengine: repository not found")
+
 // Provisioner defines the Git repository provisioning contract.
 // Implementations are responsible for creating a remote repository
 // (e.g. on Gitea) for a newly created project.

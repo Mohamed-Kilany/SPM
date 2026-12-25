@@ -2334,6 +2334,32 @@ paths:
           required: true
           schema: {type: string}
   /api/v1/projects/{id}/repositories:
+    get:
+      tags: ["Code"]
+      summary: "List project repositories"
+      operationId: get_api_v1_projects_id_repositories
+      x-spm-auth: project-read
+      x-spm-capability: code.read
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepositoryList'
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      parameters:
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
     post:
       tags: ["Code"]
       summary: "Create a repository"
@@ -2396,7 +2422,7 @@ paths:
   /api/v1/projects/{id}/repositories/{repoId}/branches:
     get:
       tags: ["Code"]
-      summary: "Get branch"
+      summary: "List repository branches"
       operationId: get_api_v1_projects_id_repositories_repoId_branches
       x-spm-auth: project-read
       x-spm-capability: code.read
@@ -2407,12 +2433,15 @@ paths:
           description: OK
           content:
             application/json:
-              schema: {type: object, additionalProperties: true}
+              schema:
+                $ref: '#/components/schemas/RepositoryBranchPage'
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
       parameters:
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
         - name: "id"
           in: path
           required: true
@@ -2424,7 +2453,7 @@ paths:
   /api/v1/projects/{id}/repositories/{repoId}/commits:
     get:
       tags: ["Code"]
-      summary: "Get commit"
+      summary: "List repository commits"
       operationId: get_api_v1_projects_id_repositories_repoId_commits
       x-spm-auth: project-read
       x-spm-capability: code.read
@@ -2435,12 +2464,16 @@ paths:
           description: OK
           content:
             application/json:
-              schema: {type: object, additionalProperties: true}
+              schema:
+                $ref: '#/components/schemas/RepositoryCommitPage'
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
       parameters:
+        - {name: ref, in: query, schema: {type: string}, description: Branch or ref; defaults to the default branch}
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 30}}
         - name: "id"
           in: path
           required: true
@@ -2469,6 +2502,66 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
       parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "repoId"
+          in: path
+          required: true
+          schema: {type: string}
+  /api/v1/projects/{id}/repositories/{repoId}/sync:
+    post:
+      tags: ["Code"]
+      summary: "Synchronize a repository from Gitea"
+      operationId: post_api_v1_projects_id_repositories_repoId_sync
+      x-spm-auth: project-write
+      x-spm-capability: code.write
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepositorySyncResult'
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "repoId"
+          in: path
+          required: true
+          schema: {type: string}
+  /api/v1/projects/{id}/repositories/{repoId}/tags:
+    get:
+      tags: ["Code"]
+      summary: "List repository tags"
+      operationId: get_api_v1_projects_id_repositories_repoId_tags
+      x-spm-auth: project-read
+      x-spm-capability: code.read
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepositoryTagList'
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      parameters:
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
         - name: "id"
           in: path
           required: true
@@ -6138,3 +6231,125 @@ components:
           maximum: 604800
           default: 86400
           description: Seconds the previous token remains valid. Zero revokes it immediately.
+    Repository:
+      type: object
+      required: [id, project_id, provider, name, default_branch, sync_status, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        project_id: {type: string, format: uuid}
+        provider: {type: string}
+        name: {type: string}
+        url: {type: string}
+        default_branch: {type: string}
+        default_branch_sha: {type: string}
+        default_branch_protected: {type: boolean}
+        external_id: {type: string}
+        provider_repo_id: {type: [integer, "null"], format: int64}
+        provider_full_name: {type: string}
+        sync_status: {type: string, enum: [never, ok, missing, renamed, error]}
+        last_sync_attempt_at: {type: [string, "null"], format: date-time}
+        last_synced_at: {type: [string, "null"], format: date-time}
+        last_sync_error: {type: string}
+        provider_updated_at: {type: [string, "null"], format: date-time}
+        webhook_url: {type: string}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    RepositoryBranch:
+      type: object
+      properties:
+        name: {type: string}
+        commit_sha: {type: string}
+        commit_message: {type: string}
+        protected: {type: boolean}
+        updated_at: {type: string, format: date-time}
+    RepositoryBranchPage:
+      type: object
+      required: [branches, page, limit, has_more]
+      properties:
+        branches:
+          type: array
+          items:
+            $ref: '#/components/schemas/RepositoryBranch'
+        page: {type: integer, minimum: 1}
+        limit: {type: integer, minimum: 1, maximum: 100}
+        has_more: {type: boolean}
+        source: {type: string, enum: [provider, cache]}
+    RepositoryCommit:
+      type: object
+      properties:
+        sha: {type: string}
+        message: {type: string}
+        author_name: {type: string}
+        author_email: {type: string}
+        committed_at: {type: string, format: date-time}
+    RepositoryCommitPage:
+      type: object
+      required: [ref, commits, page, limit, has_more]
+      properties:
+        ref: {type: string}
+        commits:
+          type: array
+          items:
+            $ref: '#/components/schemas/RepositoryCommit'
+        page: {type: integer, minimum: 1}
+        limit: {type: integer, minimum: 1, maximum: 100}
+        has_more: {type: boolean}
+        source: {type: string, enum: [provider, cache]}
+    RepositoryList:
+      type: object
+      required: [repositories, page, limit, has_more]
+      properties:
+        repositories:
+          type: array
+          items:
+            $ref: '#/components/schemas/Repository'
+        page: {type: integer, minimum: 1}
+        limit: {type: integer, minimum: 1, maximum: 100}
+        has_more: {type: boolean}
+    RepositorySyncResult:
+      type: object
+      required: [repository_id, project_id, name, provider, sync_status, branch_count, tag_count, commit_count]
+      description: Result of one provider reconciliation. missing/renamed/error statuses are returned with the cached inventory left intact and last_sync_error populated.
+      properties:
+        repository_id: {type: string, format: uuid}
+        project_id: {type: string, format: uuid}
+        name: {type: string}
+        provider: {type: string}
+        provider_repo_id: {type: [integer, "null"], format: int64}
+        provider_full_name: {type: string}
+        default_branch: {type: string}
+        default_branch_sha: {type: string}
+        default_branch_protected: {type: boolean}
+        sync_status: {type: string, enum: [never, ok, missing, renamed, error]}
+        last_sync_attempt_at: {type: [string, "null"], format: date-time}
+        last_synced_at: {type: [string, "null"], format: date-time}
+        last_sync_error: {type: string}
+        branch_count: {type: integer, minimum: 0}
+        tag_count: {type: integer, minimum: 0}
+        commit_count: {type: integer, minimum: 0}
+    RepositoryTag:
+      type: object
+      required: [id, repository_id, name]
+      properties:
+        id: {type: string, format: uuid}
+        repository_id: {type: string, format: uuid}
+        name: {type: string}
+        commit_sha: {type: string}
+        message: {type: string}
+        tagger_name: {type: string}
+        tagger_email: {type: string}
+        tagged_at: {type: [string, "null"], format: date-time}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    RepositoryTagList:
+      type: object
+      required: [tags, page, limit, has_more]
+      properties:
+        tags:
+          type: array
+          items:
+            $ref: '#/components/schemas/RepositoryTag'
+        page: {type: integer, minimum: 1}
+        limit: {type: integer, minimum: 1, maximum: 100}
+        has_more: {type: boolean}
+        source: {type: string, enum: [cache]}

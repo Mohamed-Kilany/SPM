@@ -51,8 +51,8 @@ func TestEmbeddedMigrationsAreUniqueAndOrdered(t *testing.T) {
 	if len(names) == 0 {
 		t.Fatal("no embedded migrations found")
 	}
-	if names[len(names)-1] != "027_argo_reconciliation.sql" {
-		t.Fatalf("latest migration = %q, want 027_argo_reconciliation.sql", names[len(names)-1])
+	if names[len(names)-1] != "028_repository_sync.sql" {
+		t.Fatalf("latest migration = %q, want 028_repository_sync.sql", names[len(names)-1])
 	}
 
 	seenVersions := map[string]string{}
@@ -98,6 +98,37 @@ func TestArgoReconciliationMigrationAddsEvidence(t *testing.T) {
 	} {
 		if !strings.Contains(string(rollback), fragment) {
 			t.Errorf("027 rollback is missing %q", fragment)
+		}
+	}
+}
+
+func TestRepositorySyncMigrationAddsInventoryState(t *testing.T) {
+	body := readMigration(t, "028_repository_sync.sql")
+	for _, fragment := range []string{
+		"ADD COLUMN IF NOT EXISTS provider_repo_id BIGINT",
+		"ADD COLUMN IF NOT EXISTS default_branch_protected BOOLEAN NOT NULL DEFAULT FALSE",
+		"sync_status VARCHAR(20) NOT NULL DEFAULT 'never'",
+		"CHECK (sync_status IN ('never', 'ok', 'missing', 'renamed', 'error'))",
+		"ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ",
+		"ADD COLUMN IF NOT EXISTS last_sync_error TEXT NOT NULL DEFAULT ''",
+		"CREATE TABLE IF NOT EXISTS git_tags",
+		"CREATE INDEX IF NOT EXISTS git_tags_repository_idx",
+	} {
+		if !strings.Contains(body, fragment) {
+			t.Errorf("028 is missing %q", fragment)
+		}
+	}
+	rollback, err := os.ReadFile("rollback/028_repository_sync.sql")
+	if err != nil {
+		t.Fatalf("read rollback companion: %v", err)
+	}
+	for _, fragment := range []string{
+		"DROP TABLE IF EXISTS git_tags",
+		"DROP COLUMN IF EXISTS sync_status",
+		"DROP COLUMN IF EXISTS protected",
+	} {
+		if !strings.Contains(string(rollback), fragment) {
+			t.Errorf("028 rollback is missing %q", fragment)
 		}
 	}
 }

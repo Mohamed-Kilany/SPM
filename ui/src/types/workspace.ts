@@ -596,7 +596,16 @@ export interface GitRepository {
   name: string
   url: string
   default_branch: string
+  default_branch_sha: string
+  default_branch_protected: boolean
   external_id: string
+  provider_repo_id: number | null
+  provider_full_name: string
+  sync_status: 'never' | 'ok' | 'missing' | 'renamed' | 'error' | string
+  last_sync_attempt_at: string | null
+  last_synced_at: string | null
+  last_sync_error: string
+  provider_updated_at: string | null
   webhook_token: string
   webhook_url: string
   created_at: string
@@ -609,6 +618,8 @@ export interface GitBranch {
   work_item_id: string | null
   name: string
   head_commit_sha: string
+  commit_message: string
+  protected: boolean
   status: string
   created_by: string | null
   created_at: string
@@ -626,6 +637,19 @@ export interface GitCommit {
   author_email: string
   committed_at: string
   created_at: string
+}
+
+export interface GitTag {
+  id: string
+  repository_id: string
+  name: string
+  commit_sha: string
+  message: string
+  tagger_name: string
+  tagger_email: string
+  tagged_at: string | null
+  created_at: string
+  updated_at: string
 }
 
 export interface RepositoryTreeEntry {
@@ -668,6 +692,57 @@ export interface RepositoryBranch {
   commit_message: string
   protected: boolean
   updated_at: string
+}
+
+export interface RepositoryListResponse {
+  repositories: GitRepository[]
+  page: number
+  limit: number
+  has_more: boolean
+}
+
+export interface RepositoryCommitPage {
+  ref: string
+  commits: RepositoryCommit[]
+  page: number
+  limit: number
+  has_more: boolean
+  source: 'provider' | 'cache' | string
+}
+
+export interface RepositoryBranchPage {
+  branches: RepositoryBranch[]
+  page: number
+  limit: number
+  has_more: boolean
+  source: 'provider' | 'cache' | string
+}
+
+export interface RepositoryTagPage {
+  tags: GitTag[]
+  page: number
+  limit: number
+  has_more: boolean
+  source: 'cache' | string
+}
+
+export interface RepositorySyncResult {
+  repository_id: string
+  project_id: string
+  name: string
+  provider: string
+  provider_repo_id: number | null
+  provider_full_name: string
+  default_branch: string
+  default_branch_sha: string
+  default_branch_protected: boolean
+  sync_status: 'never' | 'ok' | 'missing' | 'renamed' | 'error' | string
+  last_sync_attempt_at: string | null
+  last_synced_at: string | null
+  last_sync_error: string
+  branch_count: number
+  tag_count: number
+  commit_count: number
 }
 
 export interface PullRequestFile {
@@ -1012,6 +1087,7 @@ export interface Workspace {
   repositories: GitRepository[]
   branches: GitBranch[]
   commits: GitCommit[]
+  tags: GitTag[]
   pull_requests: PullRequest[]
   builds: Build[]
   deployments: Deployment[]
