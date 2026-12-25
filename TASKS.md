@@ -3571,18 +3571,59 @@ its loading, empty, error, partial, permission-denied and responsive states exis
   [`docs/API.md`](docs/API.md) records the 157-operation contract.
 
 #### COD-03 · Pull request list, detail and checks
-- **Status:** TODO · **Priority:** P1 · **Estimate:** XL · **Branch:** `feature/code-prs` (split into 3a/3b)
+- **Status:** DONE · **Priority:** P1 · **Estimate:** XL · **Branch:** `feature/code-prs`
 - **Depends on:** COD-01
 - **Scope:** Build the PR list and detail tabs (Conversation, Commits, Checks, Files changed),
   check runs/jobs/steps, logs links, required badges and status mapping.
 - **Acceptance criteria:**
-  - [ ] PR list filters by state/author/reviewer/label and paginates.
-  - [ ] Checks show required/optional, status, duration and failure reason.
-  - [ ] A failed check links to the job/log and the commit.
-  - [ ] Files changed supports unified/split, collapse and viewed state.
-  - [ ] The conversation timeline is complete and attributable.
-- **Tests/evidence:** Mock/provider tests, Playwright PR/checks, performance test.
-- **Docs/telemetry:** PR/check status mapping.
+  - [x] PR list filters by state/author/reviewer/label and paginates. Provider-first
+    listing scans bounded Gitea pages (at most 20×50), resolves labels through bounded
+    label pages, derives disjoint `open`/`draft`/`closed`/`merged` states, applies exact
+    reviewer/state filters after bounded review lookups, upserts the projection and falls
+    back to the filtered `pull_requests` cache with `source: "cache"` when Gitea is
+    unavailable. Migration `029_pull_request_projection` adds the projection columns and
+    filter indexes; Gitea `pull_request` webhooks enrich the same rows.
+  - [x] Checks show required/optional, status, duration and failure reason. Checks merge
+    local build jobs/steps with provider combined statuses and branch protection required
+    contexts (`required_known` distinguishes unknown rules); missing required contexts are
+    synthesized, durations derive from timestamps with stored fallback, and failure
+    reasons name the failed step or provider description.
+  - [x] A failed check links to the job/log and the commit. Failed job checks expose
+    expandable step evidence, provider metadata, internal commit navigation and
+    `GET /projects/{id}/pull-requests/{prId}/checks/{jobId}/logs`, an authenticated
+    1 MiB-bounded `text/plain` log proxy with `nosniff` and `no-store`.
+  - [x] Files changed supports unified/split, collapse and viewed state. The paginated
+    files endpoint backfills patches from the 2 MiB-bounded provider diff, handles binary
+    and fragment diffs, and the UI renders unified/split rows with collapse and
+    per-project/per-PR `localStorage` viewed state.
+  - [x] The conversation timeline is complete and attributable. Synthetic `opened`,
+    provider timeline, issue comments, reviews and per-review inline comments are merged,
+    deduplicated by event identity, sorted ascending and every event carries `actor` and
+    `actor_name`.
+- **Tests/evidence:** `api/internal/gitengine/pulls_test.go` covers provider
+  normalization, bounded diff/job logs, status deduplication and diff parsing;
+  `api/internal/workspace/handler_pull_requests_test.go` covers status mapping, glob
+  required contexts, check classification/failure reasons, timeline completeness and the
+  1,200-row filter/pagination bound; `api/internal/webhook/workspace_sync_test.go` covers
+  the enriched projection payload; `ui/src/components/workspace/WorkspacePullRequests.test.ts`
+  and `ui/src/lib/diff.test.ts` cover filters, tabs, checks, logs, timeline and diff state;
+  `api/tests/integration/code_prs_test.go` covers provider-first list/detail/checks/files/logs
+  and cache fallback against PostgreSQL; `ui/e2e/linked-sdlc.spec.ts` covers the real-stack
+  PR detail tabs, logs, split/viewed/collapse diff and axe scan. `npm run bundle:check`
+  enforces the performance budget (`224.2 KiB` JS / `224.6 KiB` limit, largest chunk
+  `112.3 KiB` / `122.1 KiB`). The final code head `114aa5f` passed all 11 required contexts
+  in run [51857144281](https://github.com/Mohamed-Kilany/SPM/actions/runs/51857144281):
+  `Go: fmt, vet, test, build` in 2m29s, `UI: typecheck, test, build` in 35s,
+  `Integration: real dependencies` in 4m13s and `E2E: Playwright and axe` in 5m50s, with
+  CodeQL run [51857144297](https://github.com/Mohamed-Kilany/SPM/actions/runs/51857144297),
+  dependency review, Compose, images and pytest green. The gate exposed and fixed an
+  unquoted OpenAPI timeline description (Redocly) and an empty `merged_by` stored as NULL
+  (PostgreSQL not-null). Merged as PR #96.
+- **Docs/telemetry:** [`docs/PR-CHECKS.md`](docs/PR-CHECKS.md) documents endpoints, list
+  filtering/bounds, check status mapping, required-context matching, log/diff proxies and
+  verification; [`docs/BOARD-PERFORMANCE.md`](docs/BOARD-PERFORMANCE.md) records the lazy
+  chunk and measured bundle; [`docs/API.md`](docs/API.md) records the 162-operation
+  contract; migration `029` is recorded in [`docs/DATA-MODEL.md`](docs/DATA-MODEL.md).
 
 #### COD-04 · Review threads, reviewers and assignments
 - **Status:** TODO · **Priority:** P1 · **Estimate:** L · **Branch:** `feature/code-review-threads`
@@ -5650,12 +5691,12 @@ labels must exist in the repository.
 | 2 — Design system and shell | `UX` | 16 | 0 | 0 | 16 |
 | 3 — Screen redesigns | `UI` | 16 | 0 | 0 | 16 |
 | 4 - Planning, board, test depth | `PLN`, `BRD`, `TST` | 13 | 11 | 0 | 2 |
-| 5 — Code and delivery | `COD`, `DEL` | 12 | 5 | 0 | 7 |
+| 5 — Code and delivery | `COD`, `DEL` | 12 | 6 | 0 | 6 |
 | 6 — Search and analytics | `SRH`, `ANL` | 11 | 0 | 0 | 11 |
 | 7 — AI | `AI` | 9 | 0 | 0 | 9 |
 | 8 - Observability and operations | `OBS`, `OPS` | 20 | 3 | 0 | 17 |
 | 9 - Quality and certification | `QAT` | 10 | 4 | 0 | 6 |
-| **Total** | - | **128** | **36** | **0** | **92** |
+| **Total** | - | **128** | **37** | **0** | **91** |
 
 ### C.2 Card index by phase
 
@@ -5729,6 +5770,7 @@ labels must exist in the repository.
 | 2026-12-09 | Closed DEL-02: Argo CD is now the only deployment-state source. Migration `027` adds sync status, live/target revision, manifest source, images, observation freshness and the append-only `deployment_syncs` history; `syncArgo` serializes webhook/poll observations with an advisory lock, advances freshness on every pass and writes history/activity/SSE only on a real state change. Polling reads the full Application and the webhook parses the same object, resolving project/environment from explicit labels. Drift is a first-class `out_of_sync` state with bounded resource evidence; provider downtime keeps the last known projection. The delivery room shows per-environment sync/health, revisions, manifest, last observation, drift alerts, history and evidence dialogs; a contract test rejects manual deployment/health writes. Added the `argo-stub` status simulation, unit/provider fixtures, real-PostgreSQL idempotency/drift/downtime/recovery integration coverage, Playwright drift/recovery and axe assertions, `docs/DELIVERY-ARGOCD.md` and the three Argo gauges. The final code head `08e32c2` passed all 11 required contexts in run [48274117338](https://github.com/Mohamed-Kilany/SPM/actions/runs/48274117338): `Go: fmt, vet, test, build` in 2m54s, `UI: typecheck, test, build` in 34s, `Integration: real dependencies` in 4m2s and `E2E: Playwright and axe` in 6m43s, with CodeQL run [48274117407](https://github.com/Mohamed-Kilany/SPM/actions/runs/48274117407), dependency review, Compose, images and pytest green. The E2E Argo surface is the deterministic API double; no real Argo CD control-plane claim is made. Merged as PR #87 | Maintainer |
 | 2026-12-25 | Closed COD-01: Gitea inventory sync now refreshes repositories, default-branch protection, branches, tags and commits into a bounded cache with explicit `ok`/`missing`/`renamed`/`error` state and audited manual reconciliation. Migration `028_repository_sync` plus rollback adds provider/sync columns, branch metadata and `git_tags` with a leading repository index; `reposync.Syncer` bounds provider pages (branches 10, tags 5, commits 2 at 50/page), applies under an advisory lock with idempotent upserts and a 500-commit cap, preserves cached history on failures/deletion/rename and emits `gitea-repos` reconcile metrics plus shared Gitea latency. Added paginated repository/tag/branch/commit endpoints with cache fallback and `POST .../repoId/sync`; the Code workspace shows sync state/error, protected default branch, Tags, load-more pagination and cache notices. Added provider/unit tests, mock-Gitea real-PostgreSQL integration coverage, linked-SDLC sync/tag Playwright assertions, `docs/REPOSITORY-SYNC.md` and updated observability/data-model docs. The final code head `513d36a` passed all 11 required contexts in run [51838850169](https://github.com/Mohamed-Kilany/SPM/actions/runs/51838850169): `Go: fmt, vet, test, build` in 1m58s, `UI: typecheck, test, build` in 28s, `Integration: real dependencies` in 3m24s and `E2E: Playwright and axe` in 6m47s, with CodeQL run [51838850149](https://github.com/Mohamed-Kilany/SPM/actions/runs/51838850149), dependency review, Compose, images and pytest green. The gate exposed a PostgreSQL parameter-type mismatch and test timestamp comparison; both fixed. New reachable GO-2026-7051/7052 advisories also required bumping the baseline to Go `1.27.5`, `x/net` `v0.64.0` and `x/crypto` `v0.60.0` across `go.mod` and builder images. Merged as PR #93 | Maintainer |
 | 2026-12-26 | Closed COD-02: added metadata-first >1 MB and binary guards, streamed raw/LFS downloads, provider-derived blame from bounded history and diffs, path-filtered commit history, server-paginated 10,000-file tree search, line permalinks, deep links and dependency-free offline syntax highlighting. Added fixture, performance, real-PostgreSQL integration and Playwright tree/file/blame/permalink/history/download coverage plus `docs/CODE-BROWSER.md`; bumped `postcss-selector-parser` to 6.1.6 for Dependabot alert #24. The final code head `a14f37c` passed all 11 required contexts in run [51848401814](https://github.com/Mohamed-Kilany/SPM/actions/runs/51848401814): `Go: fmt, vet, test, build` in 2m1s, `UI: typecheck, test, build` in 29s, `Integration: real dependencies` in 4m13s and `E2E: Playwright and axe` in 6m3s, with CodeQL run [51848401808](https://github.com/Mohamed-Kilany/SPM/actions/runs/51848401808), dependency review, Compose, images and pytest green. The gate exposed and fixed an integration test router that used concrete IDs instead of route params. Merged as PR #95 | Maintainer |
+| 2026-12-26 | Closed COD-03: added provider-first filtered/paginated pull request listings with cache fallback, detail timeline, commits, required/optional checks with durations/failure reasons and synthesized missing contexts, a 1 MiB authenticated job-log proxy, paginated changed files with 2 MiB bounded diff patches, lazy-loaded PR UI with unified/split/collapse/viewed state and `modulePreload: false`, migration `029_pull_request_projection` plus rollback, webhook projection enrichment, and `docs/PR-CHECKS.md`. Added provider/unit/performance-style bound tests, mock-Gitea real-PostgreSQL integration coverage and Playwright PR/checks/files/axe coverage. The final code head `114aa5f` passed all 11 required contexts in run [51857144281](https://github.com/Mohamed-Kilany/SPM/actions/runs/51857144281): `Go: fmt, vet, test, build` in 2m29s, `UI: typecheck, test, build` in 35s, `Integration: real dependencies` in 4m13s and `E2E: Playwright and axe` in 5m50s, with CodeQL run [51857144297](https://github.com/Mohamed-Kilany/SPM/actions/runs/51857144297), dependency review, Compose, images and pytest green. The gate exposed and fixed an unquoted OpenAPI description and a null `merged_by` projection insert. Merged as PR #96 | Maintainer |
 
 > **Maintenance rule:** when a task moves to `DONE`, update its card status, the totals in
 > C.1, and (if a P0) mark it closed in C.3 in the same PR. `TASKS.md` is reviewed at every
