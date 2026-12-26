@@ -769,7 +769,8 @@ func (s *Store) loadGit(ctx context.Context, projectID uuid.UUID, w *Workspace) 
 func (s *Store) loadDelivery(ctx context.Context, projectID uuid.UUID, w *Workspace) error {
 	envRows, err := s.db.Query(ctx, `
 		SELECT id, project_id, name, type, COALESCE(url, ''), COALESCE(health_check_url, ''),
-		       deploy_strategy, requires_approval, position, created_at, updated_at
+		       deploy_strategy, requires_approval, required_approvals, approver_roles, allow_self_approval,
+		       position, created_at, updated_at
 		FROM environments WHERE project_id = $1 ORDER BY position, name`, projectID)
 	if err != nil {
 		return err
@@ -778,9 +779,18 @@ func (s *Store) loadDelivery(ctx context.Context, projectID uuid.UUID, w *Worksp
 	w.Environments = []Environment{}
 	for envRows.Next() {
 		var e Environment
+		var roles []byte
 		if err := envRows.Scan(&e.ID, &e.ProjectID, &e.Name, &e.Type, &e.URL, &e.HealthCheckURL,
-			&e.DeployStrategy, &e.RequiresApproval, &e.Position, &e.CreatedAt, &e.UpdatedAt); err != nil {
+			&e.DeployStrategy, &e.RequiresApproval, &e.RequiredApprovals, &roles, &e.AllowSelfApproval,
+			&e.Position, &e.CreatedAt, &e.UpdatedAt); err != nil {
 			return err
+		}
+		e.ApproverRoles = []string{}
+		if len(roles) > 0 {
+			_ = json.Unmarshal(roles, &e.ApproverRoles)
+		}
+		if len(e.ApproverRoles) == 0 {
+			e.ApproverRoles = []string{"owner", "maintainer"}
 		}
 		w.Environments = append(w.Environments, e)
 	}
@@ -910,7 +920,199 @@ func (s *Store) loadDelivery(ctx context.Context, projectID uuid.UUID, w *Worksp
 		}
 		w.HealthChecks = append(w.HealthChecks, hc)
 	}
-	return healthRows.Err()
+	if err := healthRows.Err(); err != nil {
+		return err
+	}
+	return s.loadDeliveryGovernance(ctx, projectID, w)
+}
+
+// loadDeliveryGovernance loads freeze windows, promotions with their approvals
+// and audited freeze exception, and rollback operations for the delivery room.
+func (s *Store) loadDeliveryGovernance(ctx context.Context, projectID uuid.UUID, w *Workspace) error {
+	freezeRows, err := s.db.Query(ctx, `
+		SELECT id, project_id, COALESCE(environment_id::text, ''), name, reason,
+		       starts_at, ends_at, COALESCE(created_by::text, ''), created_at, updated_at
+		FROM deployment_freeze_windows WHERE project_id = $1 ORDER BY starts_at DESC`, projectID)
+	if err != nil {
+		return err
+	}
+	defer freezeRows.Close()
+	w.FreezeWindows = []FreezeWindow{}
+	for freezeRows.Next() {
+		var f FreezeWindow
+		var environment, creator string
+		if err := freezeRows.Scan(&f.ID, &f.ProjectID, &environment, &f.Name, &f.Reason,
+			&f.StartsAt, &f.EndsAt, &creator, &f.CreatedAt, &f.UpdatedAt); err != nil {
+			return err
+		}
+		f.EnvironmentID = parseUUIDPtr(environment)
+		f.CreatedBy = parseUUIDPtr(creator)
+		w.FreezeWindows = append(w.FreezeWindows, f)
+	}
+	if err := freezeRows.Err(); err != nil {
+		return err
+	}
+
+	promotionRows, err := s.db.Query(ctx, `
+		SELECT id, project_id, target_environment_id, COALESCE(source_environment_id::text, ''),
+		       COALESCE(source_deployment_id::text, ''), COALESCE(current_deployment_id::text, ''),
+		       COALESCE(release_id::text, ''), COALESCE(build_id::text, ''),
+		       COALESCE(requested_by::text, ''), requested_by_name, requested_by_role, reason,
+		       candidate_version, candidate_revision, current_version, current_revision,
+		       version_diff, policy_checks, status, required_approvals, approver_roles,
+		       allow_self_approval, freeze_blocked, freeze_window_ids, outcome,
+		       COALESCE(observed_deployment_id::text, ''), COALESCE(executed_by::text, ''),
+		       executed_at, completed_at, created_at, updated_at
+		FROM delivery_promotions WHERE project_id = $1 ORDER BY created_at DESC`, projectID)
+	if err != nil {
+		return err
+	}
+	defer promotionRows.Close()
+	w.Promotions = []Promotion{}
+	promotionIndex := map[uuid.UUID]int{}
+	for promotionRows.Next() {
+		var p Promotion
+		var sourceEnv, sourceDeploy, currentDeploy, release, build, requester, observed, executor string
+		var diffJSON, checksJSON, rolesJSON, windowIDsJSON []byte
+		if err := promotionRows.Scan(&p.ID, &p.ProjectID, &p.TargetEnvironmentID, &sourceEnv,
+			&sourceDeploy, &currentDeploy, &release, &build, &requester, &p.RequestedByName,
+			&p.RequestedByRole, &p.Reason, &p.CandidateVersion, &p.CandidateRevision,
+			&p.CurrentVersion, &p.CurrentRevision, &diffJSON, &checksJSON, &p.Status,
+			&p.RequiredApprovals, &rolesJSON, &p.AllowSelfApproval, &p.FreezeBlocked,
+			&windowIDsJSON, &p.Outcome, &observed, &executor, &p.ExecutedAt, &p.CompletedAt,
+			&p.CreatedAt, &p.UpdatedAt); err != nil {
+			return err
+		}
+		p.SourceEnvironmentID = parseUUIDPtr(sourceEnv)
+		p.SourceDeploymentID = parseUUIDPtr(sourceDeploy)
+		p.CurrentDeploymentID = parseUUIDPtr(currentDeploy)
+		p.ReleaseID = parseUUIDPtr(release)
+		p.BuildID = parseUUIDPtr(build)
+		p.RequestedBy = parseUUIDPtr(requester)
+		p.ObservedDeploymentID = parseUUIDPtr(observed)
+		p.ExecutedBy = parseUUIDPtr(executor)
+		p.VersionDiff = PromotionVersionDiff{ImagesAdded: []string{}, ImagesRemoved: []string{}}
+		if len(diffJSON) > 0 {
+			_ = json.Unmarshal(diffJSON, &p.VersionDiff)
+		}
+		if p.VersionDiff.ImagesAdded == nil {
+			p.VersionDiff.ImagesAdded = []string{}
+		}
+		if p.VersionDiff.ImagesRemoved == nil {
+			p.VersionDiff.ImagesRemoved = []string{}
+		}
+		p.PolicyChecks = []PromotionPolicyCheck{}
+		if len(checksJSON) > 0 {
+			_ = json.Unmarshal(checksJSON, &p.PolicyChecks)
+		}
+		p.ApproverRoles = []string{}
+		if len(rolesJSON) > 0 {
+			_ = json.Unmarshal(rolesJSON, &p.ApproverRoles)
+		}
+		p.FreezeWindowIDs = []string{}
+		if len(windowIDsJSON) > 0 {
+			_ = json.Unmarshal(windowIDsJSON, &p.FreezeWindowIDs)
+		}
+		p.Approvals = []PromotionApproval{}
+		promotionIndex[p.ID] = len(w.Promotions)
+		w.Promotions = append(w.Promotions, p)
+	}
+	if err := promotionRows.Err(); err != nil {
+		return err
+	}
+
+	approvalRows, err := s.db.Query(ctx, `
+		SELECT id, project_id, promotion_id, COALESCE(approver_id::text, ''), approver_name,
+		       approver_role, decision, comment, created_at
+		FROM delivery_promotion_approvals WHERE project_id = $1 ORDER BY created_at ASC`, projectID)
+	if err != nil {
+		return err
+	}
+	defer approvalRows.Close()
+	for approvalRows.Next() {
+		var a PromotionApproval
+		var approver string
+		if err := approvalRows.Scan(&a.ID, &a.ProjectID, &a.PromotionID, &approver,
+			&a.ApproverName, &a.ApproverRole, &a.Decision, &a.Comment, &a.CreatedAt); err != nil {
+			return err
+		}
+		a.ApproverID = parseUUIDPtr(approver)
+		if slot, ok := promotionIndex[a.PromotionID]; ok {
+			w.Promotions[slot].Approvals = append(w.Promotions[slot].Approvals, a)
+		}
+	}
+	if err := approvalRows.Err(); err != nil {
+		return err
+	}
+
+	exceptionRows, err := s.db.Query(ctx, `
+		SELECT id, project_id, promotion_id, window_ids, reason, COALESCE(granted_by::text, ''),
+		       granted_by_name, created_at
+		FROM delivery_promotion_freeze_exceptions
+		WHERE project_id = $1 ORDER BY created_at DESC`, projectID)
+	if err != nil {
+		return err
+	}
+	defer exceptionRows.Close()
+	for exceptionRows.Next() {
+		var e PromotionFreezeException
+		var windowIDs []byte
+		var grantedBy string
+		if err := exceptionRows.Scan(&e.ID, &e.ProjectID, &e.PromotionID, &windowIDs,
+			&e.Reason, &grantedBy, &e.GrantedByName, &e.CreatedAt); err != nil {
+			return err
+		}
+		e.GrantedBy = parseUUIDPtr(grantedBy)
+		e.WindowIDs = []string{}
+		if len(windowIDs) > 0 {
+			_ = json.Unmarshal(windowIDs, &e.WindowIDs)
+		}
+		if slot, ok := promotionIndex[e.PromotionID]; ok && w.Promotions[slot].FreezeException == nil {
+			copy := e
+			w.Promotions[slot].FreezeException = &copy
+		}
+	}
+	if err := exceptionRows.Err(); err != nil {
+		return err
+	}
+
+	rollbackRows, err := s.db.Query(ctx, `
+		SELECT id, project_id, environment_id, deployment_id, target_deployment_id,
+		       COALESCE(requested_by::text, ''), requested_by_name, reason, impact, status,
+		       outcome, COALESCE(observed_deployment_id::text, ''), COALESCE(executed_by::text, ''),
+		       executed_at, completed_at, created_at, updated_at
+		FROM deployment_rollbacks WHERE project_id = $1 ORDER BY created_at DESC`, projectID)
+	if err != nil {
+		return err
+	}
+	defer rollbackRows.Close()
+	w.DeploymentRollbacks = []DeploymentRollback{}
+	for rollbackRows.Next() {
+		var r DeploymentRollback
+		var requester, observed, executor string
+		var impactJSON []byte
+		if err := rollbackRows.Scan(&r.ID, &r.ProjectID, &r.EnvironmentID, &r.DeploymentID,
+			&r.TargetDeploymentID, &requester, &r.RequestedByName, &r.Reason, &impactJSON,
+			&r.Status, &r.Outcome, &observed, &executor, &r.ExecutedAt, &r.CompletedAt,
+			&r.CreatedAt, &r.UpdatedAt); err != nil {
+			return err
+		}
+		r.RequestedBy = parseUUIDPtr(requester)
+		r.ObservedDeploymentID = parseUUIDPtr(observed)
+		r.ExecutedBy = parseUUIDPtr(executor)
+		r.Impact = RollbackImpact{ImagesAdded: []string{}, ImagesRemoved: []string{}}
+		if len(impactJSON) > 0 {
+			_ = json.Unmarshal(impactJSON, &r.Impact)
+		}
+		if r.Impact.ImagesAdded == nil {
+			r.Impact.ImagesAdded = []string{}
+		}
+		if r.Impact.ImagesRemoved == nil {
+			r.Impact.ImagesRemoved = []string{}
+		}
+		w.DeploymentRollbacks = append(w.DeploymentRollbacks, r)
+	}
+	return rollbackRows.Err()
 }
 
 func (s *Store) loadLinksAndActivity(ctx context.Context, projectID uuid.UUID, w *Workspace) error {

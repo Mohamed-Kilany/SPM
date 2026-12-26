@@ -172,8 +172,10 @@ func main() {
 	genericWebhook := webhook.NewGenericHandler(pool, eventsClient)
 	genericWebhook.SetStore(webhookStore)
 	genericWebhook.SetMetrics(metricsRegistry)
+	genericWebhook.SetAuditLogger(auditLogger)
 	webhookAdmin := webhook.NewWebhookAdmin(webhookStore, auditLogger, metricsRegistry)
 	deliverySyncer := webhook.NewDeliverySyncer(pool, eventsClient, gitEngineClient, argoClient)
+	deliverySyncer.SetAuditLogger(auditLogger)
 
 	w := worker.New(eventsClient, pool, snapRepo)
 	if err := w.Start(ctx); err != nil {

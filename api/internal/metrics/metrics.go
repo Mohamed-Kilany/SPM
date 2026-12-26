@@ -69,6 +69,9 @@ type Registry struct {
 	webhookDeliveries      *prometheus.CounterVec
 	webhookDeliveryLatency *prometheus.HistogramVec
 
+	deliveryPromotions *prometheus.CounterVec
+	deliveryRollbacks  *prometheus.CounterVec
+
 	auditWrites            *prometheus.CounterVec
 	auditWriteDuration     prometheus.Histogram
 	auditChainValid        prometheus.Gauge
@@ -212,6 +215,14 @@ func New(info BuildInfo) *Registry {
 			Help:    "Inbound webhook processing latency by source.",
 			Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30},
 		}, []string{"source"}),
+		deliveryPromotions: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "spm_delivery_promotions_total",
+			Help: "Delivery promotion events by bounded event name.",
+		}, []string{"event"}),
+		deliveryRollbacks: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "spm_delivery_rollbacks_total",
+			Help: "Delivery rollback events by bounded event name.",
+		}, []string{"event"}),
 		auditWrites: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "spm_audit_writes_total",
 			Help: "Audit log writes by outcome.",
@@ -289,6 +300,8 @@ func New(info BuildInfo) *Registry {
 		metrics.codeSearchIndexDuration,
 		metrics.webhookDeliveries,
 		metrics.webhookDeliveryLatency,
+		metrics.deliveryPromotions,
+		metrics.deliveryRollbacks,
 		metrics.auditWrites,
 		metrics.auditWriteDuration,
 		metrics.auditChainValid,
@@ -531,6 +544,34 @@ func (r *Registry) ObserveWebhookDelivery(source, result string, elapsed time.Du
 	}
 	r.webhookDeliveries.WithLabelValues(source, result).Inc()
 	r.webhookDeliveryLatency.WithLabelValues(source).Observe(elapsed.Seconds())
+}
+
+// ObserveDeliveryPromotion records one promotion lifecycle event. The event
+// label is a bounded enumeration; unknown values collapse to "other".
+func (r *Registry) ObserveDeliveryPromotion(event string) {
+	if r == nil {
+		return
+	}
+	switch event {
+	case "requested", "approved", "rejected", "freeze_exception", "executed", "completed", "failed", "denied":
+	default:
+		event = "other"
+	}
+	r.deliveryPromotions.WithLabelValues(event).Inc()
+}
+
+// ObserveDeliveryRollback records one rollback lifecycle event. The event
+// label is a bounded enumeration; unknown values collapse to "other".
+func (r *Registry) ObserveDeliveryRollback(event string) {
+	if r == nil {
+		return
+	}
+	switch event {
+	case "requested", "completed", "failed", "denied":
+	default:
+		event = "other"
+	}
+	r.deliveryRollbacks.WithLabelValues(event).Inc()
 }
 
 // ObserveAuditWrite records one audit persistence attempt.

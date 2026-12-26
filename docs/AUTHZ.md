@@ -54,10 +54,27 @@ Global rules:
 `POST .../threads/{threadId}/comments` and `PATCH .../threads/{threadId}`); see
 [`CODE-REVIEW.md`](CODE-REVIEW.md). The handlers additionally reject a pull
 request author approving or dismissing a review while self-approval is
-forbidden. `audit.read` and `delivery.rollback` likewise wait for
-project-scoped audit routes and the delivery write surface. The global-admin
+forbidden. `audit.read` guards the project-scoped audit surface; the global-admin
 audit API (`GOV-04`) is a separate, admin-only surface and does not use project
 capabilities.
+
+The delivery governance routes added by `DEL-03` separate the route capability
+from the narrower role rules enforced in handlers:
+
+| Route | Route capability | Handler restriction |
+|---|---|---|
+| `PUT /projects/:id/environments/:envId/approval-policy` | `delivery.deploy` | Owner, maintainer or global admin (`canModerate`) |
+| `POST /projects/:id/freeze-windows`, `DELETE /projects/:id/freeze-windows/:windowId` | `delivery.deploy` | Owner, maintainer or global admin |
+| `POST /projects/:id/promotions` | `delivery.deploy` | Developers only for non-production targets; production target requires owner, maintainer or global admin |
+| `POST /projects/:id/promotions/:promotionId/approvals` | `delivery.deploy` | Caller's resolved project role must be listed in the promotion's `approver_roles`; requester self-approval is rejected when self-approval is disabled |
+| `POST /projects/:id/promotions/:promotionId/freeze-exception` | `delivery.deploy` | Owner, maintainer or global admin with a reason |
+| `POST /projects/:id/promotions/:promotionId/execute` | `delivery.deploy` | Production target requires owner, maintainer or global admin |
+| `POST /projects/:id/deployments/:deploymentId/rollback` | `delivery.rollback` | Reason required; target must be an earlier deployment in the same environment with a different revision |
+
+Approval policies are snapshotted on each promotion: changing an environment's
+policy later does not retroactively widen an existing promotion's allowed
+approver roles or self-approval rule. See
+[`DELIVERY-ARGOCD.md`](DELIVERY-ARGOCD.md) for the governance lifecycle.
 
 ### Tester restriction
 
@@ -73,9 +90,13 @@ handlers enforce the narrower rule:
 ### Developer delivery restriction
 
 Developers hold `delivery.deploy` for non-production environments only.
-`POST /projects/:id/environments` rejects `type: "production"` for developers.
-Production deployments and rollbacks are not exposed as SPM write routes; they
-remain Argo CD projections.
+`POST /projects/:id/environments` rejects `type: "production"` for developers,
+and creating or executing a promotion whose target environment is production is
+rejected by the handler. Developers cannot change approval policy, manage freeze
+windows or grant freeze exceptions, and they do not hold `delivery.rollback`.
+Deployment and health state remain read-only Argo CD projections; the rollback
+route records a governed control request and never writes deployment state
+directly. Owners, maintainers and global admins hold `delivery.rollback`.
 
 ### Ownership
 
@@ -111,7 +132,8 @@ Representative mappings:
 | Repositories, branches, pull requests | `code.write` |
 | Pull request reviews, dismissal and review threads | `pr.review` |
 | Pull request merge | `pr.merge` |
-| Environments | `delivery.deploy` |
+| Environments, approval policy, freeze windows and promotions | `delivery.deploy` (production promotion/execute and policy/freeze/exception additionally require owner, maintainer or global admin) |
+| Deployment rollback requests | `delivery.rollback` |
 | Project update and settings | `settings.write` |
 | Members | `member.write` |
 

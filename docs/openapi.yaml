@@ -1050,6 +1050,43 @@ paths:
           in: path
           required: true
           schema: {type: string}
+  /api/v1/projects/{id}/deployments/{deploymentId}/rollback:
+    post:
+      tags: ["Projects"]
+      summary: "Create rollback"
+      operationId: post_api_v1_projects_id_deployments_deploymentId_rollback
+      x-spm-auth: project-write
+      x-spm-capability: delivery.rollback
+      security:
+        - bearerAuth: []
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeploymentRollbackResult'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeploymentRollbackInput'
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "deploymentId"
+          in: path
+          required: true
+          schema: {type: string}
   /api/v1/projects/{id}/environments:
     post:
       tags: ["Delivery"]
@@ -1079,6 +1116,42 @@ paths:
               $ref: '#/components/schemas/EnvironmentInput'
       parameters:
         - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+  /api/v1/projects/{id}/environments/{envId}/approval-policy:
+    put:
+      tags: ["Delivery"]
+      summary: "Update approval policy"
+      operationId: put_api_v1_projects_id_environments_envId_approval_policy
+      x-spm-auth: project-write
+      x-spm-capability: delivery.deploy
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvironmentPolicy'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnvironmentPolicyInput'
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "envId"
           in: path
           required: true
           schema: {type: string}
@@ -1307,6 +1380,64 @@ paths:
           required: true
           schema: {type: string}
         - name: "featureId"
+          in: path
+          required: true
+          schema: {type: string}
+  /api/v1/projects/{id}/freeze-windows:
+    post:
+      tags: ["Projects"]
+      summary: "Create freeze window"
+      operationId: post_api_v1_projects_id_freeze_windows
+      x-spm-auth: project-write
+      x-spm-capability: delivery.deploy
+      security:
+        - bearerAuth: []
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FreezeWindow'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FreezeWindowInput'
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+  /api/v1/projects/{id}/freeze-windows/{windowId}:
+    delete:
+      tags: ["Projects"]
+      summary: "Delete freeze window"
+      operationId: delete_api_v1_projects_id_freeze_windows_windowId
+      x-spm-auth: project-write
+      x-spm-capability: delivery.deploy
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Deleted
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "windowId"
           in: path
           required: true
           schema: {type: string}
@@ -1899,6 +2030,150 @@ paths:
           required: true
           schema: {type: string}
         - name: "prdId"
+          in: path
+          required: true
+          schema: {type: string}
+  /api/v1/projects/{id}/promotions:
+    post:
+      tags: ["Projects"]
+      summary: "Create promotion"
+      operationId: post_api_v1_projects_id_promotions
+      x-spm-auth: project-write
+      x-spm-capability: delivery.deploy
+      security:
+        - bearerAuth: []
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Promotion'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PromotionInput'
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+  /api/v1/projects/{id}/promotions/{promotionId}/approvals:
+    post:
+      tags: ["Projects"]
+      summary: "Create approval"
+      operationId: post_api_v1_projects_id_promotions_promotionId_approvals
+      x-spm-auth: project-write
+      x-spm-capability: delivery.deploy
+      security:
+        - bearerAuth: []
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Promotion'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PromotionApprovalInput'
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "promotionId"
+          in: path
+          required: true
+          schema: {type: string}
+  /api/v1/projects/{id}/promotions/{promotionId}/execute:
+    post:
+      tags: ["Projects"]
+      summary: "Create execute"
+      operationId: post_api_v1_projects_id_promotions_promotionId_execute
+      x-spm-auth: project-write
+      x-spm-capability: delivery.deploy
+      security:
+        - bearerAuth: []
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PromotionExecutionResult'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PromotionExecuteInput'
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "promotionId"
+          in: path
+          required: true
+          schema: {type: string}
+  /api/v1/projects/{id}/promotions/{promotionId}/freeze-exception:
+    post:
+      tags: ["Projects"]
+      summary: "Create freeze exception"
+      operationId: post_api_v1_projects_id_promotions_promotionId_freeze_exception
+      x-spm-auth: project-write
+      x-spm-capability: delivery.deploy
+      security:
+        - bearerAuth: []
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Promotion'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PromotionFreezeExceptionInput'
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "promotionId"
           in: path
           required: true
           schema: {type: string}
@@ -5951,8 +6226,17 @@ components:
       required: [name, type]
       properties:
         name: {type: string}
-        type: {type: string, enum: [development, staging, production]}
+        type: {type: string, enum: [development, staging, production, custom]}
         url: {type: string, maxLength: 2048}
+        health_check_url: {type: string, maxLength: 2048}
+        deploy_strategy: {type: string}
+        requires_approval: {type: boolean, default: false}
+        required_approvals: {type: integer, minimum: 0, maximum: 20}
+        approver_roles:
+          type: array
+          items: {type: string, enum: [owner, maintainer, developer, admin]}
+        allow_self_approval: {type: boolean, default: false}
+        position: {type: integer}
     LinkInput:
       type: object
       required: [source_type, source_id, target_type, target_id]
@@ -7730,3 +8014,221 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/PullRequestReviewAssignment'
+    DeploymentRollback:
+      type: object
+      required: [id, project_id, environment_id, deployment_id, target_deployment_id, requested_by_name, reason, impact, status, outcome, executed_at, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        project_id: {type: string, format: uuid}
+        environment_id: {type: string, format: uuid}
+        deployment_id: {type: string, format: uuid}
+        target_deployment_id: {type: string, format: uuid}
+        requested_by: {type: [string, "null"], format: uuid}
+        requested_by_name: {type: string}
+        reason: {type: string}
+        impact: {$ref: '#/components/schemas/RollbackImpact'}
+        status: {type: string, enum: [executing, completed, failed]}
+        outcome: {type: string}
+        observed_deployment_id: {type: [string, "null"], format: uuid}
+        executed_by: {type: [string, "null"], format: uuid}
+        executed_at: {type: string, format: date-time}
+        completed_at: {type: [string, "null"], format: date-time}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    DeploymentRollbackInput:
+      type: object
+      required: [reason]
+      properties:
+        reason: {type: string, minLength: 1, maxLength: 2000}
+        target_deployment_id: {type: [string, "null"], format: uuid, description: Defaults to the previous deployment in the same environment.}
+    DeploymentRollbackResult:
+      type: object
+      required: [rollback, impact, environment_state]
+      properties:
+        rollback: {$ref: '#/components/schemas/DeploymentRollback'}
+        impact: {$ref: '#/components/schemas/RollbackImpact'}
+        environment_state: {type: object, additionalProperties: true, description: Last known Argo CD projection for the environment while Argo CD reconciles the rollback.}
+    EnvironmentPolicy:
+      type: object
+      required: [environment_id, requires_approval, required_approvals, approver_roles, allow_self_approval]
+      properties:
+        environment_id: {type: string, format: uuid}
+        requires_approval: {type: boolean}
+        required_approvals: {type: integer, minimum: 0, maximum: 20}
+        approver_roles:
+          type: array
+          items: {type: string, enum: [owner, maintainer, developer, admin]}
+        allow_self_approval: {type: boolean}
+    EnvironmentPolicyInput:
+      type: object
+      properties:
+        requires_approval: {type: boolean, description: Kept for compatibility; required_approvals greater than zero enables approvals.}
+        required_approvals: {type: integer, minimum: 0, maximum: 20}
+        approver_roles:
+          type: array
+          items: {type: string, enum: [owner, maintainer, developer, admin]}
+        allow_self_approval: {type: boolean, default: false}
+    FreezeWindow:
+      type: object
+      required: [id, project_id, name, reason, starts_at, ends_at, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        project_id: {type: string, format: uuid}
+        environment_id: {type: [string, "null"], format: uuid}
+        name: {type: string}
+        reason: {type: string}
+        starts_at: {type: string, format: date-time}
+        ends_at: {type: string, format: date-time}
+        created_by: {type: [string, "null"], format: uuid}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    FreezeWindowInput:
+      type: object
+      required: [name, reason, starts_at, ends_at]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 255}
+        reason: {type: string, minLength: 1, maxLength: 2000}
+        environment_id: {type: [string, "null"], format: uuid, description: Omit for a project-wide freeze.}
+        starts_at: {type: string, format: date-time}
+        ends_at: {type: string, format: date-time, description: Must be after starts_at.}
+    Promotion:
+      type: object
+      required: [id, project_id, target_environment_id, requested_by_name, candidate_version, candidate_revision, version_diff, policy_checks, status, required_approvals, approver_roles, allow_self_approval, freeze_blocked, freeze_window_ids, outcome, approvals, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        project_id: {type: string, format: uuid}
+        target_environment_id: {type: string, format: uuid}
+        source_environment_id: {type: [string, "null"], format: uuid}
+        source_deployment_id: {type: [string, "null"], format: uuid}
+        current_deployment_id: {type: [string, "null"], format: uuid}
+        release_id: {type: [string, "null"], format: uuid}
+        build_id: {type: [string, "null"], format: uuid}
+        requested_by: {type: [string, "null"], format: uuid}
+        requested_by_name: {type: string}
+        requested_by_role: {type: string}
+        reason: {type: string}
+        candidate_version: {type: string}
+        candidate_revision: {type: string}
+        current_version: {type: string}
+        current_revision: {type: string}
+        version_diff: {$ref: '#/components/schemas/PromotionVersionDiff'}
+        policy_checks:
+          type: array
+          items: {$ref: '#/components/schemas/PromotionPolicyCheck'}
+        status: {type: string, enum: [blocked, pending_approval, approved, executing, completed, failed, rejected]}
+        required_approvals: {type: integer, minimum: 0, maximum: 20}
+        approver_roles: {type: array, items: {type: string}}
+        allow_self_approval: {type: boolean}
+        freeze_blocked: {type: boolean}
+        freeze_window_ids: {type: array, items: {type: string, format: uuid}}
+        outcome: {type: string}
+        observed_deployment_id: {type: [string, "null"], format: uuid}
+        executed_by: {type: [string, "null"], format: uuid}
+        executed_at: {type: [string, "null"], format: date-time}
+        completed_at: {type: [string, "null"], format: date-time}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        approvals:
+          type: array
+          items: {$ref: '#/components/schemas/PromotionApproval'}
+        freeze_exception: {oneOf: [{$ref: '#/components/schemas/PromotionFreezeException'}, {type: "null"}]}
+    PromotionApproval:
+      type: object
+      required: [id, project_id, promotion_id, approver_name, approver_role, decision, comment, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        project_id: {type: string, format: uuid}
+        promotion_id: {type: string, format: uuid}
+        approver_id: {type: [string, "null"], format: uuid}
+        approver_name: {type: string}
+        approver_role: {type: string}
+        decision: {type: string, enum: [approved, rejected]}
+        comment: {type: string}
+        created_at: {type: string, format: date-time}
+    PromotionApprovalInput:
+      type: object
+      required: [decision]
+      properties:
+        decision: {type: string, enum: [approved, rejected], default: approved}
+        comment: {type: string, maxLength: 2000}
+    PromotionExecuteInput:
+      type: object
+      description: No fields are required; execution starts the provider wait and returns the last known environment state.
+      additionalProperties: false
+    PromotionExecutionResult:
+      type: object
+      required: [promotion, environment_state]
+      properties:
+        promotion: {$ref: '#/components/schemas/Promotion'}
+        environment_state: {type: object, additionalProperties: true, description: Last known Argo CD projection for the target environment.}
+    PromotionFreezeException:
+      type: object
+      required: [id, project_id, promotion_id, window_ids, reason, granted_by_name, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        project_id: {type: string, format: uuid}
+        promotion_id: {type: string, format: uuid}
+        window_ids: {type: array, items: {type: string, format: uuid}}
+        reason: {type: string}
+        granted_by: {type: [string, "null"], format: uuid}
+        granted_by_name: {type: string}
+        created_at: {type: string, format: date-time}
+    PromotionFreezeExceptionInput:
+      type: object
+      required: [reason]
+      properties:
+        reason: {type: string, minLength: 1, maxLength: 2000}
+    PromotionInput:
+      type: object
+      required: [target_environment_id]
+      description: Supply source_environment_id (candidate is the source's current deployment) and/or build_id (explicit candidate build).
+      properties:
+        target_environment_id: {type: string, format: uuid}
+        source_environment_id: {type: [string, "null"], format: uuid}
+        build_id: {type: [string, "null"], format: uuid}
+        release_id: {type: [string, "null"], format: uuid, description: Defaults to the source deployment release. Required for production targets.}
+        reason: {type: string, maxLength: 1000}
+    PromotionPolicyCheck:
+      type: object
+      required: [key, label, passed, blocking, detail]
+      properties:
+        key: {type: string, enum: [build_ready, version_change, release_context, freeze_window, approval_quorum]}
+        label: {type: string}
+        passed: {type: boolean}
+        blocking: {type: boolean}
+        detail: {type: string}
+    PromotionVersionDiff:
+      type: object
+      required: [from_version, to_version, from_revision, to_revision, changed, release_changed, images_added, images_removed, summary]
+      properties:
+        from_version: {type: string}
+        to_version: {type: string}
+        from_revision: {type: string}
+        to_revision: {type: string}
+        changed: {type: boolean}
+        release_changed: {type: boolean}
+        images_added: {type: array, items: {type: string}}
+        images_removed: {type: array, items: {type: string}}
+        summary: {type: string}
+    RollbackImpact:
+      type: object
+      required: [environment_id, environment_name, environment_type, current_deployment_id, current_version, current_revision, target_deployment_id, target_version, target_revision, version_change, release_changed, images_added, images_removed, summary]
+      properties:
+        environment_id: {type: string, format: uuid}
+        environment_name: {type: string}
+        environment_type: {type: string}
+        current_deployment_id: {type: string, format: uuid}
+        current_version: {type: string}
+        current_revision: {type: string}
+        current_status: {type: string}
+        current_health: {type: string}
+        target_deployment_id: {type: string, format: uuid}
+        target_version: {type: string}
+        target_revision: {type: string}
+        version_change: {type: string}
+        release_changed: {type: boolean}
+        current_release_id: {type: [string, "null"], format: uuid}
+        target_release_id: {type: [string, "null"], format: uuid}
+        images_added: {type: array, items: {type: string}}
+        images_removed: {type: array, items: {type: string}}
+        summary: {type: string}

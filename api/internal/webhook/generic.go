@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"spm-platform/api/internal/audit"
 	"spm-platform/api/internal/events"
 	"spm-platform/api/internal/metrics"
 )
@@ -25,6 +26,7 @@ type GenericHandler struct {
 	events  *events.Client
 	store   *Store
 	metrics *metrics.Registry
+	audit   *audit.Logger
 }
 
 // NewGenericHandler creates a GenericHandler.
@@ -41,6 +43,11 @@ func (h *GenericHandler) SetStore(store *Store) {
 // SetMetrics attaches webhook delivery metrics to the handler.
 func (h *GenericHandler) SetMetrics(registry *metrics.Registry) {
 	h.metrics = registry
+}
+
+// SetAuditLogger attaches the audit log used for delivery-operation settlement.
+func (h *GenericHandler) SetAuditLogger(logger *audit.Logger) {
+	h.audit = logger
 }
 
 // authorizeGeneric validates the replay window and the provider path parameter
@@ -354,7 +361,7 @@ func (h *GenericHandler) HandleCD(c *gin.Context) {
 	if syncStatus == "" && healthStatus == "" {
 		syncStatus = firstNonEmpty(getString(payload, "status"), getString(payload, "state"))
 	}
-	deploymentID, _, err := syncArgo(c.Request.Context(), h.db, h.events, argoSyncInput{
+	deploymentID, _, err := syncArgo(c.Request.Context(), h.db, h.events, h.audit, argoSyncInput{
 		ProjectID: repo.ProjectID, AppName: appName, Environment: environment, SyncStatus: syncStatus,
 		HealthStatus: healthStatus, Revision: revision, TargetRevision: targetRevision,
 		CommitSHA: firstNonEmpty(getString(payload, "commit_sha"), revision),

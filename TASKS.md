@@ -3942,18 +3942,56 @@ its loading, empty, error, partial, permission-denied and responsive states exis
   `spm_delivery_reconcile_*` metrics.
 
 #### DEL-03 · Promotion, approvals and rollback
-- **Status:** TODO · **Priority:** P1 · **Estimate:** L · **Branch:** `feature/delivery-promotion-rollback`
+- **Status:** DONE · **Priority:** P1 · **Estimate:** L · **Branch:** `feature/delivery-promotion-rollback`
 - **Depends on:** DEL-02, GOV-03
 - **Scope:** Implement promotion between environments, approval policies (roles, quorum,
   separation of duties), freeze windows, rollback to a previous revision and full audit.
 - **Acceptance criteria:**
-  - [ ] Promotion shows the version diff and policy checks.
-  - [ ] Approvals use real identities; self-approval is blocked when policy requires it.
-  - [ ] Freeze windows block promotion unless an audited exception is granted.
-  - [ ] Rollback requires `delivery.rollback`, states impact and records the outcome.
-  - [ ] A failed operation leaves the environment in a known, reported state.
-- **Tests/evidence:** Policy/approval tests, rollback integration test, Playwright flow.
-- **Docs/telemetry:** Deployment approval/rollback runbook.
+  - [x] Promotion shows the version diff and policy checks.
+  - [x] Approvals use real identities; self-approval is blocked when policy requires it.
+  - [x] Freeze windows block promotion unless an audited exception is granted.
+  - [x] Rollback requires `delivery.rollback`, states impact and records the outcome.
+  - [x] A failed operation leaves the environment in a known, reported state.
+- **Tests/evidence:** Migration `033_delivery_promotion_rollback` plus rollback adds environment
+  approval policy columns (`required_approvals` 0-20, bounded `approver_roles` defaulting to
+  `owner`/`maintainer`, `allow_self_approval` defaulting false, legacy `requires_approval`
+  backfill) and the `delivery_promotions`, `delivery_promotion_approvals` (partial unique
+  approver index), `delivery_promotion_freeze_exceptions` and `deployment_rollbacks`
+  control-record tables with leading indexes for every foreign key. `delivery_policy.go` /
+  `delivery_policy_test.go` cover role normalization, revision matching, active freeze windows,
+  exception window coverage, real-identity quorum/self-approval exclusion, policy checks,
+  version diff and rollback impact. `handler_delivery_governance.go` exposes eight
+  capability-gated routes with handler restrictions: promotion requests snapshot version diff and checks
+  (successful build, version change, production release required); approvals persist real
+  user identity and project role and reject disallowed roles, requesters (when self-approval is
+  disabled), and duplicates; rejection ends the request; freeze windows block approval and
+  execution unless a reasoned moderator exception covers the exact active window IDs; execution
+  re-evaluates policy/freeze/approvals, marks policy failures failed, and returns
+  `environment_state` without mutating deployments on denial; rollback requires
+  `delivery.rollback`, records current/target impact and defaults to `previous_deployment_id`
+  then the latest earlier revision. `syncArgo` remains the only deployment writer, links
+  `previous_deployment_id` on new revisions and settles executing promotions/rollbacks
+  transactionally from Argo observations to `completed`/`failed` with outcome, activity/SSE,
+  system audit and bounded `spm_delivery_promotions_total{event}` /
+  `spm_delivery_rollbacks_total{event}` counters. The workspace snapshot and delivery UI add
+  approval policies, freeze windows, promotions with checks/approvals/exceptions, and rollback
+  records with capability-gated actions. Contract tests/OpenAPI now cover 186 operations.
+  `api/tests/integration/delivery_promotion_test.go` covers approval/freeze/exception/execute/
+  Argo completion, workspace snapshot and rollback capability/impact/failed/success flows
+  against real PostgreSQL (compiled locally; live execution is CI-owned). The linked-SDLC
+  Playwright flow covers freeze block -> audited exception -> real approver -> execution
+  settled by the deterministic `argo-stub` -> governed rollback with outcome and axe; it was
+  extended but not run locally because Docker is unavailable. Local gates passed: `gofmt`,
+  `go build ./...`, `go vet ./...`, `go test ./... -count=1`, integration-suite compilation,
+  `go run ./cmd/openapi -check`, `go run ./cmd/migrate-lint`; UI `typecheck`,
+  `typecheck:e2e`, `npm test` (141 passed), `build` and `bundle:check` (238.1 KiB / 238.3 KiB
+  JS gzip budget).
+- **Docs/telemetry:** `docs/DELIVERY-ARGOCD.md` is the governance lifecycle, approval/freeze/
+  rollback runbook and operator query contract; `docs/AUTHZ.md` documents route capabilities
+  and handler role restrictions, `docs/AUDIT.md` the new governance action families,
+  `docs/DATA-MODEL.md` migration `033`, and `docs/OBSERVABILITY.md` the promotion/rollback
+  counters and queries. `docs/API.md`, `docs/ARCHITECTURE.md`, `docs/RELEASING.md` and
+  `docs/TESTING.md` link the governed flow.
 
 #### DEL-04 · DORA metrics, SSE and outbox reliability
 - **Status:** TODO · **Priority:** P2 · **Estimate:** L · **Branch:** `feature/delivery-dora-outbox`
@@ -5829,12 +5867,12 @@ labels must exist in the repository.
 | 2 — Design system and shell | `UX` | 16 | 0 | 0 | 16 |
 | 3 — Screen redesigns | `UI` | 16 | 0 | 0 | 16 |
 | 4 - Planning, board, test depth | `PLN`, `BRD`, `TST` | 13 | 11 | 0 | 2 |
-| 5 — Code and delivery | `COD`, `DEL` | 12 | 8 | 0 | 4 |
+| 5 — Code and delivery | `COD`, `DEL` | 12 | 9 | 0 | 3 |
 | 6 — Search and analytics | `SRH`, `ANL` | 11 | 0 | 0 | 11 |
 | 7 — AI | `AI` | 9 | 0 | 0 | 9 |
 | 8 - Observability and operations | `OBS`, `OPS` | 20 | 3 | 0 | 17 |
 | 9 - Quality and certification | `QAT` | 10 | 4 | 0 | 6 |
-| **Total** | - | **128** | **40** | **0** | **88** |
+| **Total** | - | **128** | **41** | **0** | **87** |
 
 ### C.2 Card index by phase
 
@@ -5911,6 +5949,8 @@ labels must exist in the repository.
 | 2026-12-26 | Closed GOV-03: added first-class `pr_reviews`, review threads/comments and `pull_requests.author_id`, server-side reviewer identity, anti-self-approval, head-bound approvals with stale marking on new pushes, duplicate-approval rejection, request-changes dismissal rules and centralized merge-box evaluation for both merge paths. Five `pr.review` routes, OpenAPI schemas, Gitea detail/webhook review sync, reviewer assignment audit events, review audit/activity events, `spm_pr_reviews_total`/`spm_pr_review_latency_seconds` metrics and `docs/CODE-REVIEW.md` were added; the lazy PR UI now shows the merge box with all blocking reasons, review form/history and threaded comments. Migration `030_pr_reviews` plus rollback, unit/webhook/UI tests, mock-Gitea real-PostgreSQL integration coverage and Playwright/axe assertions were added; the JS gzip budget was raised to 233,000 B and documented. The final code head `b8cd13e` passed all 11 required contexts in run [51928730468](https://github.com/Mohamed-Kilany/SPM/actions/runs/51928730468): `Go: fmt, vet, test, build` in 2m0s, `UI: typecheck, test, build` in 34s, `Integration: real dependencies` in 4m11s, `E2E: Playwright and axe` in 6m57s and `Images: docker build` in 2m24s, with CodeQL run [51928730501](https://github.com/Mohamed-Kilany/SPM/actions/runs/51928730501), dependency review, Compose and pytest green. The first gate run exposed a PostgreSQL parameter-type mismatch in review identity lookups, fixed by explicit `varchar` casts in `b8cd13e`. Merged as PR #97 | Maintainer |
 | 2026-12-26 | Closed COD-07: added provider-local PostgreSQL + `pg_trgm` code search (migration `031_code_search` plus rollback) with bounded Gitea tree/blob crawls (2,000 files, 8 MiB, 30 s), atomic snapshot swaps and preserved snapshots on failed rebuilds. Added permission-scoped, time-limited search routes with repository/branch/path/language filters, bounded pagination/window, sanitized snippets, audited manual indexing, four bounded code-search metrics, and a lazy Code → Search UI with safe text highlighting and result-to-source line navigation. Added unit/fixture tests, real-PostgreSQL permission/lifecycle/audit/p95 integration coverage (1,000 files, CI p95 6.02 ms) and Playwright search/axe assertions; extended `gitengine` recursive tree paging and bounded blob reads, updated OpenAPI to 170 operations, added `docs/CODE-SEARCH.md` and updated observability/data-model/browser/performance docs. The JS gzip budget was raised from 233,000 to 238,000 B and measured at 236,725 B (231.2 KiB). The final code head `167f64a` passed all 11 required contexts in run [51935231064](https://github.com/Mohamed-Kilany/SPM/actions/runs/51935231064): `Go: fmt, vet, test, build` in 2m0s, `UI: typecheck, test, build` in 36s, `Integration: real dependencies` in 3m14s, `E2E: Playwright and axe` in 5m57s and `Images: docker build` in 3m33s, with CodeQL run [51935230823](https://github.com/Mohamed-Kilany/SPM/actions/runs/51935230823), dependency review, Compose and pytest green. The gate exposed unquoted OpenAPI descriptions, a missing SQL pagination offset and incorrect integration expectations, all fixed in `167f64a`. Merged as PR #98 | Maintainer |
 | 2026-12-26 | Closed COD-04: added review teams/members, first-class reviewer assignments, a per-reviewer review queue, reviewer/team request and removal, suggestion blocks and stale thread anchors via migration `032_review_workflow` (expand-only plus rollback, partial unique indexes, leading FK indexes, reviewer backfill). Added CODEOWNERS parsing/evaluation with `require_codeowners` merge policy, fail-closed merge-box reasons and team-owner satisfaction; server-side anti-self-approval, duplicate/stale approval and author-dismissal enforcement on merge and provider-sync paths; provider sync preserves local non-empty reviewer/team arrays while seeding assignments. Added eight routes with metadata + OpenAPI coverage (178 operations), review-team/assignment/thread audit and activity events, and no new metric labels. Extended the PR UI with reviewer chips/request form, review queue, teams modal, CODEOWNERS panel, stale badges, suggestions and merge-policy controls; raised the JS gzip budget from 238,000 to 244,000 B and measured 239,577 B (`bundle:check` green). Added `codeowners_test.go`, webhook/UI/client tests, real-PostgreSQL integration coverage with a deterministic Gitea double and Playwright review/axe assertions; rewrote `docs/CODE-REVIEW.md` and updated API/data-model/audit/observability/performance docs. The final code head `45d8bcd` passed all 11 required contexts in run [51991072820](https://github.com/Mohamed-Kilany/SPM/actions/runs/51991072820): `Go: fmt, vet, test, build` in 1m59s, `UI: typecheck, test, build` in 36s, `Integration: real dependencies` in 3m11s, `E2E: Playwright and axe` in 6m52s and `Images: docker build` in 1m26s, with CodeQL run [51991072819](https://github.com/Mohamed-Kilany/SPM/actions/runs/51991072819), dependency review, Compose and pytest green. The gate exposed untyped `NULL` seeds in `SELECT DISTINCT` assignment queries (PostgreSQL uuid/text mismatch) and the traceability expectation for the second review PR; both fixed. Merged as PR #99 | Maintainer |
+
+| 2026-12-26 | Closed DEL-03: added governed promotions, environment approval policies, real-identity approvals with self-approval blocked, freeze windows with audited exceptions, and governed rollback records via migration `033_delivery_promotion_rollback` plus rollback. Promotions snapshot version diff and policy checks; approvals/rejections use real identities and roles; freeze exceptions cover exact active window IDs; execution re-evaluates policy and leaves deployments to Argo CD; rollback requires `delivery.rollback`, records impact and settles from Argo CD observations alongside promotions. Added eight capability-gated routes (186 operations), `delivery_policy_test.go`, real-PostgreSQL integration coverage, workspace snapshot/UI governance actions, `DeliveryGovernance.test.ts`, linked-SDLC Playwright/axe flow using the deterministic `argo-stub`, `spm_delivery_promotions_total`/`spm_delivery_rollbacks_total` bounded counters with `TestDeliveryGovernanceMetrics`, and updated delivery/AUTHZ/audit/data-model/observability/API/architecture/release/testing docs. Local gates passed: `gofmt`, `go build`, `go vet`, `go test ./... -count=1`, integration compile, OpenAPI drift, migrate-lint, UI typecheck/typecheck:e2e, 141 unit tests, build and bundle check (238.1 KiB / 238.3 KiB JS gzip). Live integration/E2E and final PR gate evidence are CI-owned | Maintainer |
 
 > **Maintenance rule:** when a task moves to `DONE`, update its card status, the totals in
 > C.1, and (if a P0) mark it closed in C.3 in the same PR. `TASKS.md` is reviewed at every

@@ -131,9 +131,8 @@ func TestProjectRoutesDeclareCapability(t *testing.T) {
 	}
 	for _, capability := range auth.AllCapabilities {
 		switch capability {
-		case auth.CapAuditRead, auth.CapDeliveryRollback:
-			// Audit reads with GOV-04 and rollback with the delivery write
-			// surface attach to the same matrix in follow-up cards.
+		case auth.CapAuditRead:
+			// Audit reads attach to the admin read surface in GOV-04.
 			continue
 		}
 		if !used[capability] {

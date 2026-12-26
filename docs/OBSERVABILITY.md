@@ -348,6 +348,34 @@ Provider call latency is exported by the shared Gitea dependency histogram
 the matching `spm_dependency_requests_total` counter). The runbook, sync-state
 semantics and queries are in [`REPOSITORY-SYNC.md`](REPOSITORY-SYNC.md).
 
+### Delivery governance
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `spm_delivery_promotions_total` | counter | `event` (`requested`, `approved`, `rejected`, `freeze_exception`, `executed`, `completed`, `failed`, `denied`, `other`) | Promotion lifecycle events and denials |
+| `spm_delivery_rollbacks_total` | counter | `event` (`requested`, `completed`, `failed`, `denied`, `other`) | Rollback requests, settlements and denials |
+
+Labels are bounded enumerations; project, environment, user, revision and error
+values are never labels. `completed`/`failed` settlement events are counted
+after the Argo CD observation transaction commits; `denied` covers rejected
+requests, role/capability denials, freeze blocks, missing approvals and invalid
+rollback targets. Promotion approval and freeze-exception outcomes are also
+recorded in the audit log and activity feed. See
+[`DELIVERY-ARGOCD.md`](DELIVERY-ARGOCD.md).
+
+```promql
+# Delivery governance denials
+sum by (event) (rate(spm_delivery_promotions_total{event=~"denied|failed"}[15m]))
+
+# Promotion completion versus failure
+sum(rate(spm_delivery_promotions_total{event="completed"}[1h]))
+/
+clamp_min(sum(rate(spm_delivery_promotions_total{event=~"completed|failed"}[1h])), 1)
+
+# Rollback failures
+sum(rate(spm_delivery_rollbacks_total{event="failed"}[15m])) > 0
+```
+
 ### Runtime
 
 The registry also exports the standard Go collector (`go_*`) and process
@@ -432,10 +460,12 @@ The required gate proves:
 - The route label is the registered template, not a raw identifier.
 - 404 requests use `unmatched`.
 - A configured token returns 401 without credentials and 200 with them.
-- SSE, AI, dependency, code-review, code-search and reconciliation collectors
-  record bounded labels; `TestPullRequestReviewMetrics` covers the review
-  counter and latency histogram, and `TestCodeSearchMetrics` covers code-search
-  query/index counters, latencies and unknown-label collapsing.
+- SSE, AI, dependency, code-review, code-search, delivery-governance and
+  reconciliation collectors record bounded labels; `TestPullRequestReviewMetrics`
+  covers the review counter and latency histogram, `TestCodeSearchMetrics`
+  covers code-search query/index counters, latencies and unknown-label
+  collapsing, and `TestDeliveryGovernanceMetrics` covers promotion/rollback
+  event bounds and unknown-label collapsing.
 - The backup collector reports a missing status file as
   `spm_backup_status_present 0` and a valid file as `1` with the expected
   timestamps and counters.

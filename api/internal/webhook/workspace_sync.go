@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"regexp"
 	"strconv"
 	"strings"
@@ -14,8 +15,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"spm-platform/api/internal/audit"
 	"spm-platform/api/internal/cdengine"
 	"spm-platform/api/internal/events"
+	"spm-platform/api/internal/metrics"
 	"spm-platform/api/internal/models"
 )
 
@@ -740,7 +743,7 @@ type argoSyncInput struct {
 // and polling observations, last_observed_at advances on every successful
 // pass, and activity events plus the append-only deployment_syncs history are
 // written only when the provider state actually changed.
-func syncArgo(ctx context.Context, db *pgxpool.Pool, eventsClient *events.Client, in argoSyncInput) (uuid.UUID, bool, error) {
+func syncArgo(ctx context.Context, db *pgxpool.Pool, eventsClient *events.Client, auditLogger *audit.Logger, in argoSyncInput) (uuid.UUID, bool, error) {
 	var projectID uuid.UUID
 	if in.ProjectID != uuid.Nil {
 		projectID = in.ProjectID
@@ -840,14 +843,24 @@ func syncArgo(ctx context.Context, db *pgxpool.Pool, eventsClient *events.Client
 	}
 	changed := isNew
 	if isNew {
+		var previousDeploymentID *uuid.UUID
+		var previousID uuid.UUID
+		if prevErr := tx.QueryRow(ctx, `
+			SELECT id FROM deployments WHERE project_id=$1 AND environment_id=$2
+			ORDER BY COALESCE(last_observed_at, created_at) DESC, created_at DESC LIMIT 1`,
+			projectID, envID).Scan(&previousID); prevErr == nil {
+			previousDeploymentID = &previousID
+		} else if !errors.Is(prevErr, pgx.ErrNoRows) {
+			return uuid.Nil, false, prevErr
+		}
 		err = tx.QueryRow(ctx, `
 			INSERT INTO deployments (project_id, environment_id, build_id, status, health_status, sync_status,
 				version, argo_app, argo_revision, target_revision, source_repo_url, source_path, images,
-				metadata, started_at, completed_at, last_observed_at, observed_via)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15,$16,$17,$18)
+				metadata, previous_deployment_id, started_at, completed_at, last_observed_at, observed_via)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15,$16,$17,$18,$19)
 			RETURNING id`,
 			projectID, envID, buildID, status, health, syncStatus, version, appName, liveRevision,
-			targetRevision, in.RepoURL, in.Path, imagesJSON, detailsJSON,
+			targetRevision, in.RepoURL, in.Path, imagesJSON, detailsJSON, previousDeploymentID,
 			in.StartedAt, in.CompletedAt, observedAt, in.ObservedVia).Scan(&deploymentID)
 	} else {
 		changed = prevStatus != status || prevHealth != health || prevSync != syncStatus ||
@@ -920,8 +933,50 @@ func syncArgo(ctx context.Context, db *pgxpool.Pool, eventsClient *events.Client
 		}
 	}
 
+	settlements, err := settleDeliveryOperations(ctx, tx, projectID, envID, deploymentID,
+		liveRevision, commitSHA, status, health, in.HealthMessage, observedAt)
+	if err != nil {
+		return uuid.Nil, false, err
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return uuid.Nil, false, err
+	}
+	for _, settlement := range settlements {
+		switch settlement.entityType {
+		case "promotion":
+			metrics.Default().ObserveDeliveryPromotion(settlement.status)
+		case "deployment_rollback":
+			metrics.Default().ObserveDeliveryRollback(settlement.status)
+		}
+		workspaceNotify(ctx, db, eventsClient, projectID, settlement.entityType, &settlement.id,
+			settlement.status, settlement.summary, map[string]interface{}{
+				"status": settlement.status, "environment_id": envID, "observed_deployment_id": deploymentID,
+				"revision": liveRevision, "target_revision": targetRevision, "outcome": settlement.outcome,
+			})
+		if auditLogger != nil && auditLogger.Enabled() {
+			action := "delivery.promotion." + settlement.status
+			targetType := "promotion"
+			if settlement.entityType == "deployment_rollback" {
+				action = "deployment.rollback." + settlement.status
+				targetType = "deployment_rollback"
+			}
+			result := "success"
+			if settlement.status == "failed" {
+				result = "failure"
+			}
+			if auditErr := auditLogger.Record(ctx, audit.Entry{
+				ActorRole: "system", Action: action, TargetType: targetType,
+				TargetID: settlement.id.String(), ProjectID: projectID.String(), Result: result,
+				Reason: settlement.outcome, After: map[string]any{
+					"status": settlement.status, "environment_id": envID.String(),
+					"observed_deployment_id": deploymentID.String(), "revision": liveRevision,
+					"target_revision": targetRevision, "outcome": settlement.outcome,
+				},
+			}); auditErr != nil {
+				log.Printf("delivery sync: audit %s failed: %v", action, auditErr)
+			}
+		}
 	}
 	if changed {
 		workspaceNotify(ctx, db, eventsClient, projectID, "deployment", &deploymentID, "argo_synced",
@@ -952,6 +1007,214 @@ func syncArgo(ctx context.Context, db *pgxpool.Pool, eventsClient *events.Client
 	// Argo CD owns rollback decisions and execution. SPM only records the
 	// observed health and never creates a synthetic rollback deployment.
 	return deploymentID, changed, nil
+}
+
+func revisionMatches(candidate, observed string) bool {
+	candidate = strings.TrimSpace(candidate)
+	observed = strings.TrimSpace(observed)
+	if candidate == "" || observed == "" {
+		return false
+	}
+	if strings.EqualFold(candidate, observed) {
+		return true
+	}
+	if len(observed) >= 7 && strings.HasPrefix(strings.ToLower(candidate), strings.ToLower(observed)) {
+		return true
+	}
+	if len(candidate) >= 7 && strings.HasPrefix(strings.ToLower(observed), strings.ToLower(candidate)) {
+		return true
+	}
+	return false
+}
+
+type deliverySettlement struct {
+	entityType string
+	id         uuid.UUID
+	status     string
+	outcome    string
+	summary    string
+}
+
+func argoOperationTerminalStatus(status, health string) string {
+	if status == "healthy" && health == "healthy" {
+		return "completed"
+	}
+	switch status {
+	case "failed", "degraded", "rolled_back", "cancelled":
+		return "failed"
+	}
+	return ""
+}
+
+func settlementOutcome(kind, target string, envName, status, health, message string, observedAt time.Time) string {
+	when := observedAt.UTC().Format(time.RFC3339)
+	switch kind {
+	case "promotion":
+		if status == "completed" {
+			return fmt.Sprintf("Promotion completed: Argo CD observed %s healthy/synced in %s at %s", target, envName, when)
+		}
+		if status == "failed" {
+			detail := firstNonEmpty(message, status+"/"+health)
+			return fmt.Sprintf("Promotion failed: Argo CD observed %s as %s/%s in %s at %s: %s",
+				target, status, health, envName, when, truncateText(detail, 300))
+		}
+		return fmt.Sprintf("Promotion executing: Argo CD observed %s as %s/%s in %s", target, status, health, envName)
+	default:
+		if status == "completed" {
+			return fmt.Sprintf("Rollback completed: Argo CD observed %s healthy/synced in %s at %s", target, envName, when)
+		}
+		if status == "failed" {
+			detail := firstNonEmpty(message, status+"/"+health)
+			return fmt.Sprintf("Rollback failed: Argo CD observed %s as %s/%s in %s at %s: %s; environment projection records the observed provider state",
+				target, status, health, envName, when, truncateText(detail, 300))
+		}
+		return fmt.Sprintf("Rollback executing: Argo CD observed %s as %s/%s in %s", target, status, health, envName)
+	}
+}
+
+// settleDeliveryOperations reconciles executing promotions and rollbacks
+// against the Argo CD deployment observation written in the same transaction.
+// It never changes deployment state; the provider observation is authoritative
+// and the control record records the reported outcome.
+func settleDeliveryOperations(ctx context.Context, tx pgx.Tx, projectID, envID, deploymentID uuid.UUID, liveRevision, commitSHA, status, health, message string, observedAt time.Time) ([]deliverySettlement, error) {
+	var deploymentBuild string
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(build_id::text, '') FROM deployments WHERE id=$1`, deploymentID).
+		Scan(&deploymentBuild); err != nil {
+		return nil, err
+	}
+	settlements := []deliverySettlement{}
+
+	type executingPromotion struct {
+		id                                  uuid.UUID
+		buildID, revision, version, envName string
+	}
+	promotionRows, err := tx.Query(ctx, `
+		SELECT p.id, COALESCE(p.build_id::text, ''), p.candidate_revision, p.candidate_version, e.name
+		FROM delivery_promotions p JOIN environments e ON e.id = p.target_environment_id
+		WHERE p.project_id=$1 AND p.target_environment_id=$2 AND p.status='executing'
+		ORDER BY p.created_at FOR UPDATE OF p`, projectID, envID)
+	if err != nil {
+		return nil, err
+	}
+	var promotions []executingPromotion
+	for promotionRows.Next() {
+		var item executingPromotion
+		if err := promotionRows.Scan(&item.id, &item.buildID, &item.revision, &item.version, &item.envName); err != nil {
+			promotionRows.Close()
+			return nil, err
+		}
+		promotions = append(promotions, item)
+	}
+	if err := promotionRows.Err(); err != nil {
+		promotionRows.Close()
+		return nil, err
+	}
+	promotionRows.Close()
+	for _, item := range promotions {
+		matched := (item.buildID != "" && deploymentBuild != "" && item.buildID == deploymentBuild) ||
+			revisionMatches(item.revision, liveRevision) || revisionMatches(item.revision, commitSHA)
+		if !matched {
+			continue
+		}
+		terminal := argoOperationTerminalStatus(status, health)
+		target := firstNonEmpty(item.version, truncateText(item.revision, 12), "candidate")
+		if terminal == "" {
+			outcome := settlementOutcome("promotion", target, item.envName, status, health, message, observedAt)
+			if _, err := tx.Exec(ctx, `
+				UPDATE delivery_promotions
+				SET observed_deployment_id=$2,
+				    outcome=CASE WHEN observed_deployment_id IS DISTINCT FROM $2 OR outcome <> $3 THEN $3 ELSE outcome END,
+				    updated_at=CASE WHEN observed_deployment_id IS DISTINCT FROM $2 OR outcome <> $3 THEN NOW() ELSE updated_at END
+				WHERE id=$1 AND status='executing'`, item.id, deploymentID, outcome); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		outcome := settlementOutcome("promotion", target, item.envName, status, health, message, observedAt)
+		tag, err := tx.Exec(ctx, `
+			UPDATE delivery_promotions
+			SET status=$2, outcome=$3, observed_deployment_id=$4,
+			    completed_at=COALESCE(completed_at, $5), updated_at=NOW()
+			WHERE id=$1 AND status='executing'`, item.id, terminal, outcome, deploymentID, observedAt)
+		if err != nil {
+			return nil, err
+		}
+		if tag.RowsAffected() > 0 {
+			settlements = append(settlements, deliverySettlement{
+				entityType: "promotion", id: item.id, status: terminal,
+				outcome: outcome, summary: outcome,
+			})
+		}
+	}
+
+	type executingRollback struct {
+		id                                                                      uuid.UUID
+		targetDeploymentID, targetBuild, targetRevision, targetVersion, envName string
+	}
+	rollbackRows, err := tx.Query(ctx, `
+		SELECT r.id, r.target_deployment_id::text, COALESCE(t.build_id::text, ''),
+		       COALESCE(t.argo_revision, ''), COALESCE(t.version, ''), e.name
+		FROM deployment_rollbacks r
+		JOIN deployments t ON t.id = r.target_deployment_id
+		JOIN environments e ON e.id = r.environment_id
+		WHERE r.project_id=$1 AND r.environment_id=$2 AND r.status='executing'
+		ORDER BY r.created_at FOR UPDATE OF r`, projectID, envID)
+	if err != nil {
+		return nil, err
+	}
+	var rollbacks []executingRollback
+	for rollbackRows.Next() {
+		var item executingRollback
+		if err := rollbackRows.Scan(&item.id, &item.targetDeploymentID, &item.targetBuild,
+			&item.targetRevision, &item.targetVersion, &item.envName); err != nil {
+			rollbackRows.Close()
+			return nil, err
+		}
+		rollbacks = append(rollbacks, item)
+	}
+	if err := rollbackRows.Err(); err != nil {
+		rollbackRows.Close()
+		return nil, err
+	}
+	rollbackRows.Close()
+	for _, item := range rollbacks {
+		matched := deploymentID.String() == item.targetDeploymentID ||
+			(item.targetBuild != "" && deploymentBuild != "" && item.targetBuild == deploymentBuild) ||
+			revisionMatches(item.targetRevision, liveRevision) || revisionMatches(item.targetRevision, commitSHA)
+		if !matched {
+			continue
+		}
+		terminal := argoOperationTerminalStatus(status, health)
+		target := firstNonEmpty(item.targetVersion, truncateText(item.targetRevision, 12), "target revision")
+		if terminal == "" {
+			outcome := settlementOutcome("rollback", target, item.envName, status, health, message, observedAt)
+			if _, err := tx.Exec(ctx, `
+				UPDATE deployment_rollbacks
+				SET observed_deployment_id=$2,
+				    outcome=CASE WHEN observed_deployment_id IS DISTINCT FROM $2 OR outcome <> $3 THEN $3 ELSE outcome END,
+				    updated_at=CASE WHEN observed_deployment_id IS DISTINCT FROM $2 OR outcome <> $3 THEN NOW() ELSE updated_at END
+				WHERE id=$1 AND status='executing'`, item.id, deploymentID, outcome); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		outcome := settlementOutcome("rollback", target, item.envName, status, health, message, observedAt)
+		tag, err := tx.Exec(ctx, `
+			UPDATE deployment_rollbacks
+			SET status=$2, outcome=$3, observed_deployment_id=$4,
+			    completed_at=COALESCE(completed_at, $5), updated_at=NOW()
+			WHERE id=$1 AND status='executing'`, item.id, terminal, outcome, deploymentID, observedAt)
+		if err != nil {
+			return nil, err
+		}
+		if tag.RowsAffected() > 0 {
+			settlements = append(settlements, deliverySettlement{
+				entityType: "deployment_rollback", id: item.id, status: terminal,
+				outcome: outcome, summary: outcome,
+			})
+		}
+	}
+	return settlements, nil
 }
 
 // normalizeArgoSyncStatus maps the provider vocabulary onto the bounded set the

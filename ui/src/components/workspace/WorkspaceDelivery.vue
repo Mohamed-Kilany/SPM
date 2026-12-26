@@ -5,6 +5,7 @@ import BaseModal from '../BaseModal.vue'
 import AppIcon from '../AppIcon.vue'
 import StatusPill from './StatusPill.vue'
 import EmptyState from './EmptyState.vue'
+import DeliveryGovernance from './DeliveryGovernance.vue'
 import { useWorkspaceStore } from '../../stores/workspaceStore'
 import { useAuthStore } from '../../stores/authStore'
 import { useToastStore } from '../../stores/toastStore'
@@ -74,6 +75,8 @@ const canModerate = computed(
 const canWriteCode = computed(() => auth.can(store.projectId, 'code.write'))
 const canMerge = computed(() => auth.can(store.projectId, 'pr.merge'))
 const canDeploy = computed(() => auth.can(store.projectId, 'delivery.deploy'))
+const canRollback = computed(() => auth.can(store.projectId, 'delivery.rollback'))
+const governanceRef = ref<InstanceType<typeof DeliveryGovernance> | null>(null)
 
 const openPrs = computed(() => pullRequests.value.filter((pr) => pr.status === 'open').length)
 const successfulBuilds = computed(() => builds.value.filter((build) => build.status === 'success').length)
@@ -1192,6 +1195,8 @@ async function addException(): Promise<void> {
       </div>
     </section>
 
+    <DeliveryGovernance ref="governanceRef" />
+
     <div class="grid gap-5 xl:grid-cols-3">
       <section class="card xl:col-span-2">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-4">
@@ -1586,14 +1591,25 @@ async function addException(): Promise<void> {
                 </p>
               </td>
               <td class="px-5 py-3">
-                <button
-                  type="button"
-                  class="btn-ghost text-[10px]"
-                  data-testid="deployment-evidence"
-                  @click="openEvidence(deployment)"
-                >
-                  <AppIcon name="external" :size="12" /> Open
-                </button>
+                <div class="flex flex-wrap items-center gap-1">
+                  <button
+                    v-if="canRollback"
+                    type="button"
+                    class="btn-ghost text-[10px]"
+                    data-testid="deployment-rollback"
+                    @click="governanceRef?.openRollback(deployment)"
+                  >
+                    Rollback
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-ghost text-[10px]"
+                    data-testid="deployment-evidence"
+                    @click="openEvidence(deployment)"
+                  >
+                    <AppIcon name="external" :size="12" /> Open
+                  </button>
+                </div>
                 <p class="mt-1 text-[10px] text-slate-600">
                   {{ timeAgo(deployment.last_observed_at ?? deployment.updated_at) }}
                 </p>

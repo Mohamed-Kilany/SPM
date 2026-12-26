@@ -51,8 +51,8 @@ func TestEmbeddedMigrationsAreUniqueAndOrdered(t *testing.T) {
 	if len(names) == 0 {
 		t.Fatal("no embedded migrations found")
 	}
-	if names[len(names)-1] != "032_review_workflow.sql" {
-		t.Fatalf("latest migration = %q, want 032_review_workflow.sql", names[len(names)-1])
+	if names[len(names)-1] != "033_delivery_promotion_rollback.sql" {
+		t.Fatalf("latest migration = %q, want 033_delivery_promotion_rollback.sql", names[len(names)-1])
 	}
 
 	seenVersions := map[string]string{}
@@ -325,6 +325,61 @@ func TestReviewWorkflowMigrationAddsTeamsAssignmentsAndSuggestions(t *testing.T)
 	for _, match := range names {
 		if !strings.Contains(rb, "DROP INDEX IF EXISTS "+match[1]+";") {
 			t.Errorf("032 rollback does not drop index %s", match[1])
+		}
+	}
+}
+
+func TestDeliveryPromotionRollbackMigrationIsComplete(t *testing.T) {
+	body := readMigration(t, "033_delivery_promotion_rollback.sql")
+	for _, fragment := range []string{
+		"ADD COLUMN IF NOT EXISTS required_approvals INTEGER NOT NULL DEFAULT 0",
+		"ADD COLUMN IF NOT EXISTS approver_roles JSONB NOT NULL DEFAULT '[\"owner\",\"maintainer\"]'::jsonb",
+		"ADD COLUMN IF NOT EXISTS allow_self_approval BOOLEAN NOT NULL DEFAULT FALSE",
+		"SET required_approvals = 1",
+		"CREATE TABLE IF NOT EXISTS deployment_freeze_windows",
+		"CREATE TABLE IF NOT EXISTS delivery_promotions",
+		"CREATE TABLE IF NOT EXISTS delivery_promotion_approvals",
+		"CREATE TABLE IF NOT EXISTS delivery_promotion_freeze_exceptions",
+		"CREATE TABLE IF NOT EXISTS deployment_rollbacks",
+		"CHECK (ends_at > starts_at)",
+		"CHECK (status IN ('blocked', 'pending_approval', 'approved',",
+		"CHECK (decision IN ('approved', 'rejected'))",
+		"CHECK (status IN ('executing', 'completed', 'failed'))",
+		"CREATE UNIQUE INDEX IF NOT EXISTS delivery_promotion_approvals_unique_idx",
+	} {
+		if !strings.Contains(body, fragment) {
+			t.Errorf("033 is missing %q", fragment)
+		}
+	}
+	rollback, err := os.ReadFile("rollback/033_delivery_promotion_rollback.sql")
+	if err != nil {
+		t.Fatalf("read delivery promotion rollback companion: %v", err)
+	}
+	rb := string(rollback)
+	for _, table := range []string{
+		"deployment_rollbacks",
+		"delivery_promotion_freeze_exceptions",
+		"delivery_promotion_approvals",
+		"delivery_promotions",
+		"deployment_freeze_windows",
+	} {
+		if !strings.Contains(rb, "DROP TABLE IF EXISTS "+table+";") {
+			t.Errorf("033 rollback does not drop %s", table)
+		}
+	}
+	for _, column := range []string{"allow_self_approval", "approver_roles", "required_approvals"} {
+		if !strings.Contains(rb, "DROP COLUMN IF EXISTS "+column+";") {
+			t.Errorf("033 rollback does not drop environments.%s", column)
+		}
+	}
+	index := regexp.MustCompile(`(?i)CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+(\w+)`)
+	names := index.FindAllStringSubmatch(body, -1)
+	if len(names) == 0 {
+		t.Fatal("033 creates no indexes")
+	}
+	for _, match := range names {
+		if !strings.Contains(rb, "DROP INDEX IF EXISTS "+match[1]+";") {
+			t.Errorf("033 rollback does not drop index %s", match[1])
 		}
 	}
 }

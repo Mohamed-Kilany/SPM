@@ -342,6 +342,14 @@ func Register(r *gin.Engine, h Handlers) {
 		project(http.MethodDelete, "/pull-requests/:prId/reviewers/:login", auth.CapPRReview, h.Workspace.RemovePullRequestReviewer)
 		project(http.MethodDelete, "/pull-requests/:prId/reviewer-teams/:team", auth.CapPRReview, h.Workspace.RemovePullRequestReviewerTeam)
 		project(http.MethodPost, "/environments", auth.CapDeliveryDeploy, h.Workspace.CreateEnvironment)
+		project(http.MethodPut, "/environments/:envId/approval-policy", auth.CapDeliveryDeploy, h.Workspace.UpdateEnvironmentApprovalPolicy)
+		project(http.MethodPost, "/freeze-windows", auth.CapDeliveryDeploy, h.Workspace.CreateFreezeWindow)
+		project(http.MethodDelete, "/freeze-windows/:windowId", auth.CapDeliveryDeploy, h.Workspace.DeleteFreezeWindow)
+		project(http.MethodPost, "/promotions", auth.CapDeliveryDeploy, h.Workspace.CreatePromotion)
+		project(http.MethodPost, "/promotions/:promotionId/approvals", auth.CapDeliveryDeploy, h.Workspace.ApprovePromotion)
+		project(http.MethodPost, "/promotions/:promotionId/freeze-exception", auth.CapDeliveryDeploy, h.Workspace.CreatePromotionFreezeException)
+		project(http.MethodPost, "/promotions/:promotionId/execute", auth.CapDeliveryDeploy, h.Workspace.ExecutePromotion)
+		project(http.MethodPost, "/deployments/:deploymentId/rollback", auth.CapDeliveryRollback, h.Workspace.RollbackDeployment)
 	}
 
 	streamAuth := sse.StreamAuthMiddleware(h.TicketStore, h.UserInvalidation, sessionValidator)

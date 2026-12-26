@@ -1486,8 +1486,217 @@ properties:
 required: [name, type]
 properties:
   name: { type: string }
-  type: { type: string, enum: [development, staging, production] }
-  url: { type: string, maxLength: 2048 }`,
+  type: { type: string, enum: [development, staging, production, custom] }
+  url: { type: string, maxLength: 2048 }
+  health_check_url: { type: string, maxLength: 2048 }
+  deploy_strategy: { type: string }
+  requires_approval: { type: boolean, default: false }
+  required_approvals: { type: integer, minimum: 0, maximum: 20 }
+  approver_roles:
+    type: array
+    items: { type: string, enum: [owner, maintainer, developer, admin] }
+  allow_self_approval: { type: boolean, default: false }
+  position: { type: integer }`,
+	"EnvironmentPolicyInput": `type: object
+properties:
+  requires_approval: { type: boolean, description: Kept for compatibility; required_approvals greater than zero enables approvals. }
+  required_approvals: { type: integer, minimum: 0, maximum: 20 }
+  approver_roles:
+    type: array
+    items: { type: string, enum: [owner, maintainer, developer, admin] }
+  allow_self_approval: { type: boolean, default: false }`,
+	"EnvironmentPolicy": `type: object
+required: [environment_id, requires_approval, required_approvals, approver_roles, allow_self_approval]
+properties:
+  environment_id: { type: string, format: uuid }
+  requires_approval: { type: boolean }
+  required_approvals: { type: integer, minimum: 0, maximum: 20 }
+  approver_roles:
+    type: array
+    items: { type: string, enum: [owner, maintainer, developer, admin] }
+  allow_self_approval: { type: boolean }`,
+	"FreezeWindowInput": `type: object
+required: [name, reason, starts_at, ends_at]
+properties:
+  name: { type: string, minLength: 1, maxLength: 255 }
+  reason: { type: string, minLength: 1, maxLength: 2000 }
+  environment_id: { type: [string, "null"], format: uuid, description: Omit for a project-wide freeze. }
+  starts_at: { type: string, format: date-time }
+  ends_at: { type: string, format: date-time, description: Must be after starts_at. }`,
+	"FreezeWindow": `type: object
+required: [id, project_id, name, reason, starts_at, ends_at, created_at, updated_at]
+properties:
+  id: { type: string, format: uuid }
+  project_id: { type: string, format: uuid }
+  environment_id: { type: [string, "null"], format: uuid }
+  name: { type: string }
+  reason: { type: string }
+  starts_at: { type: string, format: date-time }
+  ends_at: { type: string, format: date-time }
+  created_by: { type: [string, "null"], format: uuid }
+  created_at: { type: string, format: date-time }
+  updated_at: { type: string, format: date-time }`,
+	"PromotionInput": `type: object
+required: [target_environment_id]
+description: Supply source_environment_id (candidate is the source's current deployment) and/or build_id (explicit candidate build).
+properties:
+  target_environment_id: { type: string, format: uuid }
+  source_environment_id: { type: [string, "null"], format: uuid }
+  build_id: { type: [string, "null"], format: uuid }
+  release_id: { type: [string, "null"], format: uuid, description: Defaults to the source deployment release. Required for production targets. }
+  reason: { type: string, maxLength: 1000 }`,
+	"PromotionApprovalInput": `type: object
+required: [decision]
+properties:
+  decision: { type: string, enum: [approved, rejected], default: approved }
+  comment: { type: string, maxLength: 2000 }`,
+	"PromotionFreezeExceptionInput": `type: object
+required: [reason]
+properties:
+  reason: { type: string, minLength: 1, maxLength: 2000 }`,
+	"PromotionExecuteInput": `type: object
+description: No fields are required; execution starts the provider wait and returns the last known environment state.
+additionalProperties: false`,
+	"DeploymentRollbackInput": `type: object
+required: [reason]
+properties:
+  reason: { type: string, minLength: 1, maxLength: 2000 }
+  target_deployment_id: { type: [string, "null"], format: uuid, description: Defaults to the previous deployment in the same environment. }`,
+	"PromotionPolicyCheck": `type: object
+required: [key, label, passed, blocking, detail]
+properties:
+  key: { type: string, enum: [build_ready, version_change, release_context, freeze_window, approval_quorum] }
+  label: { type: string }
+  passed: { type: boolean }
+  blocking: { type: boolean }
+  detail: { type: string }`,
+	"PromotionVersionDiff": `type: object
+required: [from_version, to_version, from_revision, to_revision, changed, release_changed, images_added, images_removed, summary]
+properties:
+  from_version: { type: string }
+  to_version: { type: string }
+  from_revision: { type: string }
+  to_revision: { type: string }
+  changed: { type: boolean }
+  release_changed: { type: boolean }
+  images_added: { type: array, items: { type: string } }
+  images_removed: { type: array, items: { type: string } }
+  summary: { type: string }`,
+	"PromotionApproval": `type: object
+required: [id, project_id, promotion_id, approver_name, approver_role, decision, comment, created_at]
+properties:
+  id: { type: string, format: uuid }
+  project_id: { type: string, format: uuid }
+  promotion_id: { type: string, format: uuid }
+  approver_id: { type: [string, "null"], format: uuid }
+  approver_name: { type: string }
+  approver_role: { type: string }
+  decision: { type: string, enum: [approved, rejected] }
+  comment: { type: string }
+  created_at: { type: string, format: date-time }`,
+	"PromotionFreezeException": `type: object
+required: [id, project_id, promotion_id, window_ids, reason, granted_by_name, created_at]
+properties:
+  id: { type: string, format: uuid }
+  project_id: { type: string, format: uuid }
+  promotion_id: { type: string, format: uuid }
+  window_ids: { type: array, items: { type: string, format: uuid } }
+  reason: { type: string }
+  granted_by: { type: [string, "null"], format: uuid }
+  granted_by_name: { type: string }
+  created_at: { type: string, format: date-time }`,
+	"Promotion": `type: object
+required: [id, project_id, target_environment_id, requested_by_name, candidate_version, candidate_revision, version_diff, policy_checks, status, required_approvals, approver_roles, allow_self_approval, freeze_blocked, freeze_window_ids, outcome, approvals, created_at, updated_at]
+properties:
+  id: { type: string, format: uuid }
+  project_id: { type: string, format: uuid }
+  target_environment_id: { type: string, format: uuid }
+  source_environment_id: { type: [string, "null"], format: uuid }
+  source_deployment_id: { type: [string, "null"], format: uuid }
+  current_deployment_id: { type: [string, "null"], format: uuid }
+  release_id: { type: [string, "null"], format: uuid }
+  build_id: { type: [string, "null"], format: uuid }
+  requested_by: { type: [string, "null"], format: uuid }
+  requested_by_name: { type: string }
+  requested_by_role: { type: string }
+  reason: { type: string }
+  candidate_version: { type: string }
+  candidate_revision: { type: string }
+  current_version: { type: string }
+  current_revision: { type: string }
+  version_diff: { $ref: '#/components/schemas/PromotionVersionDiff' }
+  policy_checks:
+    type: array
+    items: { $ref: '#/components/schemas/PromotionPolicyCheck' }
+  status: { type: string, enum: [blocked, pending_approval, approved, executing, completed, failed, rejected] }
+  required_approvals: { type: integer, minimum: 0, maximum: 20 }
+  approver_roles: { type: array, items: { type: string } }
+  allow_self_approval: { type: boolean }
+  freeze_blocked: { type: boolean }
+  freeze_window_ids: { type: array, items: { type: string, format: uuid } }
+  outcome: { type: string }
+  observed_deployment_id: { type: [string, "null"], format: uuid }
+  executed_by: { type: [string, "null"], format: uuid }
+  executed_at: { type: [string, "null"], format: date-time }
+  completed_at: { type: [string, "null"], format: date-time }
+  created_at: { type: string, format: date-time }
+  updated_at: { type: string, format: date-time }
+  approvals:
+    type: array
+    items: { $ref: '#/components/schemas/PromotionApproval' }
+  freeze_exception: { oneOf: [{ $ref: '#/components/schemas/PromotionFreezeException' }, { type: "null" }] }`,
+	"PromotionExecutionResult": `type: object
+required: [promotion, environment_state]
+properties:
+  promotion: { $ref: '#/components/schemas/Promotion' }
+  environment_state: { type: object, additionalProperties: true, description: Last known Argo CD projection for the target environment. }`,
+	"RollbackImpact": `type: object
+required: [environment_id, environment_name, environment_type, current_deployment_id, current_version, current_revision, target_deployment_id, target_version, target_revision, version_change, release_changed, images_added, images_removed, summary]
+properties:
+  environment_id: { type: string, format: uuid }
+  environment_name: { type: string }
+  environment_type: { type: string }
+  current_deployment_id: { type: string, format: uuid }
+  current_version: { type: string }
+  current_revision: { type: string }
+  current_status: { type: string }
+  current_health: { type: string }
+  target_deployment_id: { type: string, format: uuid }
+  target_version: { type: string }
+  target_revision: { type: string }
+  version_change: { type: string }
+  release_changed: { type: boolean }
+  current_release_id: { type: [string, "null"], format: uuid }
+  target_release_id: { type: [string, "null"], format: uuid }
+  images_added: { type: array, items: { type: string } }
+  images_removed: { type: array, items: { type: string } }
+  summary: { type: string }`,
+	"DeploymentRollback": `type: object
+required: [id, project_id, environment_id, deployment_id, target_deployment_id, requested_by_name, reason, impact, status, outcome, executed_at, created_at, updated_at]
+properties:
+  id: { type: string, format: uuid }
+  project_id: { type: string, format: uuid }
+  environment_id: { type: string, format: uuid }
+  deployment_id: { type: string, format: uuid }
+  target_deployment_id: { type: string, format: uuid }
+  requested_by: { type: [string, "null"], format: uuid }
+  requested_by_name: { type: string }
+  reason: { type: string }
+  impact: { $ref: '#/components/schemas/RollbackImpact' }
+  status: { type: string, enum: [executing, completed, failed] }
+  outcome: { type: string }
+  observed_deployment_id: { type: [string, "null"], format: uuid }
+  executed_by: { type: [string, "null"], format: uuid }
+  executed_at: { type: string, format: date-time }
+  completed_at: { type: [string, "null"], format: date-time }
+  created_at: { type: string, format: date-time }
+  updated_at: { type: string, format: date-time }`,
+	"DeploymentRollbackResult": `type: object
+required: [rollback, impact, environment_state]
+properties:
+  rollback: { $ref: '#/components/schemas/DeploymentRollback' }
+  impact: { $ref: '#/components/schemas/RollbackImpact' }
+  environment_state: { type: object, additionalProperties: true, description: Last known Argo CD projection for the environment while Argo CD reconciles the rollback. }`,
 	"LinkInput": `type: object
 required: [source_type, source_id, target_type, target_id]
 properties:
@@ -2738,6 +2947,20 @@ func requestSchema(method, path string) string {
 		return "PullRequestReviewThreadInput"
 	case strings.Contains(path, "/pull-requests/"):
 		return "PullRequestInput"
+	case strings.HasSuffix(path, "/environments/{envId}/approval-policy"):
+		return "EnvironmentPolicyInput"
+	case strings.HasSuffix(path, "/freeze-windows"):
+		return "FreezeWindowInput"
+	case strings.Contains(path, "/promotions/{promotionId}/approvals"):
+		return "PromotionApprovalInput"
+	case strings.Contains(path, "/promotions/{promotionId}/freeze-exception"):
+		return "PromotionFreezeExceptionInput"
+	case strings.Contains(path, "/promotions/{promotionId}/execute"):
+		return "PromotionExecuteInput"
+	case strings.HasSuffix(path, "/promotions"):
+		return "PromotionInput"
+	case strings.HasSuffix(path, "/deployments/{deploymentId}/rollback"):
+		return "DeploymentRollbackInput"
 	case strings.HasSuffix(path, "/environments"):
 		return "EnvironmentInput"
 	case strings.HasSuffix(path, "/links"):
@@ -2774,6 +2997,18 @@ func successSchema(method, path string) string {
 		return "RepositoryBranchPage"
 	case strings.HasSuffix(path, "/repositories") && strings.EqualFold(method, "GET"):
 		return "RepositoryList"
+	case strings.HasSuffix(path, "/environments/{envId}/approval-policy"):
+		return "EnvironmentPolicy"
+	case strings.HasSuffix(path, "/freeze-windows") && strings.EqualFold(method, "POST"):
+		return "FreezeWindow"
+	case strings.Contains(path, "/promotions/{promotionId}/execute"):
+		return "PromotionExecutionResult"
+	case strings.Contains(path, "/promotions/{promotionId}/approvals"), strings.Contains(path, "/promotions/{promotionId}/freeze-exception"):
+		return "Promotion"
+	case strings.HasSuffix(path, "/promotions") && strings.EqualFold(method, "POST"):
+		return "Promotion"
+	case strings.HasSuffix(path, "/deployments/{deploymentId}/rollback"):
+		return "DeploymentRollbackResult"
 	case strings.HasSuffix(path, "/checks/{jobId}/logs"):
 		return ""
 	case strings.HasSuffix(path, "/reviews/{reviewId}/dismiss"):
