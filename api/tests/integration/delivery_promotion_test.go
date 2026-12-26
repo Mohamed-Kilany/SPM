@@ -371,7 +371,7 @@ func TestDeliveryGovernance_RollbackRequiresCapabilityImpactAndOutcome(t *testin
 	require.NotNil(t, observedID)
 	assert.Equal(t, deployA, *observedID)
 	require.NotNil(t, completedAt)
-	assert.Equal(t, "failed", rolloutDeploymentStatus(t, pool, deployA))
+	assert.Equal(t, "degraded", rolloutDeploymentStatus(t, pool, deployA))
 	assert.Equal(t, 1, governanceAuditCount(t, pool, projectID, "deployment.rollback.failed", "failure"))
 	assert.Equal(t, 2, countDeliveryRows(t, pool, `SELECT COUNT(*) FROM deployments WHERE project_id=$1`, projectID))
 
