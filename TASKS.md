@@ -3694,18 +3694,70 @@ its loading, empty, error, partial, permission-denied and responsive states exis
 - **Docs/telemetry:** Branch protection runbook.
 
 #### COD-07 · Code search, blame performance and large repositories
-- **Status:** TODO · **Priority:** P2 · **Estimate:** L · **Branch:** `feature/code-search`
+- **Status:** DONE · **Priority:** P2 · **Estimate:** L · **Branch:** `feature/code-search`
 - **Depends on:** COD-02
 - **Scope:** Add permission-aware code search (filename/content), result highlighting, filters
   (repo/branch/path/language), pagination and a performance budget for large repos.
 - **Acceptance criteria:**
-  - [ ] Search never returns code from a repository the user cannot read.
-  - [ ] Results show path, line, branch and a safe snippet.
-  - [ ] Queries are bounded and time-limited.
-  - [ ] p95 < 500 ms on the reference index.
-  - [ ] No external search SaaS is required.
-- **Tests/evidence:** Permission tests, performance test, Playwright search.
-- **Docs/telemetry:** Code search index/runbook.
+  - [x] Search never returns code from a repository the user cannot read. Project capability
+    middleware enforces `code.read` before any handler runs; every SQL query is scoped to the
+    route project, optional repository filters are validated within that project, and
+    cross-project references return `403`/`404` without leaking repository contents.
+  - [x] Results show path, line, branch and a safe snippet. Each result carries repository,
+    branch, path, line, language, commit SHA, match kind (`path`, `content`, `both`) and a
+    single-line sanitized snippet; the lazy Search UI renders paths, snippets and query
+    highlights through text interpolation only.
+  - [x] Queries are bounded and time-limited. Queries are 2–200 runes after trimming, branch,
+    path and language filters are bounded, pages default to 25 and cap at 100 within a
+    1,000-result window, LIKE wildcards are escaped, each search uses a read-only transaction
+    with `SET LOCAL statement_timeout = '1500ms'` inside a 2-second context (mapping to
+    `504 CODE_SEARCH_TIMEOUT`) and read searches are rate-limited to 120/minute.
+  - [x] p95 < 500 ms on the reference index. `TestCodeSearch_ReferenceIndexP95Under500ms`
+    indexed 1,000 files / 20,000 lines and measured p50 5.51 ms, p95 6.02 ms and max 6.24 ms
+    over 25 queries in the CI integration run.
+  - [x] No external search SaaS is required. Migration `031_code_search` adds local
+    PostgreSQL `pg_trgm` GIN indexes and snapshot/document tables; `codesearch.Service`
+    crawls the read-only Gitea projection with bounded tree pages, files, bytes and crawl
+    time, skips binary/oversized/symlink entries and atomically swaps snapshots. No external
+    search service or runtime network call is used.
+- **Tests/evidence:** `api/internal/codesearch/text_test.go` covers query normalization and
+  bounds, language detection, binary/text normalization, LIKE escaping and error truncation;
+  `api/internal/gitengine/code_search_test.go` covers recursive tree pagination and bounded
+  blob decoding; `api/internal/workspace/handler_code_search_test.go` covers handler filters,
+  validation and timeout/not-found mapping; `api/internal/metrics/metrics_test.go` covers
+  bounded code-search metric labels. `api/tests/integration/code_search_test.go` runs the real
+  workspace handlers and `codesearch.Service` against PostgreSQL and a fixture Gitea provider
+  for role/project permissions, cross-project non-leakage, repository/branch/path/language
+  filters, pagination and validation bounds, failed-rebuild snapshot preservation, audit and
+  activity records, timeout handling and the reference-index p95 assertion.
+  `WorkspaceCodeSearch.test.ts`, `WorkspaceCode.test.ts` and `client.test.ts` cover the lazy
+  Search tab, index status/build action, filters, safe highlight segments, load-more
+  pagination and result-to-source navigation; `ui/e2e/linked-sdlc.spec.ts` builds and searches
+  the real E2E Gitea repository with path and language filters, verifies the result metadata,
+  runs axe on the Search tab and opens the matched file line. Local gates passed `gofmt`,
+  `go build ./...`, `go vet ./...`, `go test ./... -count=1`, targeted race tests,
+  integration-suite compilation, `go run ./cmd/openapi -check`, `go run ./cmd/migrate-lint`,
+  Redocly lint, UI `typecheck`, `typecheck:e2e`, `npm test` (135 passed), `build` and
+  `bundle:check` (JS 231.2 KiB / 232.4 KiB budget, CSS 12.5 KiB, largest chunk 112.5 KiB).
+  The final code head `167f64a` passed all 11 required contexts in run
+  [51935231064](https://github.com/Mohamed-Kilany/SPM/actions/runs/51935231064):
+  `Go: fmt, vet, test, build` in 2m0s, `UI: typecheck, test, build` in 36s,
+  `Integration: real dependencies` in 3m14s, `E2E: Playwright and axe` in 5m57s and
+  `Images: docker build` in 3m33s, with CodeQL run
+  [51935230823](https://github.com/Mohamed-Kilany/SPM/actions/runs/51935230823),
+  dependency review, Compose and pytest green. The first gate run exposed unquoted OpenAPI
+  schema descriptions (Redocly), a missing SQL `OFFSET` for page 2+ and incorrect
+  path/both/cross-project integration expectations; all were fixed in `167f64a`. Merged as
+  PR #98.
+- **Docs/telemetry:** [`docs/CODE-SEARCH.md`](docs/CODE-SEARCH.md) documents the routes,
+  authorization, query bounds, index model and crawl limits, background refresh/rebuild,
+  failure behavior, operator SQL/troubleshooting, telemetry and verification;
+  [`docs/OBSERVABILITY.md`](docs/OBSERVABILITY.md) lists the four code-search
+  query/index metrics and PromQL; [`docs/DATA-MODEL.md`](docs/DATA-MODEL.md) records
+  migration `031`; [`docs/CODE-BROWSER.md`](docs/CODE-BROWSER.md) links the Search tab;
+  [`docs/API.md`](docs/API.md) records the 170-operation contract; and
+  [`docs/BOARD-PERFORMANCE.md`](docs/BOARD-PERFORMANCE.md) records the JS gzip budget raised
+  from 233,000 to 238,000 bytes for the lazy `WorkspaceCodeSearch` chunk (~4.6 KiB gzip).
 
 #### COD-08 · Webhook signature, replay and idempotency hardening
 - **Status:** DONE · **Priority:** P1 · **Estimate:** M · **Branch:** `feature/webhook-hardening`
@@ -5717,12 +5769,12 @@ labels must exist in the repository.
 | 2 — Design system and shell | `UX` | 16 | 0 | 0 | 16 |
 | 3 — Screen redesigns | `UI` | 16 | 0 | 0 | 16 |
 | 4 - Planning, board, test depth | `PLN`, `BRD`, `TST` | 13 | 11 | 0 | 2 |
-| 5 — Code and delivery | `COD`, `DEL` | 12 | 6 | 0 | 6 |
+| 5 — Code and delivery | `COD`, `DEL` | 12 | 7 | 0 | 5 |
 | 6 — Search and analytics | `SRH`, `ANL` | 11 | 0 | 0 | 11 |
 | 7 — AI | `AI` | 9 | 0 | 0 | 9 |
 | 8 - Observability and operations | `OBS`, `OPS` | 20 | 3 | 0 | 17 |
 | 9 - Quality and certification | `QAT` | 10 | 4 | 0 | 6 |
-| **Total** | - | **128** | **38** | **0** | **90** |
+| **Total** | - | **128** | **39** | **0** | **89** |
 
 ### C.2 Card index by phase
 
@@ -5797,6 +5849,7 @@ labels must exist in the repository.
 | 2026-12-26 | Closed COD-02: added metadata-first >1 MB and binary guards, streamed raw/LFS downloads, provider-derived blame from bounded history and diffs, path-filtered commit history, server-paginated 10,000-file tree search, line permalinks, deep links and dependency-free offline syntax highlighting. Added fixture, performance, real-PostgreSQL integration and Playwright tree/file/blame/permalink/history/download coverage plus `docs/CODE-BROWSER.md`; bumped `postcss-selector-parser` to 6.1.6 for Dependabot alert #24. The final code head `a14f37c` passed all 11 required contexts in run [51848401814](https://github.com/Mohamed-Kilany/SPM/actions/runs/51848401814): `Go: fmt, vet, test, build` in 2m1s, `UI: typecheck, test, build` in 29s, `Integration: real dependencies` in 4m13s and `E2E: Playwright and axe` in 6m3s, with CodeQL run [51848401808](https://github.com/Mohamed-Kilany/SPM/actions/runs/51848401808), dependency review, Compose, images and pytest green. The gate exposed and fixed an integration test router that used concrete IDs instead of route params. Merged as PR #95 | Maintainer |
 | 2026-12-26 | Closed COD-03: added provider-first filtered/paginated pull request listings with cache fallback, detail timeline, commits, required/optional checks with durations/failure reasons and synthesized missing contexts, a 1 MiB authenticated job-log proxy, paginated changed files with 2 MiB bounded diff patches, lazy-loaded PR UI with unified/split/collapse/viewed state and `modulePreload: false`, migration `029_pull_request_projection` plus rollback, webhook projection enrichment, and `docs/PR-CHECKS.md`. Added provider/unit/performance-style bound tests, mock-Gitea real-PostgreSQL integration coverage and Playwright PR/checks/files/axe coverage. The final code head `114aa5f` passed all 11 required contexts in run [51857144281](https://github.com/Mohamed-Kilany/SPM/actions/runs/51857144281): `Go: fmt, vet, test, build` in 2m29s, `UI: typecheck, test, build` in 35s, `Integration: real dependencies` in 4m13s and `E2E: Playwright and axe` in 5m50s, with CodeQL run [51857144297](https://github.com/Mohamed-Kilany/SPM/actions/runs/51857144297), dependency review, Compose, images and pytest green. The gate exposed and fixed an unquoted OpenAPI description and a null `merged_by` projection insert. Merged as PR #96 | Maintainer |
 | 2026-12-26 | Closed GOV-03: added first-class `pr_reviews`, review threads/comments and `pull_requests.author_id`, server-side reviewer identity, anti-self-approval, head-bound approvals with stale marking on new pushes, duplicate-approval rejection, request-changes dismissal rules and centralized merge-box evaluation for both merge paths. Five `pr.review` routes, OpenAPI schemas, Gitea detail/webhook review sync, reviewer assignment audit events, review audit/activity events, `spm_pr_reviews_total`/`spm_pr_review_latency_seconds` metrics and `docs/CODE-REVIEW.md` were added; the lazy PR UI now shows the merge box with all blocking reasons, review form/history and threaded comments. Migration `030_pr_reviews` plus rollback, unit/webhook/UI tests, mock-Gitea real-PostgreSQL integration coverage and Playwright/axe assertions were added; the JS gzip budget was raised to 233,000 B and documented. The final code head `b8cd13e` passed all 11 required contexts in run [51928730468](https://github.com/Mohamed-Kilany/SPM/actions/runs/51928730468): `Go: fmt, vet, test, build` in 2m0s, `UI: typecheck, test, build` in 34s, `Integration: real dependencies` in 4m11s, `E2E: Playwright and axe` in 6m57s and `Images: docker build` in 2m24s, with CodeQL run [51928730501](https://github.com/Mohamed-Kilany/SPM/actions/runs/51928730501), dependency review, Compose and pytest green. The first gate run exposed a PostgreSQL parameter-type mismatch in review identity lookups, fixed by explicit `varchar` casts in `b8cd13e`. Merged as PR #97 | Maintainer |
+| 2026-12-26 | Closed COD-07: added provider-local PostgreSQL + `pg_trgm` code search (migration `031_code_search` plus rollback) with bounded Gitea tree/blob crawls (2,000 files, 8 MiB, 30 s), atomic snapshot swaps and preserved snapshots on failed rebuilds. Added permission-scoped, time-limited search routes with repository/branch/path/language filters, bounded pagination/window, sanitized snippets, audited manual indexing, four bounded code-search metrics, and a lazy Code → Search UI with safe text highlighting and result-to-source line navigation. Added unit/fixture tests, real-PostgreSQL permission/lifecycle/audit/p95 integration coverage (1,000 files, CI p95 6.02 ms) and Playwright search/axe assertions; extended `gitengine` recursive tree paging and bounded blob reads, updated OpenAPI to 170 operations, added `docs/CODE-SEARCH.md` and updated observability/data-model/browser/performance docs. The JS gzip budget was raised from 233,000 to 238,000 B and measured at 236,725 B (231.2 KiB). The final code head `167f64a` passed all 11 required contexts in run [51935231064](https://github.com/Mohamed-Kilany/SPM/actions/runs/51935231064): `Go: fmt, vet, test, build` in 2m0s, `UI: typecheck, test, build` in 36s, `Integration: real dependencies` in 3m14s, `E2E: Playwright and axe` in 5m57s and `Images: docker build` in 3m33s, with CodeQL run [51935230823](https://github.com/Mohamed-Kilany/SPM/actions/runs/51935230823), dependency review, Compose and pytest green. The gate exposed unquoted OpenAPI descriptions, a missing SQL pagination offset and incorrect integration expectations, all fixed in `167f64a`. Merged as PR #98 | Maintainer |
 
 > **Maintenance rule:** when a task moves to `DONE`, update its card status, the totals in
 > C.1, and (if a P0) mark it closed in C.3 in the same PR. `TASKS.md` is reviewed at every
