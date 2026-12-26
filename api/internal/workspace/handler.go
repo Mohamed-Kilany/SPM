@@ -19,6 +19,7 @@ import (
 	"spm-platform/api/internal/attachments"
 	"spm-platform/api/internal/audit"
 	"spm-platform/api/internal/auth"
+	"spm-platform/api/internal/codesearch"
 	"spm-platform/api/internal/events"
 	"spm-platform/api/internal/gitengine"
 	"spm-platform/api/internal/metrics"
@@ -27,12 +28,21 @@ import (
 )
 
 // Handler serves the normalized workspace API.
+// CodeSearchService is the local code search index and query surface used by
+// the workspace HTTP handlers.
+type CodeSearchService interface {
+	Search(ctx context.Context, req codesearch.SearchRequest) (codesearch.SearchResponse, error)
+	Status(ctx context.Context, projectID, repoID uuid.UUID, branch string) (codesearch.IndexStatus, error)
+	IndexRepository(ctx context.Context, projectID, repoID uuid.UUID, branch, trigger string, force bool) (codesearch.IndexStatus, error)
+}
+
 type Handler struct {
 	store       *Store
 	events      *events.Client
 	ai          *ai.Client
 	git         *gitengine.Client
 	repoSyncer  *reposync.Syncer
+	codeSearch  CodeSearchService
 	audit       *audit.Logger
 	attachments *attachments.Store
 }
@@ -55,6 +65,11 @@ func (h *Handler) SetGitClient(client *gitengine.Client) {
 // SetRepositorySyncer enables manual repository inventory reconciliation.
 func (h *Handler) SetRepositorySyncer(syncer *reposync.Syncer) {
 	h.repoSyncer = syncer
+}
+
+// SetCodeSearch attaches the provider-local code search service.
+func (h *Handler) SetCodeSearch(service CodeSearchService) {
+	h.codeSearch = service
 }
 
 // SetAuditLogger attaches the audit log to security-relevant workspace actions.

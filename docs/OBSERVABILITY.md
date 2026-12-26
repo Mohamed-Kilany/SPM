@@ -216,6 +216,30 @@ histogram_quantile(0.90,
   sum by (le) (rate(spm_pr_review_latency_seconds{state="approved"}[7d])))
 ```
 
+### Code search
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `spm_code_search_queries_total` | counter | `result` (`ok`, `empty`, `validation`, `timeout`, `forbidden`, `not_found`, `error`) | Code search requests by outcome |
+| `spm_code_search_query_duration_seconds` | histogram | `result` | Search latency including snippet extraction |
+| `spm_code_search_index_runs_total` | counter | `trigger` (`manual`, `scheduled`), `result` (`success`, `skipped`, `error`) | Local index runs by trigger and outcome |
+| `spm_code_search_index_duration_seconds` | histogram | `trigger` | Local index run latency |
+
+Query latency buckets span 5 ms to 2 s to match the 500 ms p95 search target
+and the 2-second request timeout. Labels are bounded enumerations; queries,
+branches, paths and repository names are never labels. See
+[`CODE-SEARCH.md`](CODE-SEARCH.md).
+
+```promql
+# Code search p95 latency (target < 500 ms on the reference index)
+histogram_quantile(0.95,
+  sum by (le) (rate(spm_code_search_query_duration_seconds[5m])))
+
+# Timeouts or failed index runs
+sum(rate(spm_code_search_queries_total{result="timeout"}[5m])) > 0
+sum(rate(spm_code_search_index_runs_total{result="error"}[15m])) > 0
+```
+
 ### Webhook delivery
 
 | Metric | Type | Labels | Meaning |
@@ -406,9 +430,10 @@ The required gate proves:
 - The route label is the registered template, not a raw identifier.
 - 404 requests use `unmatched`.
 - A configured token returns 401 without credentials and 200 with them.
-- SSE, AI, dependency, code-review and reconciliation collectors record bounded
-  labels; `TestPullRequestReviewMetrics` covers the review counter and latency
-  histogram.
+- SSE, AI, dependency, code-review, code-search and reconciliation collectors
+  record bounded labels; `TestPullRequestReviewMetrics` covers the review
+  counter and latency histogram, and `TestCodeSearchMetrics` covers code-search
+  query/index counters, latencies and unknown-label collapsing.
 - The backup collector reports a missing status file as
   `spm_backup_status_present 0` and a valid file as `1` with the expected
   timestamps and counters.

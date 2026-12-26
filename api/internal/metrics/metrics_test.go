@@ -321,6 +321,40 @@ func TestPullRequestReviewMetrics(t *testing.T) {
 	}
 }
 
+func TestCodeSearchMetrics(t *testing.T) {
+	registry := newTestRegistry()
+	registry.ObserveCodeSearchQuery("ok", 120*time.Millisecond)
+	registry.ObserveCodeSearchQuery("empty", 8*time.Millisecond)
+	registry.ObserveCodeSearchQuery("unbounded-user-value", 3*time.Millisecond)
+	registry.ObserveCodeSearchIndex("manual", "success", time.Second)
+	registry.ObserveCodeSearchIndex("scheduled", "skipped", 2*time.Millisecond)
+	registry.ObserveCodeSearchIndex("scheduled", "unknown", 3*time.Millisecond)
+
+	queries := family(t, registry, "spm_code_search_queries_total")
+	if len(queries.GetMetric()) != 3 {
+		t.Fatalf("query series = %d, want ok, empty and error", len(queries.GetMetric()))
+	}
+	values := map[string]float64{}
+	for _, metric := range queries.GetMetric() {
+		values[labelValue(metric, "result")] = metric.GetCounter().GetValue()
+	}
+	if values["ok"] != 1 || values["empty"] != 1 || values["error"] != 1 {
+		t.Fatalf("query results = %v", values)
+	}
+	queryLatency := family(t, registry, "spm_code_search_query_duration_seconds")
+	if len(queryLatency.GetMetric()) != 3 {
+		t.Fatalf("query latency series = %d, want 3", len(queryLatency.GetMetric()))
+	}
+	runs := family(t, registry, "spm_code_search_index_runs_total")
+	if len(runs.GetMetric()) != 3 {
+		t.Fatalf("index run series = %d, want manual/success, scheduled/skipped and scheduled/error", len(runs.GetMetric()))
+	}
+	indexLatency := family(t, registry, "spm_code_search_index_duration_seconds")
+	if len(indexLatency.GetMetric()) != 2 {
+		t.Fatalf("index latency series = %d, want manual and scheduled", len(indexLatency.GetMetric()))
+	}
+}
+
 func TestAuditMetrics(t *testing.T) {
 	registry := newTestRegistry()
 	registry.ObserveAuditWrite(10*time.Millisecond, nil)

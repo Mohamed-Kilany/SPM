@@ -1145,6 +1145,32 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   const tagRow = page.locator(`[id="code-tag-${TAG_NAME}"]`)
   await expect(tagRow).toBeVisible()
   await expect(tagRow).toContainText(`e2e release tag ${RUN}`)
+
+  // Provider-local code search builds the branch index, filters by path and
+  // language, returns a safe snippet and jumps to the matched file line.
+  await page.getByRole('button', { name: /^Search/ }).click()
+  await expect(page.getByRole('heading', { name: 'Provider-local code search' })).toBeVisible()
+  await expect(page.getByTestId('code-search-status')).toBeVisible({ timeout: 30_000 })
+  await page.getByTestId('code-search-index').click()
+  await expect(page.getByTestId('code-search-status')).toContainText(/Indexed \d+ files/, {
+    timeout: 60_000,
+  })
+  await page.getByTestId('code-search-query').fill(`SPM E2E delivery evidence ${RUN}`)
+  await page.getByTestId('code-search-path').fill('deploy/')
+  await page.getByTestId('code-search-language').selectOption('yaml')
+  await page.getByTestId('code-search-submit').click()
+  const codeSearchResult = page.getByTestId('code-search-result-0')
+  await expect(codeSearchResult).toBeVisible({ timeout: 30_000 })
+  await expect(codeSearchResult).toContainText('deploy/configmap.yaml')
+  await expect(codeSearchResult).toContainText('L6')
+  await expect(codeSearchResult).toContainText('main')
+  await expect(codeSearchResult).toContainText(`SPM E2E delivery evidence ${RUN}`)
+  await expectAccessible(page, 'code search')
+  await codeSearchResult.click()
+  await expect(page.getByTestId('code-file-path')).toHaveText('deploy/configmap.yaml')
+  await expect(page.getByTestId('code-row-6')).toContainText(`SPM E2E delivery evidence ${RUN}`)
+  await expect(page.getByTestId('code-row-6')).toHaveClass(/bg-amber-50/)
+
   await page.getByRole('button', { name: /^Pull requests/ }).click()
   const prTitlePattern = new RegExp(`#\\d+ Implement ${FEATURE_TITLE}`)
   await expect(page.getByText(prTitlePattern)).toBeVisible({ timeout: 30_000 })

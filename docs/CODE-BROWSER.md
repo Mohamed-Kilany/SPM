@@ -91,6 +91,17 @@ toggles plain unhighlighted rendering, and `Copy`/`Download` use the
 authenticated SPM API (download fetches an authenticated blob rather than
 navigating directly to Gitea).
 
+## Code search
+
+The Code workspace exposes a lazy **Search** tab backed by the provider-local
+PostgreSQL index documented in [`CODE-SEARCH.md`](CODE-SEARCH.md). It searches
+indexed branches with repository, branch, path-prefix and language filters,
+shows path, line, branch and a sanitized plain-text snippet, pages results with
+**Load more**, and opens a result at the matched file and line in the Source
+viewer. Query matches are rendered as plain interpolated text segments, never
+HTML. Users with `code.write` can build or rebuild the selected repository
+branch index from the status banner.
+
 ## Verification
 
 ```powershell

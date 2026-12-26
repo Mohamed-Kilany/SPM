@@ -15,6 +15,9 @@ vi.mock('../../api/client', () => ({
     getRepositoryBranches: vi.fn(),
     getRepositoryCommits: vi.fn(),
     getRepositoryTags: vi.fn(),
+    getRepositoryCodeSearch: vi.fn(),
+    getProjectCodeSearch: vi.fn(),
+    indexRepositoryCodeSearch: vi.fn(),
     downloadRepositoryRaw: vi.fn(),
     provisionRepository: vi.fn(),
     syncRepository: vi.fn(),
@@ -361,6 +364,113 @@ describe('WorkspaceCode code browser', () => {
       50,
       '',
     )
+    wrapper.unmount()
+  })
+
+  it('searches code from the lazy Search tab and opens the matched file line', async () => {
+    const status = {
+      repository_id: 'repo-1',
+      branch: 'main',
+      commit_sha: 'abcdef1234567890',
+      status: 'ready',
+      file_count: 1,
+      line_count: 10,
+      byte_count: 300,
+      skipped_count: 0,
+      truncated: false,
+      stale: false,
+      indexed_at: '2026-12-25T10:00:00Z',
+      last_attempt_at: '2026-12-25T10:00:00Z',
+      last_error: '',
+    }
+    const result = {
+      repository_id: 'repo-1',
+      repository_name: 'atlas',
+      branch: 'main',
+      path: 'deploy/configmap.yaml',
+      line: 6,
+      language: 'yaml',
+      snippet: 'message: "SPM E2E delivery evidence"',
+      commit_sha: 'abcdef1234567890',
+      match_kind: 'content',
+    }
+    vi.mocked(api.getRepositoryCodeSearch).mockImplementation(async (_project, _repo, params = {}) => ({
+      query: params.q ?? '',
+      results: params.q ? [result] : [],
+      page: 1,
+      limit: 25,
+      has_more: false,
+      repository_id: 'repo-1',
+      status,
+    }))
+    const manifest = [
+      'apiVersion: v1',
+      'kind: ConfigMap',
+      'metadata:',
+      '  name: spm-e2e',
+      'data:',
+      '  message: "SPM E2E delivery evidence"',
+    ].join('\n')
+    getRepositoryFile.mockImplementation(async (_project, _repo, _ref, path) => {
+      if (path === 'deploy/configmap.yaml') {
+        return {
+          type: 'file',
+          name: 'configmap.yaml',
+          path,
+          sha: 'manifestsha',
+          size: manifest.length,
+          content: manifest,
+          encoding: 'base64',
+          binary: false,
+          truncated: false,
+          too_large: false,
+          last_commit_message: 'add manifest',
+          last_author_date: '2026-12-25T10:00:00Z',
+        }
+      }
+      return {
+        type: 'file',
+        name: 'app.ts',
+        path,
+        sha: 'appsha',
+        size: 42,
+        content: 'const answer = 42\n// comment\n',
+        encoding: 'base64',
+        binary: false,
+        truncated: false,
+        too_large: false,
+      }
+    })
+
+    const wrapper = await mountCode()
+    const searchTab = wrapper.findAll('button').find((button) => button.text().startsWith('Search'))
+    expect(searchTab).toBeTruthy()
+    await searchTab!.trigger('click')
+    await vi.waitFor(() =>
+      expect(wrapper.find('[data-testid="code-search-query"]').exists()).toBe(true),
+    )
+    await flushPromises()
+    expect(wrapper.get('[data-testid="code-search-status"]').text()).toContain('Indexed 1 files')
+
+    await wrapper.get('[data-testid="code-search-query"]').setValue('delivery evidence')
+    await wrapper.get('[data-testid="code-search-form"]').trigger('submit')
+    await flushPromises()
+    const resultButton = wrapper.get('[data-testid="code-search-result-0"]')
+    expect(resultButton.text()).toContain('deploy/configmap.yaml')
+    expect(resultButton.text()).toContain('L6')
+
+    await resultButton.trigger('click')
+    await flushPromises()
+    expect(getRepositoryFile).toHaveBeenCalledWith(
+      'project-1',
+      'repo-1',
+      'main',
+      'deploy/configmap.yaml',
+    )
+    expect(wrapper.get('[data-testid="code-file-path"]').text()).toBe('deploy/configmap.yaml')
+    const row = wrapper.get('[data-testid="code-row-6"]')
+    expect(row.text()).toContain('SPM E2E delivery evidence')
+    expect(row.classes()).toContain('bg-amber-50')
     wrapper.unmount()
   })
 })

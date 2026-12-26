@@ -44,6 +44,9 @@ import type {
   PullRequestReviewThread,
   ReleaseReadiness,
   ReleaseScopeException,
+  CodeSearchIndexStatus,
+  CodeSearchQuery,
+  CodeSearchResponse,
   RepositoryBlameResponse,
   RepositoryBranchPage,
   RepositoryCommitPage,
@@ -77,6 +80,17 @@ const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
 function pullRequestPath(projectId: string, prId?: string): string {
   const base = `/api/v1/projects/${encodeURIComponent(projectId)}/pull-requests`
   return prId ? `${base}/${encodeURIComponent(prId)}` : base
+}
+
+function codeSearchQueryString(params: CodeSearchQuery): string {
+  const query = new URLSearchParams()
+  for (const key of ['q', 'repository_id', 'branch', 'path', 'language'] as const) {
+    const value = params[key]?.trim()
+    if (value) query.set(key, value)
+  }
+  if (params.page !== undefined) query.set('page', String(params.page))
+  if (params.limit !== undefined) query.set('limit', String(params.limit))
+  return query.toString()
 }
 
 export class ApiError extends Error {
@@ -1568,6 +1582,40 @@ export const api = {
     return request<RepositoryBlameResponse>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repoId)}/blame?${params.toString()}`,
       { timeoutMs: 60_000 },
+    )
+  },
+
+  async getProjectCodeSearch(
+    projectId: string,
+    params: CodeSearchQuery = {},
+  ): Promise<CodeSearchResponse> {
+    const query = codeSearchQueryString(params)
+    return request<CodeSearchResponse>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/code-search${query ? `?${query}` : ''}`,
+      { timeoutMs: 15_000 },
+    )
+  },
+
+  async getRepositoryCodeSearch(
+    projectId: string,
+    repoId: string,
+    params: CodeSearchQuery = {},
+  ): Promise<CodeSearchResponse> {
+    const query = codeSearchQueryString(params)
+    return request<CodeSearchResponse>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repoId)}/code-search${query ? `?${query}` : ''}`,
+      { timeoutMs: 15_000 },
+    )
+  },
+
+  async indexRepositoryCodeSearch(
+    projectId: string,
+    repoId: string,
+    branch = '',
+  ): Promise<CodeSearchIndexStatus> {
+    return request<CodeSearchIndexStatus>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repoId)}/code-search/index`,
+      { method: 'POST', body: branch ? { branch } : {}, timeoutMs: 45_000 },
     )
   },
 

@@ -26,6 +26,7 @@ import {
   type SyntaxTokenKind,
 } from '../../lib/highlight'
 import type {
+  CodeSearchResult,
   GitBranch,
   GitCommit,
   GitTag,
@@ -38,10 +39,11 @@ import type {
   RepositoryTreeResponse,
 } from '../../types/workspace'
 
-// The PR list/detail view, diff renderer and checks UI are loaded only when
-// the Pull requests tab is opened, keeping the initial workspace chunk within
+// The PR list/detail view, diff renderer, checks UI and code search are loaded
+// only when their tab is opened, keeping the initial workspace chunk within
 // the offline performance budget.
 const WorkspacePullRequests = defineAsyncComponent(() => import('./WorkspacePullRequests.vue'))
+const WorkspaceCodeSearch = defineAsyncComponent(() => import('./WorkspaceCodeSearch.vue'))
 
 const store = useWorkspaceStore()
 const auth = useAuthStore()
@@ -53,8 +55,9 @@ const canWriteCode = computed(() => auth.can(store.projectId, 'code.write'))
 const canMerge = computed(() => auth.can(store.projectId, 'pr.merge'))
 const canReview = computed(() => auth.can(store.projectId, 'pr.review'))
 
-type CodeView = 'source' | 'commits' | 'branches' | 'tags' | 'pull-requests'
+type CodeView = 'source' | 'search' | 'commits' | 'branches' | 'tags' | 'pull-requests'
 const activeView = ref<CodeView>('source')
+const searchResultCount = ref(0)
 
 const TREE_PAGE_SIZE = 200
 
@@ -228,6 +231,7 @@ const availablePrBranches = computed(() =>
 
 const views = computed<Array<{ key: CodeView; label: string; count: number }>>(() => [
   { key: 'source', label: 'Source', count: sortedTreeEntries.value.length },
+  { key: 'search', label: 'Search', count: searchResultCount.value },
   { key: 'commits', label: 'Commits', count: liveCommits.value.length },
   { key: 'branches', label: 'Branches', count: branchOptions.value.length },
   { key: 'tags', label: 'Tags', count: liveTags.value.length },
@@ -599,9 +603,9 @@ function clearFileSelection(): void {
 function scrollToLine(line: number): void {
   const maxLine = Math.max(displayLineCount.value, 1)
   const target = Math.min(Math.max(line, 1), maxLine)
+  activeLine.value = target
   const element = document.getElementById(`code-line-${target}`)
   if (!element) return
-  activeLine.value = target
   element.scrollIntoView({ behavior: 'smooth', block: 'center' })
 }
 
@@ -915,6 +919,19 @@ async function syncRepository(): Promise<void> {
   } finally {
     syncBusy.value = false
   }
+}
+
+async function openSearchResult(result: CodeSearchResult): Promise<void> {
+  if (!repositories.value.some((repo) => repo.id === result.repository_id)) return
+  selectedRepoId.value = result.repository_id
+  selectedRef.value = result.branch || selectedRepository.value?.default_branch || 'main'
+  currentPath.value = result.path.includes('/') ? result.path.slice(0, result.path.lastIndexOf('/')) : ''
+  commitPathFilter.value = ''
+  clearFileSelection()
+  resetTreeSearchState()
+  activeView.value = 'source'
+  void loadTree()
+  await openFile(result.path, result.line)
 }
 
 async function openCommitFromPr(sha: string): Promise<void> {
@@ -1548,6 +1565,17 @@ watch(
             </div>
           </div>
         </div>
+
+        <WorkspaceCodeSearch
+          v-else-if="activeView === 'search'"
+          :project-id="store.projectId"
+          :repositories="repositories"
+          :selected-repository-id="selectedRepository?.id ?? ''"
+          :selected-ref="effectiveRef"
+          :can-write-code="canWriteCode"
+          @open-result="openSearchResult"
+          @result-count="searchResultCount = $event"
+        />
 
         <div v-else-if="activeView === 'commits'">
           <div v-if="liveLoading" class="flex items-center gap-2 p-6 text-sm text-slate-500">
