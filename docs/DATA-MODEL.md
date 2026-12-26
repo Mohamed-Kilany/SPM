@@ -154,6 +154,17 @@ its comments; deleting a review keeps its comments with `review_id = NULL`;
 deleting a user nulls optional reviewer/author/resolution references. The
 legacy `pull_request_reviews` table from migration `012` is retained but unused.
 
+Migration `032_review_workflow` adds `pull_requests.requested_reviewer_teams`
+(JSONB array, default `[]`), `pr_review_comments.suggestion` (plain text,
+default `''`) and the reviewer-assignment model: `review_teams` (project name,
+unique slug per project, description, creator), `review_team_members` (team/user
+membership with `added_by`) and `pr_review_assignments` (one requested user or
+team per row, with optional `reviewer_id`/`team_id`, denormalized login/name,
+`assigned_by` and creation time). Partial unique indexes keep per-pull-request
+user and team assignments idempotent, every foreign key has a leading index,
+and existing `requested_reviewers` arrays are backfilled into assignment rows.
+See [`CODE-REVIEW.md`](CODE-REVIEW.md).
+
 Migration `031_code_search` adds the provider-local code-search index:
 `code_search_indexes` stores one snapshot row per `(repository_id, branch)` with
 the indexed commit SHA, status (`ready`/`empty`/`error`), bounded crawl
@@ -324,15 +335,16 @@ The merge policy is stored at `settings.merge_policy`:
     "require_approved_review": true,
     "required_approvals": 1,
     "allow_self_approval": false,
-    "require_passing_checks": true
+    "require_passing_checks": true,
+    "require_codeowners": false
   }
 }
 ```
 
 `required_approvals` is validated to 0-20 and defaults to 1;
-`allow_self_approval` defaults to false. The API evaluates this policy against
-first-class review rows and check evidence; see
-[`CODE-REVIEW.md`](CODE-REVIEW.md).
+`allow_self_approval` and `require_codeowners` default to false. The API
+evaluates this policy against first-class review rows, CODEOWNERS requirements
+and check evidence; see [`CODE-REVIEW.md`](CODE-REVIEW.md).
 
 ## 8. Changing the model
 

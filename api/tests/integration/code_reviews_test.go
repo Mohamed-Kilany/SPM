@@ -5,6 +5,7 @@ package integration
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -93,7 +94,8 @@ func TestCodeReviews_IdentityStaleDismissThreadsAndMergePolicy(t *testing.T) {
 				"require_approved_review": true,
 				"require_passing_checks": true,
 				"required_approvals": 1,
-				"allow_self_approval": false
+				"allow_self_approval": false,
+				"require_codeowners": true
 			}
 		}`)
 	require.NoError(t, err)
@@ -104,7 +106,15 @@ func TestCodeReviews_IdentityStaleDismissThreadsAndMergePolicy(t *testing.T) {
 		RETURNING id`, projectID).Scan(&workItemID))
 	authorID, author := insertReviewUser(t, pool, "author", "Ada Lovelace")
 	reviewerID, reviewer := insertReviewUser(t, pool, "reviewer", "Grace Hopper")
-	otherID, _ := insertReviewUser(t, pool, "other", "Linus Torvalds")
+	otherID, other := insertReviewUser(t, pool, "other", "Linus Torvalds")
+	for _, userID := range []uuid.UUID{authorID, reviewerID, otherID} {
+		_, err := pool.Exec(ctx, `
+			INSERT INTO project_members (project_id, user_id, role)
+			VALUES ($1,$2,'developer')
+			ON CONFLICT (project_id, user_id) DO UPDATE SET role='developer'`, projectID, userID)
+		require.NoError(t, err)
+	}
+	codeownersContent := "*.ts @org/platform-reviewers\n"
 
 	const initialHead = "reviewshead111111111111111111111111111111"
 	const nextHead = "reviewshead222222222222222222222222222222"
@@ -169,6 +179,24 @@ func TestCodeReviews_IdentityStaleDismissThreadsAndMergePolicy(t *testing.T) {
 			writeJSON(reviews)
 		case r.Method == http.MethodGet && r.URL.Path == base+"/labels":
 			writeJSON([]map[string]any{})
+		case r.Method == http.MethodGet && r.URL.Path == base+"/contents-ext/CODEOWNERS":
+			writeJSON(map[string]any{
+				"file_contents": map[string]any{
+					"type": "file", "name": "CODEOWNERS", "path": "CODEOWNERS",
+					"size": len(codeownersContent), "encoding": "utf-8",
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == base+"/contents/CODEOWNERS":
+			writeJSON(map[string]any{
+				"type": "file", "name": "CODEOWNERS", "path": "CODEOWNERS",
+				"size": len(codeownersContent), "encoding": "base64",
+				"content": base64.StdEncoding.EncodeToString([]byte(codeownersContent)),
+			})
+		case r.Method == http.MethodGet && r.URL.Path == base+"/pulls/12/files":
+			writeJSON([]map[string]any{{
+				"filename": "src/reviews.ts", "status": "modified",
+				"additions": 2, "deletions": 1, "changes": 3,
+			}})
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, base+"/commits/") && strings.HasSuffix(r.URL.Path, "/status"):
 			writeJSON(map[string]any{
 				"sha": currentHead, "state": currentCheckStatus, "total_count": 1,
@@ -227,10 +255,43 @@ func TestCodeReviews_IdentityStaleDismissThreadsAndMergePolicy(t *testing.T) {
 	router.PATCH("/api/v1/projects/:id/pull-requests/:prId/threads/:threadId", handler.UpdatePullRequestReviewThread)
 	router.POST("/api/v1/projects/:id/pull-requests/:prId/merge", handler.MergePullRequest)
 	router.PUT("/api/v1/projects/:id/pull-requests/:prId", handler.UpdatePullRequest)
+	router.GET("/api/v1/projects/:id/review-teams", handler.ListReviewTeams)
+	router.POST("/api/v1/projects/:id/review-teams", handler.CreateReviewTeam)
+	router.PUT("/api/v1/projects/:id/review-teams/:teamId", handler.UpdateReviewTeam)
+	router.DELETE("/api/v1/projects/:id/review-teams/:teamId", handler.DeleteReviewTeam)
+	router.GET("/api/v1/projects/:id/review-queue", handler.GetReviewQueue)
+	router.POST("/api/v1/projects/:id/pull-requests/:prId/reviewers", handler.AddPullRequestReviewers)
+	router.DELETE("/api/v1/projects/:id/pull-requests/:prId/reviewers/:login", handler.RemovePullRequestReviewer)
+	router.DELETE("/api/v1/projects/:id/pull-requests/:prId/reviewer-teams/:team", handler.RemovePullRequestReviewerTeam)
 	prPrefix := fmt.Sprintf("/api/v1/projects/%s/pull-requests/%s", projectID, prID)
+	teamsPrefix := fmt.Sprintf("/api/v1/projects/%s/review-teams", projectID)
+	queuePath := fmt.Sprintf("/api/v1/projects/%s/review-queue", projectID)
+
+	// Review teams are project-scoped, validate active members and back CODEOWNERS.
+	teamResp := reviewAPIRequest(t, router, http.MethodPost, teamsPrefix, reviewerID, map[string]any{
+		"name": "Platform Reviewers", "slug": "platform-reviewers", "members": []string{reviewer},
+	})
+	require.Equal(t, http.StatusCreated, teamResp.Code, teamResp.Body.String())
+	var reviewTeam workspace.ReviewTeam
+	require.NoError(t, json.Unmarshal(teamResp.Body.Bytes(), &reviewTeam))
+	assert.Equal(t, "platform-reviewers", reviewTeam.Slug)
+	assert.Equal(t, []string{reviewer}, reviewTeam.Members)
+	badTeam := reviewAPIRequest(t, router, http.MethodPost, teamsPrefix, reviewerID, map[string]any{
+		"name": "Unknown Members", "members": []string{"not_a_project_member"},
+	})
+	require.Equal(t, http.StatusBadRequest, badTeam.Code, badTeam.Body.String())
+	listTeams := reviewAPIRequest(t, router, http.MethodGet, teamsPrefix, uuid.Nil, nil)
+	require.Equal(t, http.StatusOK, listTeams.Code, listTeams.Body.String())
+	var teamList struct {
+		Teams []workspace.ReviewTeam `json:"teams"`
+		Count int                    `json:"count"`
+	}
+	require.NoError(t, json.Unmarshal(listTeams.Body.Bytes(), &teamList))
+	assert.Equal(t, 1, teamList.Count)
+	require.Len(t, teamList.Teams, 1)
 
 	// Provider detail syncs Gitea's review into first-class rows with identity,
-	// commit SHA and an evaluated merge box.
+	// commit SHA and an evaluated merge box including CODEOWNERS.
 	detail := reviewAPIRequest(t, router, http.MethodGet, prPrefix, uuid.Nil, nil)
 	require.Equal(t, http.StatusOK, detail.Code, detail.Body.String())
 	var detailPayload codeReviewDetailResponse
@@ -247,6 +308,85 @@ func TestCodeReviews_IdentityStaleDismissThreadsAndMergePolicy(t *testing.T) {
 	assert.False(t, detailPayload.MergeBox.Blocked, detailPayload.MergeBox.Reasons)
 	assert.Equal(t, 1, detailPayload.MergeBox.ApprovalCount)
 	assert.Equal(t, []string{"Grace Hopper"}, detailPayload.MergeBox.Approvals)
+	assert.True(t, detailPayload.MergeBox.RequireCodeOwners)
+	assert.True(t, detailPayload.MergeBox.CodeOwnersLoaded)
+	assert.Equal(t, "CODEOWNERS", detailPayload.MergeBox.CodeOwnersSource)
+	require.Len(t, detailPayload.MergeBox.CodeOwnersRequirements, 1)
+	assert.True(t, detailPayload.MergeBox.CodeOwnersRequirements[0].Satisfied)
+	assert.Contains(t, detailPayload.MergeBox.CodeOwnersRequirements[0].ApprovedBy, "Grace Hopper")
+
+	// Reviewers and teams can be requested, appear in the queue and be removed.
+	unknownTeamAssign := reviewAPIRequest(t, router, http.MethodPost, prPrefix+"/reviewers", reviewerID, map[string]any{
+		"teams": []string{"missing-team"},
+	})
+	require.Equal(t, http.StatusBadRequest, unknownTeamAssign.Code, unknownTeamAssign.Body.String())
+	assignResp := reviewAPIRequest(t, router, http.MethodPost, prPrefix+"/reviewers", reviewerID, map[string]any{
+		"reviewers": []string{other}, "teams": []string{"platform-reviewers"},
+	})
+	require.Equal(t, http.StatusOK, assignResp.Code, assignResp.Body.String())
+	var assignmentResult struct {
+		PullRequest workspace.PullRequest                   `json:"pull_request"`
+		Assignments []workspace.PullRequestReviewAssignment `json:"assignments"`
+	}
+	require.NoError(t, json.Unmarshal(assignResp.Body.Bytes(), &assignmentResult))
+	assert.ElementsMatch(t, []string{reviewer, other}, assignmentResult.PullRequest.RequestedReviewers)
+	assert.Equal(t, []string{"platform-reviewers"}, assignmentResult.PullRequest.RequestedReviewerTeams)
+	var sawOtherUser, sawTeamAssignment bool
+	for _, assignment := range assignmentResult.Assignments {
+		if strings.EqualFold(assignment.Reviewer, other) && assignment.TeamName == "" {
+			sawOtherUser = true
+		}
+		if assignment.TeamID != nil && *assignment.TeamID == reviewTeam.ID && assignment.TeamName == "Platform Reviewers" {
+			sawTeamAssignment = true
+		}
+	}
+	assert.True(t, sawOtherUser, "missing direct reviewer assignment: %+v", assignmentResult.Assignments)
+	assert.True(t, sawTeamAssignment, "missing team assignment: %+v", assignmentResult.Assignments)
+
+	queueResp := reviewAPIRequest(t, router, http.MethodGet, queuePath, otherID, nil)
+	require.Equal(t, http.StatusOK, queueResp.Code, queueResp.Body.String())
+	var queuePayload struct {
+		Items []workspace.ReviewQueueItem `json:"items"`
+		Count int                         `json:"count"`
+	}
+	require.NoError(t, json.Unmarshal(queueResp.Body.Bytes(), &queuePayload))
+	require.Equal(t, 1, queuePayload.Count)
+	require.Len(t, queuePayload.Items, 1)
+	assert.Equal(t, prID, queuePayload.Items[0].ID)
+	assert.Equal(t, "pending", queuePayload.Items[0].MyReviewState)
+
+	teamQueueResp := reviewAPIRequest(t, router, http.MethodGet, queuePath, reviewerID, nil)
+	require.Equal(t, http.StatusOK, teamQueueResp.Code, teamQueueResp.Body.String())
+	queuePayload = struct {
+		Items []workspace.ReviewQueueItem `json:"items"`
+		Count int                         `json:"count"`
+	}{}
+	require.NoError(t, json.Unmarshal(teamQueueResp.Body.Bytes(), &queuePayload))
+	require.Equal(t, 1, queuePayload.Count)
+	assert.Equal(t, prID, queuePayload.Items[0].ID)
+	assert.Equal(t, "approved", queuePayload.Items[0].MyReviewState)
+
+	removeResp := reviewAPIRequest(t, router, http.MethodDelete, prPrefix+"/reviewers/"+other, reviewerID, nil)
+	require.Equal(t, http.StatusNoContent, removeResp.Code, removeResp.Body.String())
+	removeAgain := reviewAPIRequest(t, router, http.MethodDelete, prPrefix+"/reviewers/"+other, reviewerID, nil)
+	require.Equal(t, http.StatusNotFound, removeAgain.Code, removeAgain.Body.String())
+	queueResp = reviewAPIRequest(t, router, http.MethodGet, queuePath, otherID, nil)
+	require.Equal(t, http.StatusOK, queueResp.Code, queueResp.Body.String())
+	queuePayload = struct {
+		Items []workspace.ReviewQueueItem `json:"items"`
+		Count int                         `json:"count"`
+	}{}
+	require.NoError(t, json.Unmarshal(queueResp.Body.Bytes(), &queuePayload))
+	assert.Equal(t, 0, queuePayload.Count)
+
+	removeTeamResp := reviewAPIRequest(t, router, http.MethodDelete, prPrefix+"/reviewer-teams/platform-reviewers", reviewerID, nil)
+	require.Equal(t, http.StatusNoContent, removeTeamResp.Code, removeTeamResp.Body.String())
+	removeTeamAgain := reviewAPIRequest(t, router, http.MethodDelete, prPrefix+"/reviewer-teams/platform-reviewers", reviewerID, nil)
+	require.Equal(t, http.StatusNotFound, removeTeamAgain.Code, removeTeamAgain.Body.String())
+	teamAssignAgain := reviewAPIRequest(t, router, http.MethodPost, prPrefix+"/reviewers", reviewerID, map[string]any{
+		"teams": []string{"platform-reviewers"},
+	})
+	require.Equal(t, http.StatusOK, teamAssignAgain.Code, teamAssignAgain.Body.String())
 
 	var storedReviewStatus string
 	require.NoError(t, pool.QueryRow(ctx, `SELECT review_status FROM pull_requests WHERE id=$1`, prID).Scan(&storedReviewStatus))
@@ -313,6 +453,7 @@ func TestCodeReviews_IdentityStaleDismissThreadsAndMergePolicy(t *testing.T) {
 	// Threaded comments are created, replied to, resolved and reopened with attribution.
 	threadResp := reviewAPIRequest(t, router, http.MethodPost, prPrefix+"/threads", reviewerID, map[string]any{
 		"path": "src/reviews.ts", "line": 42, "body": "Please handle the stale case.",
+		"suggestion": "const stale = false;",
 	})
 	require.Equal(t, http.StatusCreated, threadResp.Code, threadResp.Body.String())
 	var thread workspace.PullRequestReviewThread
@@ -322,14 +463,16 @@ func TestCodeReviews_IdentityStaleDismissThreadsAndMergePolicy(t *testing.T) {
 	assert.Equal(t, 42, thread.Line)
 	assert.Equal(t, initialHead, thread.CommitSHA)
 	assert.Equal(t, "Grace Hopper", thread.Comments[0].AuthorName)
+	assert.Equal(t, "const stale = false;", thread.Comments[0].Suggestion)
 
 	commentResp := reviewAPIRequest(t, router, http.MethodPost, prPrefix+"/threads/"+thread.ID.String()+"/comments", authorID, map[string]any{
-		"body": "Covered in the next commit.",
+		"body": "Covered in the next commit.", "suggestion": "return ok(values);",
 	})
 	require.Equal(t, http.StatusCreated, commentResp.Code, commentResp.Body.String())
 	var comment workspace.PullRequestReviewComment
 	require.NoError(t, json.Unmarshal(commentResp.Body.Bytes(), &comment))
 	assert.Equal(t, "Ada Lovelace", comment.AuthorName)
+	assert.Equal(t, "return ok(values);", comment.Suggestion)
 
 	resolveResp := reviewAPIRequest(t, router, http.MethodPatch, prPrefix+"/threads/"+thread.ID.String(), reviewerID, map[string]any{"resolved": true})
 	require.Equal(t, http.StatusOK, resolveResp.Code, resolveResp.Body.String())
@@ -362,6 +505,29 @@ func TestCodeReviews_IdentityStaleDismissThreadsAndMergePolicy(t *testing.T) {
 	assert.Contains(t, strings.Join(detailPayload.MergeBox.Reasons, " "), "Stale approvals from Grace Hopper")
 	assert.ElementsMatch(t, []string{"Grace Hopper"}, detailPayload.MergeBox.StaleApprovals)
 	assert.Equal(t, 0, detailPayload.MergeBox.ApprovalCount)
+	// Provider sync preserves local reviewer and team assignments.
+	assert.Contains(t, detailPayload.PullRequest.RequestedReviewers, reviewer)
+	assert.NotContains(t, detailPayload.PullRequest.RequestedReviewers, other)
+	assert.Contains(t, detailPayload.PullRequest.RequestedReviewerTeams, "platform-reviewers")
+	require.Len(t, detailPayload.MergeBox.CodeOwnersRequirements, 1)
+	assert.False(t, detailPayload.MergeBox.CodeOwnersRequirements[0].Satisfied)
+	assert.Contains(t, strings.Join(detailPayload.MergeBox.Reasons, " "),
+		"Code owner approval from @org/platform-reviewers is required for src/reviews.ts")
+	// Threads anchored to an older commit are marked stale until resolved.
+	require.Len(t, detailPayload.ReviewThreads, 1)
+	assert.True(t, detailPayload.ReviewThreads[0].Stale)
+	staleResolve := reviewAPIRequest(t, router, http.MethodPatch, prPrefix+"/threads/"+thread.ID.String(), reviewerID, map[string]any{"resolved": true})
+	require.Equal(t, http.StatusOK, staleResolve.Code, staleResolve.Body.String())
+	var staleResolved workspace.PullRequestReviewThread
+	require.NoError(t, json.Unmarshal(staleResolve.Body.Bytes(), &staleResolved))
+	assert.True(t, staleResolved.Resolved)
+	assert.False(t, staleResolved.Stale)
+	staleReopen := reviewAPIRequest(t, router, http.MethodPatch, prPrefix+"/threads/"+thread.ID.String(), reviewerID, map[string]any{"resolved": false})
+	require.Equal(t, http.StatusOK, staleReopen.Code, staleReopen.Body.String())
+	var staleReopened workspace.PullRequestReviewThread
+	require.NoError(t, json.Unmarshal(staleReopen.Body.Bytes(), &staleReopened))
+	assert.False(t, staleReopened.Resolved)
+	assert.True(t, staleReopened.Stale)
 
 	// A stale approval is rejected as duplicate only after renewal; renewal on
 	// the new head succeeds and unblocks merge.
@@ -406,6 +572,25 @@ func TestCodeReviews_IdentityStaleDismissThreadsAndMergePolicy(t *testing.T) {
 	assert.Equal(t, "merged", mergedStatus)
 	assert.Equal(t, mergeHead, mergedSHA)
 
+	// Updating and deleting a review team keeps assignments and PR arrays consistent.
+	updateTeamResp := reviewAPIRequest(t, router, http.MethodPut, teamsPrefix+"/"+reviewTeam.ID.String(), reviewerID, map[string]any{
+		"name": "Platform Reviewers", "slug": "platform-reviewers",
+		"description": "Updated owners", "members": []string{reviewer, author},
+	})
+	require.Equal(t, http.StatusOK, updateTeamResp.Code, updateTeamResp.Body.String())
+	var updatedTeam workspace.ReviewTeam
+	require.NoError(t, json.Unmarshal(updateTeamResp.Body.Bytes(), &updatedTeam))
+	assert.Equal(t, "Updated owners", updatedTeam.Description)
+	assert.ElementsMatch(t, []string{reviewer, author}, updatedTeam.Members)
+	deleteTeamResp := reviewAPIRequest(t, router, http.MethodDelete, teamsPrefix+"/"+reviewTeam.ID.String(), reviewerID, nil)
+	require.Equal(t, http.StatusNoContent, deleteTeamResp.Code, deleteTeamResp.Body.String())
+	var teamArrayRaw string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT requested_reviewer_teams::text FROM pull_requests WHERE id=$1`, prID).Scan(&teamArrayRaw))
+	assert.NotContains(t, teamArrayRaw, "platform-reviewers")
+	var teamAssignmentCount int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM pr_review_assignments WHERE pull_request_id=$1 AND team_name='Platform Reviewers'`, prID).Scan(&teamAssignmentCount))
+	assert.Equal(t, 0, teamAssignmentCount)
+
 	// Review audit trail: submitted, dismissed and denied attempts are recorded.
 	assert.GreaterOrEqual(t, reviewAuditCount(t, pool, projectID, "pull_request.review.submitted"), 2)
 	assert.GreaterOrEqual(t, reviewAuditCount(t, pool, projectID, "pull_request.review.dismissed"), 1)
@@ -414,6 +599,11 @@ func TestCodeReviews_IdentityStaleDismissThreadsAndMergePolicy(t *testing.T) {
 	assert.GreaterOrEqual(t, reviewAuditCount(t, pool, projectID, "pull_request.review_comment.created"), 1)
 	assert.GreaterOrEqual(t, reviewAuditCount(t, pool, projectID, "pull_request.review_thread.resolved"), 1)
 	assert.GreaterOrEqual(t, reviewAuditCount(t, pool, projectID, "pull_request.review_thread.reopened"), 1)
+	assert.GreaterOrEqual(t, reviewAuditCount(t, pool, projectID, "pull_request.reviewers.assigned"), 2)
+	assert.GreaterOrEqual(t, reviewAuditCount(t, pool, projectID, "pull_request.reviewers.removed"), 2)
+	assert.GreaterOrEqual(t, reviewAuditCount(t, pool, projectID, "review_team.created"), 1)
+	assert.GreaterOrEqual(t, reviewAuditCount(t, pool, projectID, "review_team.updated"), 1)
+	assert.GreaterOrEqual(t, reviewAuditCount(t, pool, projectID, "review_team.deleted"), 1)
 
 	var threadCount int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM pr_review_threads WHERE pull_request_id=$1`, prID).Scan(&threadCount))

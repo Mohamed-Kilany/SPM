@@ -51,8 +51,8 @@ func TestEmbeddedMigrationsAreUniqueAndOrdered(t *testing.T) {
 	if len(names) == 0 {
 		t.Fatal("no embedded migrations found")
 	}
-	if names[len(names)-1] != "031_code_search.sql" {
-		t.Fatalf("latest migration = %q, want 031_code_search.sql", names[len(names)-1])
+	if names[len(names)-1] != "032_review_workflow.sql" {
+		t.Fatalf("latest migration = %q, want 032_review_workflow.sql", names[len(names)-1])
 	}
 
 	seenVersions := map[string]string{}
@@ -258,6 +258,73 @@ func TestCodeSearchMigrationAddsBoundedIndexTables(t *testing.T) {
 	} {
 		if !strings.Contains(string(rollback), fragment) {
 			t.Errorf("031 rollback is missing %q", fragment)
+		}
+	}
+}
+
+func TestReviewWorkflowMigrationAddsTeamsAssignmentsAndSuggestions(t *testing.T) {
+	body := readMigration(t, "032_review_workflow.sql")
+	for _, fragment := range []string{
+		"ADD COLUMN IF NOT EXISTS requested_reviewer_teams JSONB NOT NULL DEFAULT '[]'::jsonb",
+		"ADD COLUMN IF NOT EXISTS suggestion TEXT NOT NULL DEFAULT ''",
+		"CREATE TABLE IF NOT EXISTS review_teams",
+		"project_id  UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE",
+		"UNIQUE (project_id, slug)",
+		"CREATE INDEX IF NOT EXISTS review_teams_project_idx",
+		"CREATE INDEX IF NOT EXISTS review_teams_created_by_idx",
+		"CREATE TABLE IF NOT EXISTS review_team_members",
+		"team_id    UUID NOT NULL REFERENCES review_teams(id) ON DELETE CASCADE",
+		"user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE",
+		"added_by   UUID REFERENCES users(id) ON DELETE SET NULL",
+		"PRIMARY KEY (team_id, user_id)",
+		"CREATE INDEX IF NOT EXISTS review_team_members_user_idx",
+		"CREATE INDEX IF NOT EXISTS review_team_members_added_by_idx",
+		"CREATE TABLE IF NOT EXISTS pr_review_assignments",
+		"pull_request_id UUID NOT NULL REFERENCES pull_requests(id) ON DELETE CASCADE",
+		"reviewer_id     UUID REFERENCES users(id) ON DELETE SET NULL",
+		"team_id         UUID REFERENCES review_teams(id) ON DELETE SET NULL",
+		"assigned_by     UUID REFERENCES users(id) ON DELETE SET NULL",
+		"CREATE INDEX IF NOT EXISTS pr_review_assignments_pull_request_idx",
+		"CREATE INDEX IF NOT EXISTS pr_review_assignments_reviewer_idx",
+		"CREATE INDEX IF NOT EXISTS pr_review_assignments_team_idx",
+		"CREATE INDEX IF NOT EXISTS pr_review_assignments_assigned_by_idx",
+		"CREATE UNIQUE INDEX IF NOT EXISTS pr_review_assignments_user_unique",
+		"WHERE team_name = ''",
+		"CREATE UNIQUE INDEX IF NOT EXISTS pr_review_assignments_team_unique",
+		"WHERE team_name <> ''",
+		"jsonb_array_elements_text",
+		"ON CONFLICT DO NOTHING",
+	} {
+		if !strings.Contains(body, fragment) {
+			t.Errorf("032 is missing %q", fragment)
+		}
+	}
+	rollback, err := os.ReadFile("rollback/032_review_workflow.sql")
+	if err != nil {
+		t.Fatalf("read rollback companion: %v", err)
+	}
+	rb := string(rollback)
+	for _, table := range []string{"pr_review_assignments", "review_team_members", "review_teams"} {
+		if !strings.Contains(rb, "DROP TABLE IF EXISTS "+table+";") {
+			t.Errorf("032 rollback does not drop %s", table)
+		}
+	}
+	for _, column := range []struct{ table, name string }{
+		{"pr_review_comments", "suggestion"},
+		{"pull_requests", "requested_reviewer_teams"},
+	} {
+		if !strings.Contains(rb, "ALTER TABLE "+column.table) || !strings.Contains(rb, "DROP COLUMN IF EXISTS "+column.name+";") {
+			t.Errorf("032 rollback does not drop %s.%s", column.table, column.name)
+		}
+	}
+	index := regexp.MustCompile(`(?i)CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+(\w+)`)
+	names := index.FindAllStringSubmatch(body, -1)
+	if len(names) == 0 {
+		t.Fatal("032 creates no indexes")
+	}
+	for _, match := range names {
+		if !strings.Contains(rb, "DROP INDEX IF EXISTS "+match[1]+";") {
+			t.Errorf("032 rollback does not drop index %s", match[1])
 		}
 	}
 }

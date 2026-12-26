@@ -27,6 +27,8 @@ function isoDate(offsetDays: number): string {
 const SPRINT_START = isoDate(0)
 const SPRINT_END = isoDate(13)
 const BRANCH_NAME = `feature/e2e-${RUN}-checkout`
+const REVIEW_BRANCH_NAME = `feature/e2e-${RUN}-review`
+const REVIEW_PR_TITLE = `Review checkout evidence ${RUN}`
 const TAG_NAME = `v1.0.${RUN}`
 const ARGO_APP_FALLBACK = `e2e-${RUN}`
 const CI_WORKFLOW = `name: ci
@@ -1063,6 +1065,46 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   const download = await downloadPromise
   expect(download.suggestedFilename()).toContain('features')
 
+  // Prepare an open pull request plus CODEOWNERS policy so the review workflow
+  // can be exercised in the Code tab after the original change is merged.
+  await putGiteaFile(
+    request,
+    repoName,
+    '.github/CODEOWNERS',
+    '*.md @org/platform-reviewers\n',
+    `chore: add codeowners ${RUN}`,
+    'main',
+  )
+  await openTab(page, 'delivery')
+  await page.getByRole('button', { name: 'Merge policy' }).click()
+  const policyDialog = page.getByRole('dialog', { name: 'Merge policy' })
+  await policyDialog.getByTestId('merge-policy-codeowners').check()
+  await policyDialog.getByRole('button', { name: 'Save policy' }).click()
+  await expect(policyDialog).toBeHidden()
+  await page.getByRole('button', { name: 'Branch', exact: true }).first().click()
+  const reviewBranchDialog = page.getByRole('dialog', { name: 'Link branch' })
+  await selectByText(reviewBranchDialog.locator('#new-branch-item'), TASK_TITLE)
+  await reviewBranchDialog.locator('#new-branch-name').fill(REVIEW_BRANCH_NAME)
+  await reviewBranchDialog.getByRole('button', { name: 'Link branch' }).click()
+  await expect(reviewBranchDialog).toBeHidden()
+  await putGiteaFile(
+    request,
+    repoName,
+    `.spm/${RUN}-review.md`,
+    `# SPM E2E review evidence\n\nreview ${RUN}\n`,
+    `test: add review evidence ${RUN}`,
+    REVIEW_BRANCH_NAME,
+  )
+  await page.getByRole('button', { name: 'PR', exact: true }).first().click()
+  const reviewPrDialog = page.getByRole('dialog', { name: 'Open pull request' })
+  await reviewPrDialog.locator('#pr-title').fill(REVIEW_PR_TITLE)
+  await reviewPrDialog.locator('#pr-description').fill('Open review workflow evidence.')
+  await selectByText(reviewPrDialog.locator('#pr-item'), TASK_TITLE)
+  await selectByText(reviewPrDialog.locator('#pr-source'), REVIEW_BRANCH_NAME)
+  await reviewPrDialog.getByRole('button', { name: 'Open PR' }).click()
+  await expect(reviewPrDialog).toBeHidden()
+  await expect(page.getByText(new RegExp(`#\\d+ ${REVIEW_PR_TITLE}`)).first()).toBeVisible()
+
   // -----------------------------------------------------------------------
   // In-app Code browser: real repository, tree/file, highlighting, blame,
   // permalinks, file history, download, branches, commits, tags and PRs.
@@ -1180,6 +1222,87 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   await expect(page.getByText(prTitlePattern)).toBeVisible({ timeout: 30_000 })
   await expectAccessible(page, 'code')
 
+  // Review workflow on the open PR: teams, reviewer assignment, queue,
+  // suggestions, stale anchors after a push and resolve/reopen.
+  const reviewTitlePattern = new RegExp(`#\\d+ ${REVIEW_PR_TITLE}`)
+  await page.getByTestId('pr-teams-open').click()
+  const teamsDialog = page.getByRole('dialog', { name: 'Review teams' })
+  await teamsDialog.getByTestId('pr-team-name').fill('Platform Reviewers')
+  await teamsDialog.getByTestId('pr-team-slug').fill('platform-reviewers')
+  await teamsDialog.getByTestId('pr-team-members').fill('admin')
+  await teamsDialog.getByTestId('pr-team-create').click()
+  await expect(teamsDialog.getByTestId('pr-team-row-platform-reviewers')).toBeVisible()
+  await teamsDialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(teamsDialog).toBeHidden()
+
+  await expect(page.getByRole('button', { name: reviewTitlePattern })).toBeVisible({ timeout: 30_000 })
+  await page.getByRole('button', { name: reviewTitlePattern }).click()
+  await expect(page.getByTestId('pr-reviewers')).toBeVisible({ timeout: 30_000 })
+  const codeownersCard = page.getByTestId('pr-codeowners')
+  await expect(codeownersCard).toBeVisible()
+  await expect(codeownersCard).toContainText('*.md')
+  await expect(codeownersCard).toContainText('@org/platform-reviewers')
+  await expect(codeownersCard).toContainText('owner approval required')
+  await expect(page.getByTestId('pr-merge-box')).toContainText('Code owner approval')
+
+  await page.getByTestId('pr-reviewer-input').fill('admin')
+  await page.getByTestId('pr-reviewer-team-select').selectOption('platform-reviewers')
+  await page.getByTestId('pr-reviewer-add').click()
+  await expect(page.getByTestId('pr-remove-reviewer-admin')).toBeVisible()
+  await expect(page.getByTestId('pr-remove-team-platform-reviewers')).toBeVisible()
+
+  await page.getByTestId('pr-detail-back').click()
+  await expect(page.getByTestId('pr-review-queue')).toBeVisible()
+  await page.getByTestId('pr-review-queue').getByRole('button', { name: 'Refresh' }).click()
+  const queueItem = page
+    .getByTestId('pr-review-queue')
+    .locator('button')
+    .filter({ hasText: REVIEW_PR_TITLE })
+    .first()
+  await expect(queueItem).toBeVisible({ timeout: 30_000 })
+  await expect(queueItem).toContainText('pending')
+  await queueItem.click()
+  await expect(page.getByTestId('pr-reviewers')).toBeVisible()
+
+  await page.getByTestId('pr-thread-new').click()
+  await page.getByTestId('pr-thread-path').fill(`.spm/${RUN}-review.md`)
+  await page.getByTestId('pr-thread-line').fill('1')
+  await page.getByTestId('pr-thread-body').fill(`Please capture review evidence ${RUN}`)
+  await page.getByTestId('pr-thread-suggestion').fill(`# Suggested review evidence ${RUN}`)
+  await page.getByTestId('pr-thread-submit').click()
+  await expect(page.getByTestId('pr-thread-suggestion-view')).toContainText(
+    `# Suggested review evidence ${RUN}`,
+  )
+  const threadCard = page.locator('article[data-testid^="pr-thread-"]').first()
+  await expect(threadCard).toContainText('Open')
+  await expect(threadCard.getByTestId('pr-thread-stale')).toHaveCount(0)
+
+  await putGiteaFile(
+    request,
+    repoName,
+    `.spm/${RUN}-review.md`,
+    `# SPM E2E review evidence\n\nreview ${RUN}\nupdated\n`,
+    `test: update review evidence ${RUN}`,
+    REVIEW_BRANCH_NAME,
+  )
+  await page.getByTestId('pr-detail-refresh').click()
+  await expect(threadCard.getByTestId('pr-thread-stale')).toBeVisible({ timeout: 30_000 })
+  await expect(threadCard).toContainText('Stale anchor')
+  await page.getByTestId('pr-thread-toggle').click()
+  await expect(threadCard).toContainText('Resolved')
+  await expect(threadCard.getByTestId('pr-thread-stale')).toHaveCount(0)
+  await page.getByTestId('pr-thread-toggle').click()
+  await expect(threadCard).toContainText('Open')
+  await expect(threadCard.getByTestId('pr-thread-stale')).toBeVisible()
+
+  await page.getByTestId('pr-remove-reviewer-admin').click()
+  await expect(page.getByTestId('pr-remove-reviewer-admin')).toHaveCount(0)
+  await page.getByTestId('pr-remove-team-platform-reviewers').click()
+  await expect(page.getByTestId('pr-remove-team-platform-reviewers')).toHaveCount(0)
+  await expectAccessible(page, 'code review')
+  await page.getByTestId('pr-detail-back').click()
+  await expect(page.getByTestId('pr-review-queue')).toBeVisible()
+
   // Detail tabs: conversation timeline, commits, checks, logs and split diff.
   await page.getByRole('button', { name: prTitlePattern }).first().click()
   await expect(page.getByTestId('pr-detail-back')).toBeVisible()
@@ -1235,7 +1358,7 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   const featureRow = page.getByRole('row').filter({ hasText: FEATURE_TITLE })
   await expect(featureRow).toBeVisible()
   await expect(featureRow).toContainText('1 story')
-  await expect(featureRow).toContainText('1 PR')
+  await expect(featureRow).toContainText('2 PRs')
   await expect(featureRow).toContainText('Chain complete')
   await expect(page.getByText('Every feature has a complete requirement-to-health chain.')).toBeVisible()
   await expect(page.getByText('0 gaps', { exact: true })).toBeVisible()

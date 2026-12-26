@@ -418,4 +418,118 @@ describe('API client code browser requests', () => {
     expect(log).toBe('line one\nline two\n')
     expect(urls[5]).toContain('/pull-requests/pr-1/checks/42/logs')
   })
+
+  it('sends review team, queue, reviewer assignment and suggestion requests', async () => {
+    const requests: Array<{ url: string; method: string; body: unknown }> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const method = init?.method ?? 'GET'
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined
+        requests.push({ url, method, body })
+        expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer code-token')
+        if (method === 'DELETE') return new Response(null, { status: 204 })
+        if (url.endsWith('/review-teams') && method === 'GET') {
+          return jsonResponse(200, { teams: [], count: 0 })
+        }
+        if (url.includes('/review-teams')) {
+          return jsonResponse(200, { id: 'team-1', name: 'Docs' })
+        }
+        if (url.endsWith('/review-queue')) {
+          return jsonResponse(200, { items: [], count: 0 })
+        }
+        if (url.endsWith('/pull-requests/pr-1/reviewers')) {
+          return jsonResponse(200, { pull_request: { id: 'pr-1' }, assignments: [] })
+        }
+        if (url.endsWith('/threads')) {
+          return jsonResponse(201, { id: 'thread-1' })
+        }
+        if (url.endsWith('/comments')) {
+          return jsonResponse(201, { id: 'comment-1', body: 'please fix' })
+        }
+        if (url.endsWith('/threads/thread-1')) {
+          return jsonResponse(200, { id: 'thread-1', resolved: true })
+        }
+        throw new Error(`unexpected request: ${method} ${url}`)
+      }),
+    )
+
+    await api.listReviewTeams('project-1')
+    await api.createReviewTeam('project-1', { name: 'Docs', slug: 'docs', members: ['grace'] })
+    await api.updateReviewTeam('project-1', 'team-1', { name: 'Docs 2' })
+    await api.deleteReviewTeam('project-1', 'team-1')
+    await api.getReviewQueue('project-1')
+    await api.addPullRequestReviewers('project-1', 'pr-1', {
+      reviewers: ['grace'],
+      teams: ['docs'],
+    })
+    await api.removePullRequestReviewer('project-1', 'pr-1', 'grace')
+    await api.removePullRequestReviewerTeam('project-1', 'pr-1', 'docs')
+    await api.createPullRequestReviewThread('project-1', 'pr-1', {
+      path: 'src/app.ts',
+      line: 4,
+      body: 'fix',
+      suggestion: 'const a = 1;',
+    })
+    await api.addPullRequestReviewComment(
+      'project-1',
+      'pr-1',
+      'thread-1',
+      'please fix',
+      'return true;',
+    )
+    await api.updatePullRequestReviewThread('project-1', 'pr-1', 'thread-1', true)
+
+    expect(requests[0]).toMatchObject({
+      method: 'GET',
+      url: '/api/v1/projects/project-1/review-teams',
+    })
+    expect(requests[1]).toMatchObject({
+      method: 'POST',
+      url: '/api/v1/projects/project-1/review-teams',
+      body: { name: 'Docs', slug: 'docs', members: ['grace'] },
+    })
+    expect(requests[2]).toMatchObject({
+      method: 'PUT',
+      url: '/api/v1/projects/project-1/review-teams/team-1',
+      body: { name: 'Docs 2' },
+    })
+    expect(requests[3]).toMatchObject({
+      method: 'DELETE',
+      url: '/api/v1/projects/project-1/review-teams/team-1',
+    })
+    expect(requests[4]).toMatchObject({
+      method: 'GET',
+      url: '/api/v1/projects/project-1/review-queue',
+    })
+    expect(requests[5]).toMatchObject({
+      method: 'POST',
+      url: '/api/v1/projects/project-1/pull-requests/pr-1/reviewers',
+      body: { reviewers: ['grace'], teams: ['docs'] },
+    })
+    expect(requests[6]).toMatchObject({
+      method: 'DELETE',
+      url: '/api/v1/projects/project-1/pull-requests/pr-1/reviewers/grace',
+    })
+    expect(requests[7]).toMatchObject({
+      method: 'DELETE',
+      url: '/api/v1/projects/project-1/pull-requests/pr-1/reviewer-teams/docs',
+    })
+    expect(requests[8]).toMatchObject({
+      method: 'POST',
+      url: '/api/v1/projects/project-1/pull-requests/pr-1/threads',
+      body: { path: 'src/app.ts', line: 4, body: 'fix', suggestion: 'const a = 1;' },
+    })
+    expect(requests[9]).toMatchObject({
+      method: 'POST',
+      url: '/api/v1/projects/project-1/pull-requests/pr-1/threads/thread-1/comments',
+      body: { body: 'please fix', suggestion: 'return true;' },
+    })
+    expect(requests[10]).toMatchObject({
+      method: 'PATCH',
+      url: '/api/v1/projects/project-1/pull-requests/pr-1/threads/thread-1',
+      body: { resolved: true },
+    })
+  })
 })

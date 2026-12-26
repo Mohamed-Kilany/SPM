@@ -1,12 +1,17 @@
-# Code review identity, threads and merge policy
+# Code review identity, threads, reviewers and merge policy
 
 `GOV-03` replaces the client-supplied pull-request review string with first-class
 reviewer identity, commit-bound approvals, threaded review comments and a
-server-side merge box. The implementation lives in
-`api/internal/workspace/handler_reviews.go`, with provider synchronization in
+server-side merge box. `COD-04` adds project review teams, reviewer assignment
+and removal, a per-reviewer queue, suggestion blocks, stale thread anchors and
+CODEOWNERS-driven required approvals. The implementation lives in
+`api/internal/workspace/handler_reviews.go`,
+`api/internal/workspace/handler_review_teams.go` and
+`api/internal/workspace/codeowners.go`, with provider synchronization in
 `api/internal/workspace/handler_pull_requests.go` and
 `api/internal/webhook/gitea.go`. The Code workspace renders the policy result and
-review controls in `ui/src/components/workspace/WorkspacePullRequests.vue`.
+review controls in `ui/src/components/workspace/WorkspacePullRequests.vue`; the
+merge policy modal is in `ui/src/components/workspace/WorkspaceDelivery.vue`.
 
 ## Data model
 
@@ -22,6 +27,20 @@ Migration `030_pr_reviews` is expand-only and adds:
 - `pr_review_comments`: plain-text comment rows attached to a thread (and
   optionally a review), with author identity and timestamps.
 
+Migration `032_review_workflow` stays expand-only and adds:
+
+- `pull_requests.requested_reviewer_teams` (JSONB array, default `[]`).
+- `pr_review_comments.suggestion` (plain-text replacement, default `''`).
+- `review_teams` (project-scoped name, unique slug per project, description,
+  creator) and `review_team_members` (team/user membership with `added_by`).
+- `pr_review_assignments`: one row per requested individual (`reviewer`,
+  optional `reviewer_id`, `reviewer_name`) or review team (optional `team_id`,
+  `team_name`), plus `assigned_by` and creation time. Partial unique indexes on
+  `(pull_request_id, lower(reviewer)) WHERE team_name = ''` and
+  `(pull_request_id, lower(team_name)) WHERE team_name <> ''` keep assignment
+  reconciliation idempotent. Existing `pull_requests.requested_reviewers`
+  entries are backfilled idempotently.
+
 Every foreign key has a leading index. A partial unique index on
 `(pull_request_id, provider, provider_id) WHERE provider_id IS NOT NULL` makes
 provider review synchronization idempotent. The older unused
@@ -29,9 +48,9 @@ provider review synchronization idempotent. The older unused
 not read or written by this feature.
 
 Canonical review states are `approved`, `changes_requested`, `commented` and
-`dismissed`. Review comments are plain text: control characters are stripped,
-whitespace is trimmed, the body is required and bounded to 10,000 characters, and
-clients render it escaped as text, never as HTML.
+`dismissed`. Review comments and suggestions are plain text: control characters
+are stripped, whitespace is trimmed, the body is required and bounded to 10,000
+characters, and clients render both as text, never as HTML.
 
 ## Identity and review rules
 
@@ -68,23 +87,84 @@ clients render it escaped as text, never as HTML.
    ignores client `review_status` and returns `pending`, `approved` or
    `changes_requested` from real review rows only.
 
-Reviewer assignment is supported through the optional `requested_reviewers`
-array (maximum 20, deduplicated case-insensitively) on pull request create and
-update. Updating the list records the `pull_request.reviewers.assigned` audit
-event.
+## Review teams, assignments and queue
+
+Review teams are project-scoped groups of active project members. Team names
+are required and bounded to 100 characters; slugs are lowercase letters,
+digits, dots, underscores or hyphens (validated from `slug` or derived from the
+name); descriptions are bounded to 500 characters; a team has at most 100
+members, and a project has at most 20 teams. Every member must be an active user
+with a `project_members` row in the project. Team mutations require
+`member.write`; reads require `code.read`.
+
+- Creating, updating and deleting teams is audited (`review_team.created`,
+  `review_team.updated`, `review_team.deleted`) and recorded as `review_team`
+  activity. Updating a team rewrites matching stored PR team tokens when its
+  name or slug changes and keeps assignment labels in sync. Deleting a team
+  strips its slug/name from every project pull request and removes its
+  assignments inside the same transaction.
+- `POST .../pull-requests/{prId}/reviewers` adds one or more individual logins
+  and/or local team tokens to the stored `requested_reviewers` and
+  `requested_reviewer_teams` arrays, rejecting unknown teams with
+  `400 VALIDATION_ERROR`. Reviewer arrays are deduplicated case-insensitively
+  and capped at 20 entries; teams are canonicalized to their local slug.
+  `DELETE .../reviewers/{login}` and `DELETE .../reviewer-teams/{team}` remove a
+  single request and return `404` when absent. Pull request create/update also
+  accepts `requested_reviewers` and `requested_reviewer_teams` and reconciles
+  assignment rows in the same transaction. Requester mutations require
+  `pr.review`, are audited as `pull_request.reviewers.assigned` /
+  `pull_request.reviewers.removed`, and emit `pull_request` activity.
+- Provider detail/webhook synchronization preserves locally stored reviewer and
+  team arrays on conflict and seeds missing assignment rows from them. Provider
+  team tokens that do not match a local team are retained verbatim; tokens that
+  match are canonicalized to the local team slug. This keeps SPM assignments
+  authoritative while Gitea remains the source of truth for the read-only pull
+  request projection.
+- `GET /review-queue` lists open and draft pull requests in the authenticated
+  user's project where the user is assigned directly (by user ID or login) or
+  through a review team they belong to. Each item includes the pull request
+  projection plus `my_review_state` (`pending` when the user has not reviewed)
+  and `my_review_stale` when their latest approval is stale or bound to an older
+  head commit. The queue is capped at 200 pull requests and requires
+  `code.read`.
+
+## Review threads, anchors, stale markers and suggestions
+
+- A thread anchors to `path`, non-negative `line`, and a `commit_sha`. When the
+  client omits `commit_sha`, the server resolves the pull request head SHA.
+- Threads are stale when they are unresolved and their anchor commit differs
+  from the current head SHA (for example after a rebase or new push). Resolved
+  threads are never stale; reopening a stale thread restores the stale marker.
+  Each list/single-thread response includes the computed `stale` boolean.
+- Thread create and comment replies accept an optional `suggestion` plain-text
+  block, sanitized with the same bounds as a comment body, stored on the comment
+  and returned to clients.
+- Resolve/unresolve (`PATCH .../threads/{threadId}` with `{resolved}`) requires
+  `pr.review`, is enforced server-side, records the resolving actor and time,
+  and is audited as `pull_request.review_thread.resolved` or
+  `pull_request.review_thread.reopened` with the pull request number in the
+  activity summary.
 
 ## Endpoints
 
-All review and thread mutations require `pr.review`; detail/list reads require
-`code.read`.
+All review, reviewer and thread mutations require `pr.review`; team mutations
+require `member.write`; detail/list/team/queue reads require `code.read`.
 
 | Route | Behaviour |
 |---|---|
 | `POST /api/v1/projects/{id}/pull-requests/{prId}/reviews` | Submit `{state, body?}` where `state` is `approved`, `changes_requested` or `commented`. A body is required for changes-requested and comment reviews. Returns `201` with the review row. |
 | `POST /api/v1/projects/{id}/pull-requests/{prId}/reviews/{reviewId}/dismiss` | Dismiss a review with optional `{reason}`. Returns the dismissed review. |
-| `POST /api/v1/projects/{id}/pull-requests/{prId}/threads` | Create a thread and its first comment with `{path, line, commit_sha?, body}`. Returns `201` with the thread and comments. |
-| `POST /api/v1/projects/{id}/pull-requests/{prId}/threads/{threadId}/comments` | Add a plain-text reply `{body}` to a thread. Returns `201` with the comment. |
+| `POST /api/v1/projects/{id}/pull-requests/{prId}/threads` | Create a thread and its first comment with `{path, line, commit_sha?, body, suggestion?}`. Returns `201` with the thread and comments. |
+| `POST /api/v1/projects/{id}/pull-requests/{prId}/threads/{threadId}/comments` | Add a plain-text reply `{body, suggestion?}` to a thread. Returns `201` with the comment. |
 | `PATCH /api/v1/projects/{id}/pull-requests/{prId}/threads/{threadId}` | Resolve or reopen a thread with `{resolved: true|false}`. Resolution records the actor and time. |
+| `GET /api/v1/projects/{id}/review-teams` | List project review teams with members. Returns `{teams, count}`. |
+| `POST /api/v1/projects/{id}/review-teams` | Create a team `{name, slug?, description?, members?}`. Returns `201`; duplicate slug returns `409 TEAM_EXISTS`. |
+| `PUT /api/v1/projects/{id}/review-teams/{teamId}` | Update a team and keep assignments/PR tokens consistent. Returns the updated team. |
+| `DELETE /api/v1/projects/{id}/review-teams/{teamId}` | Delete a team, stripping it from assignments and pull requests. Returns `204`. |
+| `GET /api/v1/projects/{id}/review-queue` | List open/draft pull requests assigned to the authenticated reviewer directly or via a team. Returns `{items, count}`. |
+| `POST /api/v1/projects/{id}/pull-requests/{prId}/reviewers` | Add reviewers/teams `{reviewers?, teams?}`. Returns `{pull_request, assignments}`. |
+| `DELETE /api/v1/projects/{id}/pull-requests/{prId}/reviewers/{login}` | Remove a requested reviewer. Returns `204` or `404`. |
+| `DELETE /api/v1/projects/{id}/pull-requests/{prId}/reviewer-teams/{team}` | Remove a requested review team. Returns `204` or `404`. |
 
 `GET /api/v1/projects/{id}/pull-requests/{prId}` now returns `reviews`,
 `review_threads` and `merge_box` alongside the existing projection, timeline,
@@ -92,10 +172,10 @@ labels, warnings and source. Provider detail reads synchronize Gitea reviews
 into `pr_reviews`, preserving local SPM reviews and recomputing the status.
 
 Error codes are stable: `SELF_APPROVAL_FORBIDDEN`, `DUPLICATE_REVIEW`,
-`HEAD_SHA_REQUIRED`, `REVIEW_ALREADY_DISMISSED`, `MERGE_POLICY_BLOCKED` and
-`GIT_MERGE_FAILED`, plus the standard `VALIDATION_ERROR`, `NOT_FOUND` and
-`UNAUTHORIZED` envelopes. Blocked merges return `422` with `details` (the reason
-list) and the full `merge_box`.
+`HEAD_SHA_REQUIRED`, `REVIEW_ALREADY_DISMISSED`, `MERGE_POLICY_BLOCKED`,
+`TEAM_EXISTS` and `GIT_MERGE_FAILED`, plus the standard `VALIDATION_ERROR`,
+`NOT_FOUND` and `UNAUTHORIZED` envelopes. Blocked merges return `422` with
+`details` (the reason list) and the full `merge_box`.
 
 ## Merge box and policy evaluation
 
@@ -108,16 +188,20 @@ list) and the full `merge_box`.
     "require_approved_review": true,
     "required_approvals": 1,
     "allow_self_approval": false,
-    "require_passing_checks": true
+    "require_passing_checks": true,
+    "require_codeowners": true
   }
 }
 ```
 
 `required_approvals` is validated to `0..20` and effective approvals are always
 at least one when `require_approved_review` is enabled (`max(1, required)`).
-The evaluator (`evaluatePullRequestMergeBox`) is a pure function over the policy,
-author identity, head SHA, reviews, linked work item and check evidence; the DB
-wrapper (`buildPullRequestMergeBox`) loads those inputs server-side.
+`require_codeowners` is opt-in (default false) and the delivery merge policy
+modal exposes it alongside required approvals and self-approval policy. The
+evaluator (`evaluatePullRequestMergeBox`) is a pure function over the policy,
+author identity, head SHA, reviews, linked work item, CODEOWNERS evaluation and
+check evidence; the DB wrapper (`buildPullRequestMergeBox`) loads those inputs
+server-side.
 
 The merge box returns `blocked` and a complete `reasons` list so the UI can
 explain every blocker at once:
@@ -126,8 +210,15 @@ explain every blocker at once:
 - active `changes_requested` reviews (listing reviewers);
 - fewer than N distinct valid non-author approvals on the current head, with
   explicit reasons for stale approvals and disallowed self-approvals;
+- unsatisfied CODEOWNERS requirements, or a fail-closed reason when the
+  CODEOWNERS file or changed-file list cannot be loaded while the policy
+  requires it;
 - failing, missing or pending required check contexts from provider branch
   protection and build evidence.
+
+The merge box also returns `require_codeowners`, `codeowners_loaded`,
+`codeowners_source` and `codeowners_requirements` (`pattern`, `paths`, `owners`,
+`approved_by`, `satisfied`) so the UI can render the matching rules.
 
 When required contexts are known and non-empty, all matching required checks
 must pass (`success`, `skipped` or `neutral` are accepted). When branch
@@ -137,14 +228,39 @@ requires a successful CI build for the source branch or merge commit. Both
 calling Gitea; a direct API caller cannot bypass the policy. Merges record the
 approval count and approval names in the `pull_request.merge` audit event.
 
+## CODEOWNERS evaluation
+
+When `merge_policy.require_codeowners` is true, the API reads `CODEOWNERS` from
+the target branch in documented GitHub precedence order: `.github/CODEOWNERS`,
+`CODEOWNERS`, then `docs/CODEOWNERS`. Comments, blank lines and ownerless rules
+are skipped; only `@user` and `@org/team` tokens are treated as owners. Glob
+rules support bare patterns anywhere in the tree, anchored paths, `*`, `**`,
+`?` and directory patterns, with the last matching pattern winning for each
+path.
+
+Changed files are listed in bounded pages (10 pages of 100 files). A CODEOWNERS
+rule matches when any current-head, valid approval comes from the named `@user`
+or from a member of a matching local review team. Local teams match by slug or
+name, and org-qualified tokens such as `@org/platform-reviewers` also match the
+last path segment against a local team slug/name. A requirement is satisfied by
+at least one matching approval; the matching approver names are returned in
+`approved_by`. If the policy is enabled and CODEOWNERS cannot be loaded, the
+file is binary/too large, or changed files exceed the evaluation bound, merge is
+blocked with an explicit fail-closed reason. Provider detail fallback and
+missing provider configuration also block rather than silently allowing merge.
+
 ## Provider synchronization
 
 - **Detail read:** `GetPullRequest` lists Gitea reviews and upserts each known
   review (`approved`, `request_changes`/`rejected`, `commented`, `dismissed`)
   into `pr_reviews` keyed by `(pull_request_id, 'gitea', provider_id)`. Reviewer
   usernames are resolved to `users.id` when possible. Review comments remain a
-  provider timeline projection; first-class threads are SPM-authored.
-- **Pull request webhook:** `pull_request` events keep `author_id` and mark
+  provider timeline projection; first-class threads are SPM-authored. Stored
+  reviewer/team arrays are kept, and missing assignment rows are seeded from
+  them.
+- **Pull request webhook:** `pull_request` events keep `author_id`, parse both
+  `requested_reviewers_teams` and `requested_reviewer_teams` payload spellings,
+  preserve stored reviewer/team arrays on conflict, seed assignments and mark
   approvals stale when the head SHA changes. `pull_request_review` events parse
   the review id, state, reviewer, body, commit SHA, timestamps and dismissal
   action, then upsert the same row and refresh the derived status.
@@ -155,19 +271,26 @@ approval count and approval names in the `pull_request.merge` audit event.
 
 ## UI merge box and review controls
 
-The conversation tab renders:
+The pull-request view renders:
 
-- a merge box showing blocked/ready state, approval count against the required
-  count, stale approval count, all server reasons verbatim, and valid approvers;
-- a review form (approve, request changes, comment) for members with
-  `pr.review` on open pull requests;
-- the review history with provider/commit binding, stale badges, dismissal
-  reason and dismiss action;
-- resolvable threaded file comments with replies and reopen support.
+- **List view:** a "My review queue" panel (refreshable, showing review state
+  and stale badges; clicking an item opens its detail), a "Teams" modal to list,
+  create and remove review teams, and reviewer/team summaries on each row.
+- **Conversation tab:** reviewer chips with remove actions plus a reviewer
+  login input and team selector for open pull requests; a merge box showing
+  blocked/ready state, approval count against the required count, stale approval
+  count, all server reasons verbatim, valid approvers, and a CODEOWNERS panel
+  with matching patterns, owners, paths, satisfaction state and approvers; a
+  review form (approve, request changes, comment) for members with `pr.review` on
+  open pull requests; the review history with provider/commit binding, stale
+  badges, dismissal reason and dismiss action; resolvable threaded file comments
+  with commit anchors, stale badges, replies, optional suggestion blocks and
+  reopen support.
 
 Controls are hidden without `pr.review`, but the server enforces every mutation
-independently. The UI chunk remains the lazy `WorkspacePullRequests` chunk; the
-bundle budget was raised slightly for the review UI and is tracked in
+independently. The delivery "Merge policy" modal exposes required approvals,
+self-approval and CODEOWNERS gates. The UI chunk remains the lazy
+`WorkspacePullRequests` chunk; the bundle budget is tracked in
 `docs/BOARD-PERFORMANCE.md`.
 
 ## Audit, activity and telemetry
@@ -176,10 +299,12 @@ Audit events (append-only `audit_events`): `pull_request.review.submitted`,
 `pull_request.review.dismissed`, `pull_request.review.rejected`,
 `pull_request.review_thread.created`, `pull_request.review_thread.resolved`,
 `pull_request.review_thread.reopened`,
-`pull_request.review_comment.created` and
-`pull_request.reviewers.assigned`. Activity events use `reviewed`,
+`pull_request.review_comment.created`, `pull_request.reviewers.assigned`,
+`pull_request.reviewers.removed`, `review_team.created`,
+`review_team.updated` and `review_team.deleted`. Activity events use `reviewed`,
 `review_dismissed`, `review_thread`, `review_thread_resolved`,
-`review_thread_reopened` and `review_comment` and are streamed to the workspace.
+`review_thread_reopened`, `review_comment`, `reviewers_assigned`,
+`reviewers_removed` and `review_team` and are streamed to the workspace.
 
 Prometheus metrics on the internal `/metrics` listener:
 
@@ -189,29 +314,43 @@ Prometheus metrics on the internal `/metrics` listener:
 - `spm_pr_review_latency_seconds{state}` — histogram from pull request creation
   to a submitted review, with bounded state labels.
 
-See `docs/OBSERVABILITY.md` for queries and alert guidance.
+Reviewer assignment, review-team CRUD, the review queue and CODEOWNERS gate
+reasons are exposed through audit/activity events and merge-box responses
+without adding new metric labels. See `docs/OBSERVABILITY.md` for queries and
+alert guidance.
 
 ## Verification
 
-- Unit tests (`api/internal/workspace/handler_reviews_test.go`) cover canonical
-  and provider state mapping, author identity matching, N distinct non-author
-  approvals, duplicate reviewer collapse, stale approvals and renewal,
-  changes-requested blocking/dismissal, required checks (including missing and
-  pending), linked-work-item policy, derived status and reviewer normalization.
+- Unit tests (`api/internal/workspace/handler_reviews_test.go` and
+  `codeowners_test.go`) cover canonical and provider state mapping, author
+  identity matching, N distinct non-author approvals, duplicate reviewer
+  collapse, stale approvals and renewal, changes-requested blocking/dismissal,
+  required checks (including missing and pending), linked-work-item policy,
+  derived status, reviewer normalization, CODEOWNERS parsing/globs/team
+  matching, fail-closed merge-box requirements, stale thread anchors and
+  suggestion normalization.
 - Integration test (`api/tests/integration/code_reviews_test.go`) uses real
   PostgreSQL with a deterministic Gitea HTTP double: provider review sync,
   self-approval rejection, duplicate rejection, client `review_status` override
   ignored, changes-requested blocking, author dismiss denial, authorized
-  dismissal, thread create/reply/resolve/reopen, stale approval after push,
-  renewal, failing required check blocking, successful merge, and audit rows.
+  dismissal, thread create/reply/suggestions/resolve/reopen, stale thread
+  markers across a pushed head, stale approval after push, CODEOWNERS
+  requirement blocking and satisfaction, renewal, provider preservation of
+  reviewer/team assignments, review-team create/update/delete, reviewer
+  assignment/removal and queue visibility, failing required check blocking,
+  successful merge, and audit rows for every review/reviewer/team action.
 - Webhook unit tests (`api/internal/webhook/workspace_sync_test.go`) cover
-  provider review state mapping and dismissal.
-- UI tests (`ui/src/components/workspace/WorkspacePullRequests.test.ts`) assert
-  every merge-box reason is rendered, review submit/dismiss calls, thread
-  create/reply/resolve calls and hidden controls without `pr.review`.
-- Route, OpenAPI and authorization tests cover the five new routes and
-  `pr.review` capability enforcement.
+  provider review state mapping and dismissal plus reviewer-team payload
+  parsing.
+- UI tests (`ui/src/components/workspace/WorkspacePullRequests.test.ts` and
+  `ui/src/api/client.test.ts`) assert every merge-box reason is rendered,
+  review submit/dismiss calls, thread create/reply/suggestion/resolve calls,
+  stale anchor and suggestion rendering, CODEOWNERS requirements, the review
+  queue, team management, reviewer assignment/removal and hidden controls
+  without `pr.review`.
+- Route, OpenAPI and authorization tests cover the thirteen review workflow
+  routes and their capability enforcement.
 
-Rollback companion: `api/internal/migrate/rollback/030_pr_reviews.sql` drops the
-new indexes/tables and `pull_requests.author_id`; it is never embedded or
-applied automatically.
+Rollback companions: `api/internal/migrate/rollback/030_pr_reviews.sql` and
+`api/internal/migrate/rollback/032_review_workflow.sql` drop the new
+indexes/tables/columns; they are never embedded or applied automatically.

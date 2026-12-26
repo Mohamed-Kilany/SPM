@@ -2194,6 +2194,100 @@ paths:
           in: path
           required: true
           schema: {type: string}
+  /api/v1/projects/{id}/pull-requests/{prId}/reviewer-teams/{team}:
+    delete:
+      tags: ["Code"]
+      summary: "Remove a requested review team"
+      operationId: delete_api_v1_projects_id_pull_requests_prId_reviewer_teams_team
+      x-spm-auth: project-write
+      x-spm-capability: pr.review
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Deleted
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "prId"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "team"
+          in: path
+          required: true
+          schema: {type: string}
+  /api/v1/projects/{id}/pull-requests/{prId}/reviewers:
+    post:
+      tags: ["Code"]
+      summary: "Request pull request reviewers"
+      operationId: post_api_v1_projects_id_pull_requests_prId_reviewers
+      x-spm-auth: project-write
+      x-spm-capability: pr.review
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewerAssignmentResult'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewerAssignmentInput'
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "prId"
+          in: path
+          required: true
+          schema: {type: string}
+  /api/v1/projects/{id}/pull-requests/{prId}/reviewers/{login}:
+    delete:
+      tags: ["Code"]
+      summary: "Remove a requested reviewer"
+      operationId: delete_api_v1_projects_id_pull_requests_prId_reviewers_login
+      x-spm-auth: project-write
+      x-spm-capability: pr.review
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Deleted
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "prId"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "login"
+          in: path
+          required: true
+          schema: {type: string}
   /api/v1/projects/{id}/pull-requests/{prId}/reviews:
     post:
       tags: ["Code"]
@@ -3175,6 +3269,149 @@ paths:
           required: true
           schema: {type: string}
         - name: "repoId"
+          in: path
+          required: true
+          schema: {type: string}
+  /api/v1/projects/{id}/review-queue:
+    get:
+      tags: ["Code"]
+      summary: "Get the current reviewer's queue"
+      operationId: get_api_v1_projects_id_review_queue
+      x-spm-auth: project-read
+      x-spm-capability: code.read
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewQueueList'
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+  /api/v1/projects/{id}/review-teams:
+    get:
+      tags: ["Code"]
+      summary: "List review teams"
+      operationId: get_api_v1_projects_id_review_teams
+      x-spm-auth: project-read
+      x-spm-capability: code.read
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewTeamList'
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+    post:
+      tags: ["Code"]
+      summary: "Create a review team"
+      operationId: post_api_v1_projects_id_review_teams
+      x-spm-auth: project-admin
+      x-spm-capability: member.write
+      security:
+        - bearerAuth: []
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewTeam'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewTeamInput'
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+  /api/v1/projects/{id}/review-teams/{teamId}:
+    delete:
+      tags: ["Code"]
+      summary: "Delete a review team"
+      operationId: delete_api_v1_projects_id_review_teams_teamId
+      x-spm-auth: project-admin
+      x-spm-capability: member.write
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Deleted
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "teamId"
+          in: path
+          required: true
+          schema: {type: string}
+    put:
+      tags: ["Code"]
+      summary: "Update a review team"
+      operationId: put_api_v1_projects_id_review_teams_teamId
+      x-spm-auth: project-admin
+      x-spm-capability: member.write
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewTeam'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewTeamInput'
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "teamId"
           in: path
           required: true
           schema: {type: string}
@@ -5646,6 +5883,10 @@ components:
           type: array
           maxItems: 20
           items: {type: string}
+        requested_reviewer_teams:
+          type: array
+          maxItems: 20
+          items: {type: string}
     ProjectSettings:
       type: object
       properties:
@@ -6994,6 +7235,9 @@ components:
         requested_reviewers:
           type: array
           items: {type: string}
+        requested_reviewer_teams:
+          type: array
+          items: {type: string}
         head_sha: {type: string}
         base_sha: {type: string}
         html_url: {type: string}
@@ -7217,7 +7461,7 @@ components:
         html_url: {type: string}
     PullRequestMergeBox:
       type: object
-      required: [blocked, reasons, required_approvals, allow_self_approval, approval_count, approvals, stale_approvals, changes_requested_by, linked_work_item, required_checks_known, required_checks, failing_checks, pending_checks]
+      required: [blocked, reasons, required_approvals, allow_self_approval, approval_count, approvals, stale_approvals, changes_requested_by, linked_work_item, required_checks_known, required_checks, failing_checks, pending_checks, require_codeowners, codeowners_loaded, codeowners_source, codeowners_requirements]
       properties:
         blocked: {type: boolean}
         reasons:
@@ -7246,6 +7490,13 @@ components:
         pending_checks:
           type: array
           items: {type: string}
+        require_codeowners: {type: boolean}
+        codeowners_loaded: {type: boolean}
+        codeowners_source: {type: string}
+        codeowners_requirements:
+          type: array
+          items:
+            $ref: '#/components/schemas/CodeOwnerRequirement'
     PullRequestReview:
       type: object
       required: [id, pull_request_id, reviewer, reviewer_name, provider, state, body, commit_sha, stale, dismissal_reason, submitted_at, created_at, updated_at]
@@ -7269,7 +7520,7 @@ components:
         updated_at: {type: string, format: date-time}
     PullRequestReviewComment:
       type: object
-      required: [id, thread_id, pull_request_id, author, author_name, body, created_at, updated_at]
+      required: [id, thread_id, pull_request_id, author, author_name, body, suggestion, created_at, updated_at]
       properties:
         id: {type: string, format: uuid}
         thread_id: {type: string, format: uuid}
@@ -7279,6 +7530,7 @@ components:
         author: {type: string}
         author_name: {type: string}
         body: {type: string}
+        suggestion: {type: string, maxLength: 10000, description: 'Optional plain-text suggested replacement; clients must render it as text, never HTML.'}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
     PullRequestReviewDismissInput:
@@ -7293,7 +7545,7 @@ components:
         body: {type: string, maxLength: 10000}
     PullRequestReviewThread:
       type: object
-      required: [id, pull_request_id, path, line, commit_sha, resolved, created_at, updated_at, comments]
+      required: [id, pull_request_id, path, line, commit_sha, resolved, stale, created_at, updated_at, comments]
       properties:
         id: {type: string, format: uuid}
         pull_request_id: {type: string, format: uuid}
@@ -7301,6 +7553,7 @@ components:
         line: {type: integer, minimum: 0}
         commit_sha: {type: string}
         resolved: {type: boolean}
+        stale: {type: boolean, description: 'True when the thread is unresolved and its commit anchor differs from the current head.'}
         resolved_by: {type: [string, "null"], format: uuid}
         resolved_at: {type: [string, "null"], format: date-time}
         created_by: {type: [string, "null"], format: uuid}
@@ -7318,6 +7571,7 @@ components:
         line: {type: integer, minimum: 0, default: 0}
         commit_sha: {type: string}
         body: {type: string, maxLength: 10000}
+        suggestion: {type: string, maxLength: 10000, description: Optional plain-text suggested replacement}
     PullRequestReviewThreadUpdateInput:
       type: object
       required: [resolved]
@@ -7374,3 +7628,105 @@ components:
       description: Optional branch to index; defaults to the repository default branch. Manual indexing requires the code.write capability and is audited.
       properties:
         branch: {type: string, maxLength: 255}
+    CodeOwnerRequirement:
+      type: object
+      required: [pattern, paths, owners, approved_by, satisfied]
+      properties:
+        pattern: {type: string}
+        paths:
+          type: array
+          items: {type: string}
+        owners:
+          type: array
+          items: {type: string}
+        approved_by:
+          type: array
+          items: {type: string}
+        satisfied: {type: boolean}
+    PullRequestReviewAssignment:
+      type: object
+      required: [id, pull_request_id, reviewer, reviewer_name, team_name, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        pull_request_id: {type: string, format: uuid}
+        reviewer_id: {type: [string, "null"], format: uuid}
+        reviewer: {type: string}
+        reviewer_name: {type: string}
+        team_id: {type: [string, "null"], format: uuid}
+        team_name: {type: string}
+        assigned_by: {type: [string, "null"], format: uuid}
+        created_at: {type: string, format: date-time}
+    ReviewQueueItem:
+      allOf:
+        - $ref: '#/components/schemas/PullRequest'
+        - type: object
+          required: [my_review_state, my_review_stale]
+          properties:
+            my_review_state: {type: string, enum: [pending, approved, changes_requested, commented, dismissed]}
+            my_review_stale: {type: boolean}
+    ReviewQueueList:
+      type: object
+      required: [items, count]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReviewQueueItem'
+        count: {type: integer, minimum: 0}
+    ReviewTeam:
+      type: object
+      required: [id, project_id, name, slug, description, members, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        project_id: {type: string, format: uuid}
+        name: {type: string}
+        slug: {type: string}
+        description: {type: string}
+        members:
+          type: array
+          items: {type: string}
+        created_by: {type: [string, "null"], format: uuid}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    ReviewTeamInput:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string, maxLength: 100}
+        slug: {type: string, maxLength: 100, description: Lowercase slug; derived from the name when omitted}
+        description: {type: string, maxLength: 500}
+        members:
+          type: array
+          maxItems: 100
+          items: {type: string, description: Username of an active project member}
+    ReviewTeamList:
+      type: object
+      required: [teams, count]
+      properties:
+        teams:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReviewTeam'
+        count: {type: integer, minimum: 0}
+    ReviewerAssignmentInput:
+      type: object
+      description: At least one reviewer login or review team slug/name is required. Additions are merged into the existing assignments.
+      properties:
+        reviewers:
+          type: array
+          maxItems: 20
+          items: {type: string}
+        teams:
+          type: array
+          maxItems: 20
+          items: {type: string}
+    ReviewerAssignmentResult:
+      type: object
+      required: [pull_request, assignments]
+      properties:
+        pull_request:
+          $ref: '#/components/schemas/PullRequest'
+        assignments:
+          type: array
+          items:
+            $ref: '#/components/schemas/PullRequestReviewAssignment'

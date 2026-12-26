@@ -43,6 +43,12 @@ import type {
   PullRequestReviewComment,
   PullRequestReviewThread,
   ReleaseReadiness,
+  ReviewerAssignmentInput,
+  ReviewerAssignmentResponse,
+  ReviewQueueResponse,
+  ReviewTeam,
+  ReviewTeamInput,
+  ReviewTeamListResponse,
   ReleaseScopeException,
   CodeSearchIndexStatus,
   CodeSearchQuery,
@@ -1792,7 +1798,7 @@ export const api = {
   async createPullRequestReviewThread(
     projectId: string,
     prId: string,
-    payload: { path: string; line?: number; commit_sha?: string; body: string },
+    payload: { path: string; line?: number; commit_sha?: string; body: string; suggestion?: string },
   ): Promise<PullRequestReviewThread> {
     return request<PullRequestReviewThread>(`${pullRequestPath(projectId, prId)}/threads`, {
       method: 'POST',
@@ -1805,10 +1811,11 @@ export const api = {
     prId: string,
     threadId: string,
     body: string,
+    suggestion = '',
   ): Promise<PullRequestReviewComment> {
     return request<PullRequestReviewComment>(
       `${pullRequestPath(projectId, prId)}/threads/${encodeURIComponent(threadId)}/comments`,
-      { method: 'POST', body: { body } },
+      { method: 'POST', body: suggestion ? { body, suggestion } : { body } },
     )
   },
 
@@ -1821,6 +1828,76 @@ export const api = {
     return request<PullRequestReviewThread>(
       `${pullRequestPath(projectId, prId)}/threads/${encodeURIComponent(threadId)}`,
       { method: 'PATCH', body: { resolved } },
+    )
+  },
+
+  async listReviewTeams(projectId: string): Promise<ReviewTeamListResponse> {
+    return request<ReviewTeamListResponse>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/review-teams`,
+    )
+  },
+
+  async createReviewTeam(projectId: string, payload: ReviewTeamInput): Promise<ReviewTeam> {
+    return request<ReviewTeam>(`/api/v1/projects/${encodeURIComponent(projectId)}/review-teams`, {
+      method: 'POST',
+      body: payload,
+    })
+  },
+
+  async updateReviewTeam(
+    projectId: string,
+    teamId: string,
+    payload: ReviewTeamInput,
+  ): Promise<ReviewTeam> {
+    return request<ReviewTeam>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/review-teams/${encodeURIComponent(teamId)}`,
+      { method: 'PUT', body: payload },
+    )
+  },
+
+  async deleteReviewTeam(projectId: string, teamId: string): Promise<void> {
+    await request<null>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/review-teams/${encodeURIComponent(teamId)}`,
+      { method: 'DELETE' },
+    )
+  },
+
+  async getReviewQueue(projectId: string): Promise<ReviewQueueResponse> {
+    return request<ReviewQueueResponse>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/review-queue`,
+    )
+  },
+
+  async addPullRequestReviewers(
+    projectId: string,
+    prId: string,
+    payload: ReviewerAssignmentInput,
+  ): Promise<ReviewerAssignmentResponse> {
+    return request<ReviewerAssignmentResponse>(
+      `${pullRequestPath(projectId, prId)}/reviewers`,
+      { method: 'POST', body: payload },
+    )
+  },
+
+  async removePullRequestReviewer(
+    projectId: string,
+    prId: string,
+    login: string,
+  ): Promise<void> {
+    await request<null>(
+      `${pullRequestPath(projectId, prId)}/reviewers/${encodeURIComponent(login)}`,
+      { method: 'DELETE' },
+    )
+  },
+
+  async removePullRequestReviewerTeam(
+    projectId: string,
+    prId: string,
+    team: string,
+  ): Promise<void> {
+    await request<null>(
+      `${pullRequestPath(projectId, prId)}/reviewer-teams/${encodeURIComponent(team)}`,
+      { method: 'DELETE' },
     )
   },
 

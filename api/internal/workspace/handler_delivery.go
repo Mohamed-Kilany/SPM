@@ -265,18 +265,19 @@ func (h *Handler) repositoryRemote(ctx context.Context, projectID, repositoryID 
 }
 
 type pullRequestRequest struct {
-	RepositoryID       uuid.UUID  `json:"repository_id"`
-	WorkItemID         *uuid.UUID `json:"work_item_id"`
-	Number             int        `json:"number"`
-	Title              string     `json:"title"`
-	Description        string     `json:"description"`
-	SourceBranchID     *uuid.UUID `json:"source_branch_id"`
-	TargetBranch       string     `json:"target_branch"`
-	Author             string     `json:"author"`
-	Status             string     `json:"status"`
-	ReviewStatus       string     `json:"review_status"`
-	MergeCommitSHA     string     `json:"merge_commit_sha"`
-	RequestedReviewers []string   `json:"requested_reviewers"`
+	RepositoryID           uuid.UUID  `json:"repository_id"`
+	WorkItemID             *uuid.UUID `json:"work_item_id"`
+	Number                 int        `json:"number"`
+	Title                  string     `json:"title"`
+	Description            string     `json:"description"`
+	SourceBranchID         *uuid.UUID `json:"source_branch_id"`
+	TargetBranch           string     `json:"target_branch"`
+	Author                 string     `json:"author"`
+	Status                 string     `json:"status"`
+	ReviewStatus           string     `json:"review_status"`
+	MergeCommitSHA         string     `json:"merge_commit_sha"`
+	RequestedReviewers     []string   `json:"requested_reviewers"`
+	RequestedReviewerTeams []string   `json:"requested_reviewer_teams"`
 }
 
 func (h *Handler) CreatePullRequest(c *gin.Context) {
@@ -304,6 +305,16 @@ func (h *Handler) CreatePullRequest(c *gin.Context) {
 		return
 	}
 	reviewers, err := normalizeRequestedReviewers(req.RequestedReviewers)
+	if err != nil {
+		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
+		return
+	}
+	projectTeams, err := loadReviewTeams(c.Request.Context(), h.store.DB(), projectID)
+	if err != nil {
+		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load review teams")
+		return
+	}
+	reviewerTeams, err := canonicalizeReviewTeamTokens(projectTeams, req.RequestedReviewerTeams, true)
 	if err != nil {
 		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
 		return
@@ -361,14 +372,40 @@ func (h *Handler) CreatePullRequest(c *gin.Context) {
 		return
 	}
 	reviewersJSON, _ := json.Marshal(reviewers)
-	var id uuid.UUID
-	err = h.store.DB().QueryRow(c.Request.Context(), `
-		INSERT INTO pull_requests (repository_id, work_item_id, number, title, description, source_branch_id,
-		target_branch, author, author_id, status, review_status, merge_commit_sha, head_sha, requested_reviewers)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending',$11,$12,$13::jsonb) RETURNING id`,
-		req.RepositoryID, req.WorkItemID, req.Number, req.Title, req.Description, req.SourceBranchID,
-		req.TargetBranch, author, authorArg, req.Status, req.MergeCommitSHA, sourceHeadSHA, reviewersJSON).Scan(&id)
+	reviewerTeamsJSON, _ := json.Marshal(reviewerTeams)
+	tx, err := h.store.DB().Begin(c.Request.Context())
 	if err != nil {
+		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to create pull request")
+		return
+	}
+	defer tx.Rollback(c.Request.Context())
+	var id uuid.UUID
+	err = tx.QueryRow(c.Request.Context(), `
+		INSERT INTO pull_requests (repository_id, work_item_id, number, title, description, source_branch_id,
+		target_branch, author, author_id, status, review_status, merge_commit_sha, head_sha, requested_reviewers,
+		requested_reviewer_teams)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending',$11,$12,$13::jsonb,$14::jsonb) RETURNING id`,
+		req.RepositoryID, req.WorkItemID, req.Number, req.Title, req.Description, req.SourceBranchID,
+		req.TargetBranch, author, authorArg, req.Status, req.MergeCommitSHA, sourceHeadSHA,
+		reviewersJSON, reviewerTeamsJSON).Scan(&id)
+	if err != nil {
+		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to create pull request")
+		return
+	}
+	var assignmentActor *uuid.UUID
+	if err == nil && authorArg != nil {
+		if id, ok := authorArg.(uuid.UUID); ok {
+			assignmentActor = &id
+		}
+	}
+	if assignmentActor == nil {
+		assignmentActor = actorID(c)
+	}
+	if err := reconcilePullRequestAssignments(c.Request.Context(), tx, projectID, id, projectTeams, reviewers, reviewerTeams, assignmentActor); err != nil {
+		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to assign reviewers")
+		return
+	}
+	if err := tx.Commit(c.Request.Context()); err != nil {
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to create pull request")
 		return
 	}
@@ -377,7 +414,8 @@ func (h *Handler) CreatePullRequest(c *gin.Context) {
 		Action: "pull_request.create", TargetType: "pull_request", TargetID: id.String(),
 		Result: "success", After: map[string]any{
 			"number": req.Number, "title": req.Title, "author": author, "source_branch": sourceBranch,
-			"target_branch": req.TargetBranch, "head_sha": sourceHeadSHA, "requested_reviewers": reviewers,
+			"target_branch": req.TargetBranch, "head_sha": sourceHeadSHA,
+			"requested_reviewers": reviewers, "requested_reviewer_teams": reviewerTeams,
 		},
 	})
 	c.JSON(http.StatusCreated, gin.H{"id": id, "number": req.Number, "html_url": htmlURL, "source_branch": sourceBranch})
@@ -401,12 +439,13 @@ func (h *Handler) sourceBranchInfo(ctx context.Context, projectID, repositoryID 
 }
 
 type pullRequestUpdate struct {
-	Title              string    `json:"title"`
-	Description        string    `json:"description"`
-	Status             string    `json:"status"`
-	MergeCommitSHA     string    `json:"merge_commit_sha"`
-	TargetBranch       string    `json:"target_branch"`
-	RequestedReviewers *[]string `json:"requested_reviewers"`
+	Title                  string    `json:"title"`
+	Description            string    `json:"description"`
+	Status                 string    `json:"status"`
+	MergeCommitSHA         string    `json:"merge_commit_sha"`
+	TargetBranch           string    `json:"target_branch"`
+	RequestedReviewers     *[]string `json:"requested_reviewers"`
+	RequestedReviewerTeams *[]string `json:"requested_reviewer_teams"`
 }
 
 // MergePullRequest merges the remote Gitea pull request and records the outcome.
@@ -565,6 +604,25 @@ func (h *Handler) UpdatePullRequest(c *gin.Context) {
 		reviewersChanged = !sameStringSlices(pr.RequestedReviewers, normalized)
 		reviewers = normalized
 	}
+	projectTeams, err := loadReviewTeams(ctx, h.store.DB(), projectID)
+	if err != nil {
+		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load review teams")
+		return
+	}
+	reviewerTeams := pr.RequestedReviewerTeams
+	if reviewerTeams == nil {
+		reviewerTeams = []string{}
+	}
+	teamsChanged := false
+	if req.RequestedReviewerTeams != nil {
+		normalized, err := canonicalizeReviewTeamTokens(projectTeams, *req.RequestedReviewerTeams, true)
+		if err != nil {
+			apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
+			return
+		}
+		teamsChanged = !sameStringSlices(pr.RequestedReviewerTeams, normalized)
+		reviewerTeams = normalized
+	}
 	if req.Status == "merged" && pr.Status != "merged" {
 		mergeBox, err := h.buildPullRequestMergeBox(ctx, projectID, target, req.MergeCommitSHA)
 		if err != nil {
@@ -594,14 +652,29 @@ func (h *Handler) UpdatePullRequest(c *gin.Context) {
 		mergedAt = time.Now().UTC()
 	}
 	reviewersJSON, _ := json.Marshal(reviewers)
-	tag, err := h.store.DB().Exec(ctx, `
+	reviewerTeamsJSON, _ := json.Marshal(reviewerTeams)
+	tx, err := h.store.DB().Begin(ctx)
+	if err != nil {
+		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to update pull request")
+		return
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `
 		UPDATE pull_requests SET title=$3, description=$4, status=$5,
 		merge_commit_sha=$6, target_branch=$7, merged_at=COALESCE($8, merged_at),
-		requested_reviewers=$9::jsonb, updated_at=NOW()
+		requested_reviewers=$9::jsonb, requested_reviewer_teams=$10::jsonb, updated_at=NOW()
 		WHERE id=$1 AND repository_id=$2`,
 		prID, pr.RepositoryID, req.Title, req.Description, req.Status, req.MergeCommitSHA,
-		req.TargetBranch, mergedAt, reviewersJSON)
+		req.TargetBranch, mergedAt, reviewersJSON, reviewerTeamsJSON)
 	if err != nil || tag.RowsAffected() == 0 {
+		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to update pull request")
+		return
+	}
+	if err := reconcilePullRequestAssignments(ctx, tx, projectID, prID, projectTeams, reviewers, reviewerTeams, actorID(c)); err != nil {
+		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to update reviewer assignments")
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to update pull request")
 		return
 	}
@@ -620,11 +693,16 @@ func (h *Handler) UpdatePullRequest(c *gin.Context) {
 				WHERE id=$1 AND status NOT IN ('done','closed','cancelled','verified','fixed')`, *pr.WorkItemID)
 		}
 	}
-	if reviewersChanged {
+	if reviewersChanged || teamsChanged {
 		h.recordAudit(c, projectID, audit.Entry{
 			Action: "pull_request.reviewers.assigned", TargetType: "pull_request", TargetID: prID.String(),
-			Result: "success", After: map[string]any{"requested_reviewers": reviewers},
+			Result: "success", After: map[string]any{
+				"requested_reviewers": reviewers, "requested_reviewer_teams": reviewerTeams,
+			},
 		})
+		h.recordActivity(ctx, projectID, actorID(c), "pull_request", &prID, "reviewers_assigned",
+			"Updated requested reviewers on PR #"+itoa(pr.Number),
+			map[string]any{"requested_reviewers": reviewers, "requested_reviewer_teams": reviewerTeams})
 	}
 	reviewStatus := pr.ReviewStatus
 	if recomputed, statusErr := recomputePullRequestReviewStatus(ctx, h.store.DB(), prID); statusErr == nil {

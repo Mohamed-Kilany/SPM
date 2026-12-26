@@ -353,6 +353,9 @@ const settingsForm = reactive<ProjectSettings>({
     require_linked_work_item: true,
     require_approved_review: false,
     require_passing_checks: true,
+    required_approvals: 1,
+    allow_self_approval: false,
+    require_codeowners: false,
   },
   board: {
     wip_limits: {},
@@ -369,7 +372,12 @@ function openSettings(): void {
   const settings = store.project?.settings
   if (settings) {
     Object.assign(settingsForm, {
-      merge_policy: { ...settings.merge_policy },
+      merge_policy: {
+        ...settings.merge_policy,
+        required_approvals: settings.merge_policy?.required_approvals ?? 1,
+        allow_self_approval: settings.merge_policy?.allow_self_approval ?? false,
+        require_codeowners: settings.merge_policy?.require_codeowners ?? false,
+      },
       board: {
         wip_limits: { ...(settings.board?.wip_limits ?? {}) },
         wip_hard_block: settings.board?.wip_hard_block ?? false,
@@ -1980,6 +1988,19 @@ async function addException(): Promise<void> {
             <label class="flex items-start gap-3 text-xs text-slate-600">
               <input v-model="settingsForm.merge_policy.require_passing_checks" type="checkbox" class="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
               <span><span class="font-semibold text-slate-800">Require passing CI.</span> A successful Gitea Actions run for the source branch is mandatory.</span>
+            </label>
+            <label class="flex items-start gap-3 text-xs text-slate-600">
+              <input v-model="settingsForm.merge_policy.require_codeowners" type="checkbox" class="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" data-testid="merge-policy-codeowners" />
+              <span><span class="font-semibold text-slate-800">Require CODEOWNERS approval.</span> Every changed path with a matching owner rule needs a current-head approval from that user or review team.</span>
+            </label>
+            <label class="flex items-start gap-3 text-xs text-slate-600">
+              <input v-model="settingsForm.merge_policy.allow_self_approval" type="checkbox" class="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
+              <span><span class="font-semibold text-slate-800">Allow self-approval.</span> Off by default so a pull request author cannot approve their own change.</span>
+            </label>
+            <label class="flex items-center gap-3 text-xs text-slate-600">
+              <span class="font-semibold text-slate-800">Required approvals</span>
+              <input v-model.number="settingsForm.merge_policy.required_approvals" type="number" min="0" max="20" class="field-input w-20 py-1 text-xs" aria-label="Required approvals" />
+              <span class="text-slate-500">Distinct non-author approvals on the current head.</span>
             </label>
           </div>
         </div>

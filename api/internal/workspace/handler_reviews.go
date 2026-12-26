@@ -223,37 +223,47 @@ func deriveReviewStatusFromReviews(reviews []PullRequestReview, authorID *uuid.U
 }
 
 type mergePolicyInput struct {
-	Policy               MergePolicy
-	AuthorID             *uuid.UUID
-	Author               string
-	HeadSHA              string
-	LinkedWorkItem       bool
-	Reviews              []PullRequestReview
-	RequiredChecksKnown  bool
-	RequiredContexts     []string
-	Checks               []PullRequestCheck
-	FallbackChecksPassed bool
+	Policy                MergePolicy
+	AuthorID              *uuid.UUID
+	Author                string
+	HeadSHA               string
+	LinkedWorkItem        bool
+	Reviews               []PullRequestReview
+	RequiredChecksKnown   bool
+	RequiredContexts      []string
+	Checks                []PullRequestCheck
+	FallbackChecksPassed  bool
+	CodeOwnersLoaded      bool
+	CodeOwnersSource      string
+	CodeOwnersError       string
+	CodeOwnerRequirements []CodeOwnerRequirement
+	CodeOwnerTeams        map[string][]string
 }
 
 func evaluatePullRequestMergeBox(input mergePolicyInput) PullRequestMergeBox {
 	policy := input.Policy
 	box := PullRequestMergeBox{
-		Reasons:            []string{},
-		RequiredApprovals:  effectiveRequiredApprovals(policy),
-		AllowSelfApproval:  policy.AllowSelfApproval,
-		Approvals:          []string{},
-		StaleApprovals:     []string{},
-		ChangesRequestedBy: []string{},
-		LinkedWorkItem:     input.LinkedWorkItem,
-		RequiredChecks:     []string{},
-		FailingChecks:      []string{},
-		PendingChecks:      []string{},
+		Reasons:                []string{},
+		RequiredApprovals:      effectiveRequiredApprovals(policy),
+		AllowSelfApproval:      policy.AllowSelfApproval,
+		Approvals:              []string{},
+		StaleApprovals:         []string{},
+		ChangesRequestedBy:     []string{},
+		LinkedWorkItem:         input.LinkedWorkItem,
+		RequiredChecks:         []string{},
+		FailingChecks:          []string{},
+		PendingChecks:          []string{},
+		RequireCodeOwners:      policy.RequireCodeOwners,
+		CodeOwnersLoaded:       input.CodeOwnersLoaded,
+		CodeOwnersSource:       input.CodeOwnersSource,
+		CodeOwnersRequirements: []CodeOwnerRequirement{},
 	}
 	reasons := []string{}
 	if policy.RequireLinkedWorkItem && !input.LinkedWorkItem {
 		reasons = append(reasons, "A linked work item is required")
 	}
 	selfApproved := []string{}
+	validApprovals := make([]PullRequestReview, 0)
 	for _, review := range latestDecisiveReviews(input.Reviews) {
 		state := strings.ToLower(strings.TrimSpace(review.State))
 		if state == reviewStateDismissed {
@@ -276,6 +286,7 @@ func evaluatePullRequestMergeBox(input mergePolicyInput) PullRequestMergeBox {
 			continue
 		}
 		box.Approvals = append(box.Approvals, reviewDisplayName(review))
+		validApprovals = append(validApprovals, review)
 	}
 	box.ApprovalCount = len(box.Approvals)
 	if len(box.ChangesRequestedBy) > 0 {
@@ -290,6 +301,39 @@ func evaluatePullRequestMergeBox(input mergePolicyInput) PullRequestMergeBox {
 		}
 		if len(selfApproved) > 0 && !policy.AllowSelfApproval {
 			reasons = append(reasons, "Self-approval by "+strings.Join(selfApproved, ", ")+" does not count")
+		}
+	}
+	if policy.RequireCodeOwners {
+		switch {
+		case !input.CodeOwnersLoaded:
+			reason := "CODEOWNERS could not be loaded to verify required code owner approvals"
+			if trimmed := strings.TrimSpace(input.CodeOwnersError); trimmed != "" {
+				reason += ": " + trimmed
+			}
+			reasons = append(reasons, reason)
+		case strings.TrimSpace(input.CodeOwnersError) != "":
+			reasons = append(reasons, "CODEOWNERS evaluation failed: "+strings.TrimSpace(input.CodeOwnersError))
+		default:
+			for _, requirement := range input.CodeOwnerRequirements {
+				computed := CodeOwnerRequirement{
+					Pattern:    requirement.Pattern,
+					Paths:      append([]string{}, requirement.Paths...),
+					Owners:     append([]string{}, requirement.Owners...),
+					ApprovedBy: []string{},
+				}
+				for _, review := range validApprovals {
+					if reviewMatchesCodeOwners(review, requirement.Owners, input.CodeOwnerTeams) {
+						computed.ApprovedBy = append(computed.ApprovedBy, reviewDisplayName(review))
+					}
+				}
+				computed.Satisfied = len(computed.ApprovedBy) > 0
+				box.CodeOwnersRequirements = append(box.CodeOwnersRequirements, computed)
+				if !computed.Satisfied {
+					reasons = append(reasons, fmt.Sprintf(
+						"Code owner approval from %s is required for %s",
+						strings.Join(computed.Owners, ", "), strings.Join(computed.Paths, ", ")))
+				}
+			}
 		}
 	}
 	if policy.RequirePassingChecks {
@@ -368,6 +412,14 @@ func (h *Handler) buildPullRequestMergeBox(ctx context.Context, projectID uuid.U
 		HeadSHA:        headSHA,
 		LinkedWorkItem: pr.WorkItemID != nil,
 		Reviews:        reviews,
+	}
+	if policy.RequireCodeOwners {
+		evaluation := h.loadCodeOwnersEvaluation(ctx, projectID, target, headSHA)
+		input.CodeOwnersLoaded = evaluation.Loaded
+		input.CodeOwnersSource = evaluation.Source
+		input.CodeOwnersError = evaluation.Error
+		input.CodeOwnerRequirements = evaluation.Requirements
+		input.CodeOwnerTeams = evaluation.Teams
 	}
 	if policy.RequirePassingChecks {
 		builds, err := h.loadPullRequestBuilds(ctx, projectID, target.RepositoryID, pr.ID, headSHA)
@@ -576,7 +628,23 @@ func syncProviderReviews(ctx context.Context, db *pgxpool.Pool, prID uuid.UUID, 
 // Review threads
 // ---------------------------------------------------------------------------
 
-func loadPullRequestReviewThreads(ctx context.Context, db *pgxpool.Pool, prID uuid.UUID) ([]PullRequestReviewThread, error) {
+func threadAnchorStale(commitSHA, headSHA string, resolved bool) bool {
+	if resolved {
+		return false
+	}
+	commitSHA = strings.TrimSpace(commitSHA)
+	headSHA = strings.TrimSpace(headSHA)
+	return commitSHA != "" && headSHA != "" && commitSHA != headSHA
+}
+
+func normalizeThreadSuggestion(raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "", nil
+	}
+	return sanitizeCommentBody(raw)
+}
+
+func loadPullRequestReviewThreads(ctx context.Context, db *pgxpool.Pool, prID uuid.UUID, headSHA string) ([]PullRequestReviewThread, error) {
 	rows, err := db.Query(ctx, `
 		SELECT t.id, t.pull_request_id, t.path, t.line, t.commit_sha, t.resolved,
 		       COALESCE(t.resolved_by::text, ''), t.resolved_at, COALESCE(t.created_by::text, ''),
@@ -601,6 +669,7 @@ func loadPullRequestReviewThreads(ctx context.Context, db *pgxpool.Pool, prID uu
 		}
 		thread.ResolvedBy = parseUUIDPtr(resolvedBy)
 		thread.CreatedBy = parseUUIDPtr(createdBy)
+		thread.Stale = threadAnchorStale(thread.CommitSHA, headSHA, thread.Resolved)
 		thread.Comments = []PullRequestReviewComment{}
 		index[thread.ID] = len(threads)
 		threads = append(threads, thread)
@@ -623,7 +692,7 @@ func loadPullRequestReviewThreads(ctx context.Context, db *pgxpool.Pool, prID uu
 func loadPullRequestReviewComments(ctx context.Context, db *pgxpool.Pool, prID uuid.UUID) ([]PullRequestReviewComment, error) {
 	rows, err := db.Query(ctx, `
 		SELECT c.id, c.thread_id, c.pull_request_id, COALESCE(c.review_id::text, ''),
-		       COALESCE(c.author_id::text, ''), c.author, c.author_name, c.body,
+		       COALESCE(c.author_id::text, ''), c.author, c.author_name, c.body, c.suggestion,
 		       c.created_at, c.updated_at
 		FROM pr_review_comments c
 		WHERE c.pull_request_id = $1
@@ -648,7 +717,7 @@ func scanPullRequestReviewComment(row rowScanner) (PullRequestReviewComment, err
 	var comment PullRequestReviewComment
 	var reviewID, authorID string
 	if err := row.Scan(&comment.ID, &comment.ThreadID, &comment.PullRequestID, &reviewID,
-		&authorID, &comment.Author, &comment.AuthorName, &comment.Body,
+		&authorID, &comment.Author, &comment.AuthorName, &comment.Body, &comment.Suggestion,
 		&comment.CreatedAt, &comment.UpdatedAt); err != nil {
 		return comment, err
 	}
@@ -657,7 +726,7 @@ func scanPullRequestReviewComment(row rowScanner) (PullRequestReviewComment, err
 	return comment, nil
 }
 
-func loadSingleReviewThread(ctx context.Context, db *pgxpool.Pool, prID, threadID uuid.UUID) (PullRequestReviewThread, error) {
+func loadSingleReviewThread(ctx context.Context, db *pgxpool.Pool, prID, threadID uuid.UUID, headSHA string) (PullRequestReviewThread, error) {
 	var thread PullRequestReviewThread
 	var resolvedBy, createdBy string
 	err := db.QueryRow(ctx, `
@@ -674,10 +743,11 @@ func loadSingleReviewThread(ctx context.Context, db *pgxpool.Pool, prID, threadI
 	}
 	thread.ResolvedBy = parseUUIDPtr(resolvedBy)
 	thread.CreatedBy = parseUUIDPtr(createdBy)
+	thread.Stale = threadAnchorStale(thread.CommitSHA, headSHA, thread.Resolved)
 	thread.Comments = []PullRequestReviewComment{}
 	rows, err := db.Query(ctx, `
 		SELECT c.id, c.thread_id, c.pull_request_id, COALESCE(c.review_id::text, ''),
-		       COALESCE(c.author_id::text, ''), c.author, c.author_name, c.body,
+		       COALESCE(c.author_id::text, ''), c.author, c.author_name, c.body, c.suggestion,
 		       c.created_at, c.updated_at
 		FROM pr_review_comments c
 		WHERE c.thread_id=$1 AND c.pull_request_id=$2
@@ -1002,10 +1072,11 @@ func (h *Handler) DismissPullRequestReview(c *gin.Context) {
 }
 
 type createReviewThreadRequest struct {
-	Path      string `json:"path"`
-	Line      int    `json:"line"`
-	CommitSHA string `json:"commit_sha"`
-	Body      string `json:"body"`
+	Path       string `json:"path"`
+	Line       int    `json:"line"`
+	CommitSHA  string `json:"commit_sha"`
+	Body       string `json:"body"`
+	Suggestion string `json:"suggestion"`
 }
 
 // CreatePullRequestReviewThread handles POST /projects/:id/pull-requests/:prId/threads.
@@ -1037,6 +1108,11 @@ func (h *Handler) CreatePullRequestReviewThread(c *gin.Context) {
 		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
 		return
 	}
+	suggestion, err := normalizeThreadSuggestion(req.Suggestion)
+	if err != nil {
+		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
+		return
+	}
 	ctx := c.Request.Context()
 	target, err := h.loadPullRequestTarget(ctx, projectID, prID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1056,9 +1132,10 @@ func (h *Handler) CreatePullRequestReviewThread(c *gin.Context) {
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to resolve reviewer identity")
 		return
 	}
+	headSHA := h.resolvePullRequestHeadSHA(ctx, target)
 	commit := strings.TrimSpace(req.CommitSHA)
 	if commit == "" {
-		commit = h.resolvePullRequestHeadSHA(ctx, target)
+		commit = headSHA
 	}
 	tx, err := h.store.DB().Begin(ctx)
 	if err != nil {
@@ -1068,7 +1145,9 @@ func (h *Handler) CreatePullRequestReviewThread(c *gin.Context) {
 	defer tx.Rollback(ctx)
 	thread := PullRequestReviewThread{
 		PullRequestID: prID, Path: path, Line: req.Line, CommitSHA: commit,
-		CreatedBy: &actor.ID, Comments: []PullRequestReviewComment{},
+		Stale:     threadAnchorStale(commit, headSHA, false),
+		CreatedBy: &actor.ID,
+		Comments:  []PullRequestReviewComment{},
 	}
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO pr_review_threads (pull_request_id, path, line, commit_sha, created_by)
@@ -1079,12 +1158,12 @@ func (h *Handler) CreatePullRequestReviewThread(c *gin.Context) {
 	}
 	comment := PullRequestReviewComment{
 		ThreadID: thread.ID, PullRequestID: prID, AuthorID: &actor.ID,
-		Author: actor.Username, AuthorName: displayActor(actor), Body: body,
+		Author: actor.Username, AuthorName: displayActor(actor), Body: body, Suggestion: suggestion,
 	}
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO pr_review_comments (thread_id, pull_request_id, author_id, author, author_name, body)
-		VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, created_at, updated_at`,
-		thread.ID, prID, actor.ID, actor.Username, comment.AuthorName, body).
+		INSERT INTO pr_review_comments (thread_id, pull_request_id, author_id, author, author_name, body, suggestion)
+		VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id, created_at, updated_at`,
+		thread.ID, prID, actor.ID, actor.Username, comment.AuthorName, body, suggestion).
 		Scan(&comment.ID, &comment.CreatedAt, &comment.UpdatedAt); err != nil {
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to create review comment")
 		return
@@ -1103,13 +1182,15 @@ func (h *Handler) CreatePullRequestReviewThread(c *gin.Context) {
 		After: map[string]any{
 			"pull_request_id": prID.String(), "path": path, "line": req.Line,
 			"commit_sha": commit, "comment_id": comment.ID.String(), "author": actor.Username,
+			"has_suggestion": suggestion != "",
 		},
 	})
 	c.JSON(http.StatusCreated, thread)
 }
 
 type addReviewCommentRequest struct {
-	Body string `json:"body"`
+	Body       string `json:"body"`
+	Suggestion string `json:"suggestion"`
 }
 
 // AddPullRequestReviewComment handles POST /projects/:id/pull-requests/:prId/threads/:threadId/comments.
@@ -1136,20 +1217,23 @@ func (h *Handler) AddPullRequestReviewComment(c *gin.Context) {
 		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
 		return
 	}
-	ctx := c.Request.Context()
-	var exists bool
-	if err := h.store.DB().QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM pr_review_threads t
-			JOIN pull_requests p ON p.id=t.pull_request_id
-			JOIN git_repositories r ON r.id=p.repository_id
-			WHERE t.id=$1 AND t.pull_request_id=$2 AND r.project_id=$3
-		)`, threadID, prID, projectID).Scan(&exists); err != nil {
-		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to verify review thread")
+	suggestion, err := normalizeThreadSuggestion(req.Suggestion)
+	if err != nil {
+		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
 		return
 	}
-	if !exists {
+	ctx := c.Request.Context()
+	var prNumber int
+	if err := h.store.DB().QueryRow(ctx, `
+		SELECT p.number FROM pr_review_threads t
+		JOIN pull_requests p ON p.id=t.pull_request_id
+		JOIN git_repositories r ON r.id=p.repository_id
+		WHERE t.id=$1 AND t.pull_request_id=$2 AND r.project_id=$3`,
+		threadID, prID, projectID).Scan(&prNumber); errors.Is(err, pgx.ErrNoRows) {
 		apiError(c, http.StatusNotFound, "NOT_FOUND", "Review thread not found")
+		return
+	} else if err != nil {
+		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to verify review thread")
 		return
 	}
 	actor, err := h.resolveActorProfile(ctx, c)
@@ -1163,24 +1247,27 @@ func (h *Handler) AddPullRequestReviewComment(c *gin.Context) {
 	}
 	comment := PullRequestReviewComment{
 		ThreadID: threadID, PullRequestID: prID, AuthorID: &actor.ID,
-		Author: actor.Username, AuthorName: displayActor(actor), Body: body,
+		Author: actor.Username, AuthorName: displayActor(actor), Body: body, Suggestion: suggestion,
 	}
 	if err := h.store.DB().QueryRow(ctx, `
-		INSERT INTO pr_review_comments (thread_id, pull_request_id, author_id, author, author_name, body)
-		VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, created_at, updated_at`,
-		threadID, prID, actor.ID, actor.Username, comment.AuthorName, body).
+		INSERT INTO pr_review_comments (thread_id, pull_request_id, author_id, author, author_name, body, suggestion)
+		VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id, created_at, updated_at`,
+		threadID, prID, actor.ID, actor.Username, comment.AuthorName, body, suggestion).
 		Scan(&comment.ID, &comment.CreatedAt, &comment.UpdatedAt); err != nil {
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to add review comment")
 		return
 	}
 	_, _ = h.store.DB().Exec(ctx, `UPDATE pr_review_threads SET updated_at=NOW() WHERE id=$1`, threadID)
 	h.recordActivity(ctx, projectID, actorID(c), "pull_request", &prID, "review_comment",
-		fmt.Sprintf("%s replied to a review thread on PR #%d", displayActor(actor), prID),
+		fmt.Sprintf("%s replied to a review thread on PR #%d", displayActor(actor), prNumber),
 		map[string]any{"thread_id": threadID, "comment_id": comment.ID})
 	h.recordAudit(c, projectID, audit.Entry{
 		Action: "pull_request.review_comment.created", TargetType: "pull_request_review_comment",
 		TargetID: comment.ID.String(), Result: "success",
-		After: map[string]any{"pull_request_id": prID.String(), "thread_id": threadID.String(), "author": actor.Username},
+		After: map[string]any{
+			"pull_request_id": prID.String(), "thread_id": threadID.String(), "author": actor.Username,
+			"has_suggestion": suggestion != "",
+		},
 	})
 	c.JSON(http.StatusCreated, comment)
 }
@@ -1209,18 +1296,23 @@ func (h *Handler) UpdatePullRequestReviewThread(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	var exists bool
+	target, err := h.loadPullRequestTarget(ctx, projectID, prID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		apiError(c, http.StatusNotFound, "NOT_FOUND", "Pull request not found")
+		return
+	}
+	if err != nil {
+		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load pull request")
+		return
+	}
+	var threadExists bool
 	if err := h.store.DB().QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM pr_review_threads t
-			JOIN pull_requests p ON p.id=t.pull_request_id
-			JOIN git_repositories r ON r.id=p.repository_id
-			WHERE t.id=$1 AND t.pull_request_id=$2 AND r.project_id=$3
-		)`, threadID, prID, projectID).Scan(&exists); err != nil {
+		SELECT EXISTS (SELECT 1 FROM pr_review_threads WHERE id=$1 AND pull_request_id=$2)`,
+		threadID, prID).Scan(&threadExists); err != nil {
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to verify review thread")
 		return
 	}
-	if !exists {
+	if !threadExists {
 		apiError(c, http.StatusNotFound, "NOT_FOUND", "Review thread not found")
 		return
 	}
@@ -1246,18 +1338,18 @@ func (h *Handler) UpdatePullRequestReviewThread(c *gin.Context) {
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to update review thread")
 		return
 	}
-	thread, err := loadSingleReviewThread(ctx, h.store.DB(), prID, threadID)
+	thread, err := loadSingleReviewThread(ctx, h.store.DB(), prID, threadID, h.resolvePullRequestHeadSHA(ctx, target))
 	if err != nil {
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load review thread")
 		return
 	}
 	action := "pull_request.review_thread.reopened"
 	activityAction := "review_thread_reopened"
-	summary := fmt.Sprintf("%s reopened a review thread", displayActor(actor))
+	summary := fmt.Sprintf("%s reopened a review thread on PR #%d", displayActor(actor), target.PullRequest.Number)
 	if *req.Resolved {
 		action = "pull_request.review_thread.resolved"
 		activityAction = "review_thread_resolved"
-		summary = fmt.Sprintf("%s resolved a review thread", displayActor(actor))
+		summary = fmt.Sprintf("%s resolved a review thread on PR #%d", displayActor(actor), target.PullRequest.Number)
 	}
 	h.recordActivity(ctx, projectID, actorID(c), "pull_request", &prID, activityAction, summary,
 		map[string]any{"thread_id": threadID, "resolved": *req.Resolved})

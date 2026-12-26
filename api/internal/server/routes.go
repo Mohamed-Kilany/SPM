@@ -210,6 +210,11 @@ func Register(r *gin.Engine, h Handlers) {
 		project(http.MethodGet, "/pull-requests/:prId/checks", auth.CapCodeRead, h.Workspace.GetPullRequestChecks)
 		project(http.MethodGet, "/pull-requests/:prId/checks/:jobId/logs", auth.CapCodeRead, h.Workspace.GetPullRequestJobLogs)
 		project(http.MethodGet, "/pull-requests/:prId/files", auth.CapCodeRead, h.Workspace.GetPullRequestFiles)
+		project(http.MethodGet, "/review-teams", auth.CapCodeRead, h.Workspace.ListReviewTeams)
+		project(http.MethodPost, "/review-teams", auth.CapMemberWrite, h.Workspace.CreateReviewTeam)
+		project(http.MethodPut, "/review-teams/:teamId", auth.CapMemberWrite, h.Workspace.UpdateReviewTeam)
+		project(http.MethodDelete, "/review-teams/:teamId", auth.CapMemberWrite, h.Workspace.DeleteReviewTeam)
+		project(http.MethodGet, "/review-queue", auth.CapCodeRead, h.Workspace.GetReviewQueue)
 
 		// Project settings and membership.
 		project(http.MethodPatch, "", auth.CapSettingsWrite, h.Workspace.UpdateProject)
@@ -333,6 +338,9 @@ func Register(r *gin.Engine, h Handlers) {
 		project(http.MethodPost, "/pull-requests/:prId/threads", auth.CapPRReview, h.Workspace.CreatePullRequestReviewThread)
 		project(http.MethodPost, "/pull-requests/:prId/threads/:threadId/comments", auth.CapPRReview, h.Workspace.AddPullRequestReviewComment)
 		project(http.MethodPatch, "/pull-requests/:prId/threads/:threadId", auth.CapPRReview, h.Workspace.UpdatePullRequestReviewThread)
+		project(http.MethodPost, "/pull-requests/:prId/reviewers", auth.CapPRReview, h.Workspace.AddPullRequestReviewers)
+		project(http.MethodDelete, "/pull-requests/:prId/reviewers/:login", auth.CapPRReview, h.Workspace.RemovePullRequestReviewer)
+		project(http.MethodDelete, "/pull-requests/:prId/reviewer-teams/:team", auth.CapPRReview, h.Workspace.RemovePullRequestReviewerTeam)
 		project(http.MethodPost, "/environments", auth.CapDeliveryDeploy, h.Workspace.CreateEnvironment)
 	}
 

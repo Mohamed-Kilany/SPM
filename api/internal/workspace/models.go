@@ -68,6 +68,9 @@ type MergePolicy struct {
 	// AllowSelfApproval opts a project out of the default anti-self-approval
 	// rule. It is false by default so an author never approves their own PR.
 	AllowSelfApproval bool `json:"allow_self_approval"`
+	// RequireCodeOwners requires a current-head approval from an owner matched
+	// by the repository's CODEOWNERS file for each changed path.
+	RequireCodeOwners bool `json:"require_codeowners"`
 }
 
 // BoardSettings carries the project board policy. WIP limits are keyed by the
@@ -537,36 +540,37 @@ type PullRequestLabel struct {
 // PullRequest is a reviewable code change. Provider projection fields are
 // read-only snapshots; mutations remain create/update/merge flows.
 type PullRequest struct {
-	ID                 uuid.UUID          `json:"id"`
-	RepositoryID       uuid.UUID          `json:"repository_id"`
-	WorkItemID         *uuid.UUID         `json:"work_item_id"`
-	Number             int                `json:"number"`
-	Title              string             `json:"title"`
-	Description        string             `json:"description"`
-	SourceBranchID     *uuid.UUID         `json:"source_branch_id"`
-	TargetBranch       string             `json:"target_branch"`
-	Author             string             `json:"author"`
-	AuthorID           *uuid.UUID         `json:"author_id"`
-	Status             string             `json:"status"`
-	ReviewStatus       string             `json:"review_status"`
-	MergeCommitSHA     string             `json:"merge_commit_sha"`
-	Labels             []PullRequestLabel `json:"labels"`
-	RequestedReviewers []string           `json:"requested_reviewers"`
-	HeadSHA            string             `json:"head_sha"`
-	BaseSHA            string             `json:"base_sha"`
-	SourceBranch       string             `json:"source_branch"`
-	HTMLURL            string             `json:"html_url"`
-	Additions          int                `json:"additions"`
-	Deletions          int                `json:"deletions"`
-	ChangedFiles       int                `json:"changed_files"`
-	CommentsCount      int                `json:"comments_count"`
-	Draft              bool               `json:"draft"`
-	Mergeable          bool               `json:"mergeable"`
-	ClosedAt           *time.Time         `json:"closed_at"`
-	MergedBy           string             `json:"merged_by"`
-	CreatedAt          time.Time          `json:"created_at"`
-	UpdatedAt          time.Time          `json:"updated_at"`
-	MergedAt           *time.Time         `json:"merged_at"`
+	ID                     uuid.UUID          `json:"id"`
+	RepositoryID           uuid.UUID          `json:"repository_id"`
+	WorkItemID             *uuid.UUID         `json:"work_item_id"`
+	Number                 int                `json:"number"`
+	Title                  string             `json:"title"`
+	Description            string             `json:"description"`
+	SourceBranchID         *uuid.UUID         `json:"source_branch_id"`
+	TargetBranch           string             `json:"target_branch"`
+	Author                 string             `json:"author"`
+	AuthorID               *uuid.UUID         `json:"author_id"`
+	Status                 string             `json:"status"`
+	ReviewStatus           string             `json:"review_status"`
+	MergeCommitSHA         string             `json:"merge_commit_sha"`
+	Labels                 []PullRequestLabel `json:"labels"`
+	RequestedReviewers     []string           `json:"requested_reviewers"`
+	RequestedReviewerTeams []string           `json:"requested_reviewer_teams"`
+	HeadSHA                string             `json:"head_sha"`
+	BaseSHA                string             `json:"base_sha"`
+	SourceBranch           string             `json:"source_branch"`
+	HTMLURL                string             `json:"html_url"`
+	Additions              int                `json:"additions"`
+	Deletions              int                `json:"deletions"`
+	ChangedFiles           int                `json:"changed_files"`
+	CommentsCount          int                `json:"comments_count"`
+	Draft                  bool               `json:"draft"`
+	Mergeable              bool               `json:"mergeable"`
+	ClosedAt               *time.Time         `json:"closed_at"`
+	MergedBy               string             `json:"merged_by"`
+	CreatedAt              time.Time          `json:"created_at"`
+	UpdatedAt              time.Time          `json:"updated_at"`
+	MergedAt               *time.Time         `json:"merged_at"`
 }
 
 // PullRequestReview is a first-class review decision tied to a reviewer and the
@@ -601,6 +605,7 @@ type PullRequestReviewComment struct {
 	Author        string     `json:"author"`
 	AuthorName    string     `json:"author_name"`
 	Body          string     `json:"body"`
+	Suggestion    string     `json:"suggestion"`
 	CreatedAt     time.Time  `json:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at"`
 }
@@ -613,6 +618,7 @@ type PullRequestReviewThread struct {
 	Line          int                        `json:"line"`
 	CommitSHA     string                     `json:"commit_sha"`
 	Resolved      bool                       `json:"resolved"`
+	Stale         bool                       `json:"stale"`
 	ResolvedBy    *uuid.UUID                 `json:"resolved_by"`
 	ResolvedAt    *time.Time                 `json:"resolved_at"`
 	CreatedBy     *uuid.UUID                 `json:"created_by"`
@@ -621,22 +627,72 @@ type PullRequestReviewThread struct {
 	Comments      []PullRequestReviewComment `json:"comments"`
 }
 
+// ReviewTeam is a project-scoped group of reviewers that can be requested as
+// a unit. Members are stored as usernames in API responses.
+type ReviewTeam struct {
+	ID          uuid.UUID  `json:"id"`
+	ProjectID   uuid.UUID  `json:"project_id"`
+	Name        string     `json:"name"`
+	Slug        string     `json:"slug"`
+	Description string     `json:"description"`
+	Members     []string   `json:"members"`
+	CreatedBy   *uuid.UUID `json:"created_by"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+}
+
+// PullRequestReviewAssignment is one requested reviewer, either an individual
+// login or a project review team.
+type PullRequestReviewAssignment struct {
+	ID            uuid.UUID  `json:"id"`
+	PullRequestID uuid.UUID  `json:"pull_request_id"`
+	ReviewerID    *uuid.UUID `json:"reviewer_id"`
+	Reviewer      string     `json:"reviewer"`
+	ReviewerName  string     `json:"reviewer_name"`
+	TeamID        *uuid.UUID `json:"team_id"`
+	TeamName      string     `json:"team_name"`
+	AssignedBy    *uuid.UUID `json:"assigned_by"`
+	CreatedAt     time.Time  `json:"created_at"`
+}
+
+// ReviewQueueItem is an open pull request assigned to the authenticated
+// reviewer directly or through a review team.
+type ReviewQueueItem struct {
+	PullRequest
+	MyReviewState string `json:"my_review_state"`
+	MyReviewStale bool   `json:"my_review_stale"`
+}
+
+// CodeOwnerRequirement is one applicable CODEOWNERS rule and the approval
+// evidence for the changed paths it matches.
+type CodeOwnerRequirement struct {
+	Pattern    string   `json:"pattern"`
+	Paths      []string `json:"paths"`
+	Owners     []string `json:"owners"`
+	ApprovedBy []string `json:"approved_by"`
+	Satisfied  bool     `json:"satisfied"`
+}
+
 // PullRequestMergeBox is the server-side merge policy evaluation. Reasons
 // lists every blocking condition so the UI can explain all of them.
 type PullRequestMergeBox struct {
-	Blocked             bool     `json:"blocked"`
-	Reasons             []string `json:"reasons"`
-	RequiredApprovals   int      `json:"required_approvals"`
-	AllowSelfApproval   bool     `json:"allow_self_approval"`
-	ApprovalCount       int      `json:"approval_count"`
-	Approvals           []string `json:"approvals"`
-	StaleApprovals      []string `json:"stale_approvals"`
-	ChangesRequestedBy  []string `json:"changes_requested_by"`
-	LinkedWorkItem      bool     `json:"linked_work_item"`
-	RequiredChecksKnown bool     `json:"required_checks_known"`
-	RequiredChecks      []string `json:"required_checks"`
-	FailingChecks       []string `json:"failing_checks"`
-	PendingChecks       []string `json:"pending_checks"`
+	Blocked                bool                   `json:"blocked"`
+	Reasons                []string               `json:"reasons"`
+	RequiredApprovals      int                    `json:"required_approvals"`
+	AllowSelfApproval      bool                   `json:"allow_self_approval"`
+	ApprovalCount          int                    `json:"approval_count"`
+	Approvals              []string               `json:"approvals"`
+	StaleApprovals         []string               `json:"stale_approvals"`
+	ChangesRequestedBy     []string               `json:"changes_requested_by"`
+	LinkedWorkItem         bool                   `json:"linked_work_item"`
+	RequiredChecksKnown    bool                   `json:"required_checks_known"`
+	RequiredChecks         []string               `json:"required_checks"`
+	FailingChecks          []string               `json:"failing_checks"`
+	PendingChecks          []string               `json:"pending_checks"`
+	RequireCodeOwners      bool                   `json:"require_codeowners"`
+	CodeOwnersLoaded       bool                   `json:"codeowners_loaded"`
+	CodeOwnersSource       string                 `json:"codeowners_source"`
+	CodeOwnersRequirements []CodeOwnerRequirement `json:"codeowners_requirements"`
 }
 
 // Build is a CI execution. Every field is projected from provider evidence;
