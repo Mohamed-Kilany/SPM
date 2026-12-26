@@ -241,6 +241,8 @@ func (h *Handler) upsertProviderPullRequest(ctx context.Context, projectID uuid.
 			merge_commit_sha=CASE WHEN EXCLUDED.merge_commit_sha<>'' THEN EXCLUDED.merge_commit_sha ELSE pull_requests.merge_commit_sha END,
 			merged_at=COALESCE(EXCLUDED.merged_at, pull_requests.merged_at),
 			labels=EXCLUDED.labels,
+			requested_reviewers=CASE WHEN pull_requests.requested_reviewers IS NULL OR pull_requests.requested_reviewers='[]'::jsonb THEN EXCLUDED.requested_reviewers ELSE pull_requests.requested_reviewers END,
+			requested_reviewer_teams=CASE WHEN pull_requests.requested_reviewer_teams IS NULL OR pull_requests.requested_reviewer_teams='[]'::jsonb THEN EXCLUDED.requested_reviewer_teams ELSE pull_requests.requested_reviewer_teams END,
 			head_sha=CASE WHEN EXCLUDED.head_sha<>'' THEN EXCLUDED.head_sha ELSE pull_requests.head_sha END,
 			base_sha=CASE WHEN EXCLUDED.base_sha<>'' THEN EXCLUDED.base_sha ELSE pull_requests.base_sha END,
 			source_branch=CASE WHEN EXCLUDED.source_branch<>'' THEN EXCLUDED.source_branch ELSE pull_requests.source_branch END,

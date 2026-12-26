@@ -839,7 +839,7 @@ func (h *Handler) seedPullRequestAssignmentsFromStored(ctx context.Context, proj
 			(pull_request_id, reviewer_id, reviewer, reviewer_name, assigned_by)
 		SELECT DISTINCT ON (lower(TRIM(item.login)))
 			p.id, u.id, TRIM(item.login),
-			COALESCE(NULLIF(u.display_name, ''), TRIM(item.login)), NULL
+			COALESCE(NULLIF(u.display_name, ''), TRIM(item.login)), NULL::uuid
 		FROM pull_requests p
 		JOIN git_repositories r ON r.id = p.repository_id AND r.project_id = $2
 		CROSS JOIN LATERAL jsonb_array_elements_text(
@@ -856,7 +856,7 @@ func (h *Handler) seedPullRequestAssignmentsFromStored(ctx context.Context, proj
 		INSERT INTO pr_review_assignments
 			(pull_request_id, team_id, team_name, assigned_by)
 		SELECT DISTINCT
-			p.id, t.id, COALESCE(t.name, TRIM(item.team)), NULL
+			p.id, t.id, COALESCE(t.name, TRIM(item.team)), NULL::uuid
 		FROM pull_requests p
 		JOIN git_repositories r ON r.id = p.repository_id AND r.project_id = $2
 		CROSS JOIN LATERAL jsonb_array_elements_text(

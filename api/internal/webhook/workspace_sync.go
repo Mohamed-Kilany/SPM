@@ -293,6 +293,8 @@ func syncPullRequest(ctx context.Context, db *pgxpool.Pool, eventsClient *events
 			merge_commit_sha=CASE WHEN EXCLUDED.merge_commit_sha<>'' THEN EXCLUDED.merge_commit_sha ELSE pull_requests.merge_commit_sha END,
 			merged_at=COALESCE(EXCLUDED.merged_at, pull_requests.merged_at),
 			labels=CASE WHEN $13::jsonb IS NULL THEN pull_requests.labels ELSE $13::jsonb END,
+			requested_reviewers=CASE WHEN pull_requests.requested_reviewers IS NULL OR pull_requests.requested_reviewers='[]'::jsonb THEN COALESCE($14::jsonb, pull_requests.requested_reviewers) ELSE pull_requests.requested_reviewers END,
+			requested_reviewer_teams=CASE WHEN pull_requests.requested_reviewer_teams IS NULL OR pull_requests.requested_reviewer_teams='[]'::jsonb THEN COALESCE($15::jsonb, pull_requests.requested_reviewer_teams) ELSE pull_requests.requested_reviewer_teams END,
 			head_sha=CASE WHEN EXCLUDED.head_sha<>'' THEN EXCLUDED.head_sha ELSE pull_requests.head_sha END,
 			base_sha=CASE WHEN EXCLUDED.base_sha<>'' THEN EXCLUDED.base_sha ELSE pull_requests.base_sha END,
 			source_branch=CASE WHEN EXCLUDED.source_branch<>'' THEN EXCLUDED.source_branch ELSE pull_requests.source_branch END,
@@ -352,7 +354,7 @@ func seedWebhookPullRequestAssignments(ctx context.Context, db *pgxpool.Pool, pr
 			(pull_request_id, reviewer_id, reviewer, reviewer_name, assigned_by)
 		SELECT DISTINCT ON (lower(TRIM(item.login)))
 			p.id, u.id, TRIM(item.login),
-			COALESCE(NULLIF(u.display_name, ''), TRIM(item.login)), NULL
+			COALESCE(NULLIF(u.display_name, ''), TRIM(item.login)), NULL::uuid
 		FROM pull_requests p
 		CROSS JOIN LATERAL jsonb_array_elements_text(
 			CASE WHEN jsonb_typeof(p.requested_reviewers) = 'array'
@@ -368,7 +370,7 @@ func seedWebhookPullRequestAssignments(ctx context.Context, db *pgxpool.Pool, pr
 		INSERT INTO pr_review_assignments
 			(pull_request_id, team_id, team_name, assigned_by)
 		SELECT DISTINCT
-			p.id, t.id, COALESCE(t.name, TRIM(item.team)), NULL
+			p.id, t.id, COALESCE(t.name, TRIM(item.team)), NULL::uuid
 		FROM pull_requests p
 		JOIN git_repositories r ON r.id = p.repository_id
 		CROSS JOIN LATERAL jsonb_array_elements_text(
