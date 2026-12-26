@@ -42,7 +42,7 @@ state is created or changed.
 | Board scrolling | 60 fps on a mid-range laptop | 1.5 s `requestAnimationFrame` loop; the headless floor is 50 fps to absorb CI scheduler noise. |
 | Layout shift while cards load | CLS < 0.1 | `layout-shift` entries after the board shell mounts. |
 | Memory after 10 minutes of SSE updates | bounded; no per-event growth | Accelerated soak of 60 full snapshot replacements; heap growth < 48 MB after forced GC. |
-| JavaScript bundle | 238,000 bytes gzip | `npm run bundle:check`. |
+| JavaScript bundle | 244,000 bytes gzip | `npm run bundle:check`. |
 | CSS bundle | 16,000 bytes gzip | `npm run bundle:check`. |
 | Largest chunk | 125,000 bytes gzip | `npm run bundle:check`. |
 
@@ -196,22 +196,25 @@ Current measured values on the reference branch:
 
 | Asset | Measured | Budget | Headroom |
 |---|---|---|---|
-| JavaScript, all chunks | 231.2 KiB (236,725 B) | 232.4 KiB (238,000 B) | 1.2 KiB |
-| CSS, all chunks | 12.5 KiB (12,756 B) | 15.6 KiB (16,000 B) | 3.2 KiB |
-| Largest chunk (`ProjectWorkspaceView`) | 112.5 KiB (115,209 B) | 122.1 KiB (125,000 B) | 9.6 KiB |
+| JavaScript, all chunks | 234.0 KiB (239,577 B) | 238.3 KiB (244,000 B) | 4.3 KiB |
+| CSS, all chunks | 12.5 KiB (12,779 B) | 15.6 KiB (16,000 B) | 3.1 KiB |
+| Largest chunk (`ProjectWorkspaceView`) | 112.9 KiB (115,583 B) | 122.1 KiB (125,000 B) | 9.2 KiB |
 
 The largest chunk is the workspace view, which contains the board, planning,
 test lab, delivery and reports tabs in one lazy route chunk. The pull request
 list/detail/checks/files and review view is a separate lazy chunk
-(`WorkspacePullRequests`, ~13.1 KiB gzip) loaded only when the Pull requests tab
+(`WorkspacePullRequests`, ~15.4 KiB gzip) loaded only when the Pull requests tab
 opens, and `ui/vite.config.ts` disables Vite's legacy modulepreload polyfill so
 the total JavaScript budget stays within the documented limit. `GOV-03` raised
 the JavaScript budget from 230,000 to 233,000 bytes to accommodate the review
 merge box, review actions and threaded comments in the already lazy PR chunk;
 `COD-07` adds a lazy code-search view (`WorkspaceCodeSearch`, ~4.6 KiB gzip)
 loaded only when the Search tab opens and raises the total budget from 233,000
-to 238,000 bytes. Splitting the remaining workspace tabs is a future option if
-the budget tightens; the board itself is not a separate route.
+to 238,000 bytes. `COD-04` adds the review queue, review-team management,
+reviewer assignment, suggestions, stale thread anchors and CODEOWNERS evidence
+to the lazy PR chunk and the delivery policy modal, raising the total budget
+from 238,000 to 244,000 bytes. Splitting the remaining workspace tabs is a
+future option if the budget tightens; the board itself is not a separate route.
 
 Run the analysis locally with:
 

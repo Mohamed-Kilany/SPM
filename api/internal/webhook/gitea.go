@@ -289,6 +289,12 @@ type PullRequestPayload struct {
 		RequestedReviewers []struct {
 			Login string `json:"login"`
 		} `json:"requested_reviewers"`
+		RequestedReviewerTeams []struct {
+			Name string `json:"name"`
+		} `json:"requested_reviewers_teams"`
+		RequestedReviewerTeamsAlt []struct {
+			Name string `json:"name"`
+		} `json:"requested_reviewer_teams"`
 		CreatedAt    time.Time  `json:"created_at"`
 		UpdatedAt    time.Time  `json:"updated_at"`
 		MergedAt     time.Time  `json:"merged_at"`
@@ -349,12 +355,35 @@ func pullRequestSyncInput(payload PullRequestPayload, updatedAt time.Time) prSyn
 	}
 	if payload.PullRequest.RequestedReviewers != nil {
 		reviewers := make([]string, 0, len(payload.PullRequest.RequestedReviewers))
+		seen := map[string]bool{}
 		for _, reviewer := range payload.PullRequest.RequestedReviewers {
-			if login := strings.TrimSpace(reviewer.Login); login != "" {
-				reviewers = append(reviewers, login)
+			login := strings.TrimSpace(reviewer.Login)
+			if login == "" || seen[strings.ToLower(login)] {
+				continue
 			}
+			seen[strings.ToLower(login)] = true
+			reviewers = append(reviewers, login)
 		}
 		in.RequestedReviewersJSON, _ = json.Marshal(reviewers)
+	}
+	teamEntries := append(
+		append([]struct {
+			Name string `json:"name"`
+		}{}, payload.PullRequest.RequestedReviewerTeams...),
+		payload.PullRequest.RequestedReviewerTeamsAlt...,
+	)
+	if payload.PullRequest.RequestedReviewerTeams != nil || payload.PullRequest.RequestedReviewerTeamsAlt != nil {
+		teams := make([]string, 0, len(teamEntries))
+		seen := map[string]bool{}
+		for _, team := range teamEntries {
+			name := strings.TrimSpace(team.Name)
+			if name == "" || seen[strings.ToLower(name)] {
+				continue
+			}
+			seen[strings.ToLower(name)] = true
+			teams = append(teams, name)
+		}
+		in.RequestedReviewerTeamsJSON, _ = json.Marshal(teams)
 	}
 	if payload.PullRequest.MergedBy != nil {
 		in.MergedBy = strings.TrimSpace(payload.PullRequest.MergedBy.Login)

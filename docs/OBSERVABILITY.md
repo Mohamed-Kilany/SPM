@@ -203,8 +203,10 @@ and the outcome mapping are in
 `result="rejected"` covers self-approval denials, duplicate approvals and
 unauthorized dismissals; the API still records the audit event. Latency buckets
 span one minute to seven days. Review labels are bounded enumerations; reviewer,
-project and PR identifiers are never used as labels. See
-[`CODE-REVIEW.md`](CODE-REVIEW.md).
+project and PR identifiers are never used as labels. Reviewer assignment,
+review-team CRUD, the review queue and CODEOWNERS gate reasons are observable
+through audit/activity events and merge-box responses and add no new metric
+labels. See [`CODE-REVIEW.md`](CODE-REVIEW.md).
 
 ```promql
 # Review rejection rate

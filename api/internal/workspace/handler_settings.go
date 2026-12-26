@@ -74,6 +74,7 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 			"require_passing_checks":   req.MergePolicy.RequirePassingChecks,
 			"required_approvals":       req.MergePolicy.RequiredApprovals,
 			"allow_self_approval":      req.MergePolicy.AllowSelfApproval,
+			"require_codeowners":       req.MergePolicy.RequireCodeOwners,
 			"wip_limits":               len(req.Board.WIPLimits),
 			"wip_hard_block":           req.Board.WIPHardBlock,
 		})

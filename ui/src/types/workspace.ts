@@ -22,6 +22,9 @@ export interface MergePolicy {
   require_linked_work_item: boolean
   require_approved_review: boolean
   require_passing_checks: boolean
+  required_approvals: number
+  allow_self_approval: boolean
+  require_codeowners: boolean
 }
 
 // WIP limits are keyed by board column: backlog, ready, in_progress, review,
@@ -853,6 +856,7 @@ export interface PullRequest {
   merge_commit_sha: string
   labels?: PullRequestLabel[]
   requested_reviewers?: string[]
+  requested_reviewer_teams?: string[]
   head_sha?: string
   base_sha?: string
   source_branch?: string
@@ -947,6 +951,7 @@ export interface PullRequestReviewComment {
   author: string
   author_name: string
   body: string
+  suggestion?: string
   created_at: string
   updated_at: string
 }
@@ -958,12 +963,77 @@ export interface PullRequestReviewThread {
   line: number
   commit_sha: string
   resolved: boolean
+  stale?: boolean
   resolved_by?: string | null
   resolved_at?: string | null
   created_by?: string | null
   created_at: string
   updated_at: string
   comments: PullRequestReviewComment[]
+}
+
+export interface ReviewTeam {
+  id: string
+  project_id: string
+  name: string
+  slug: string
+  description: string
+  members: string[]
+  created_by?: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface ReviewTeamInput {
+  name: string
+  slug?: string
+  description?: string
+  members?: string[]
+}
+
+export interface ReviewTeamListResponse {
+  teams: ReviewTeam[]
+  count: number
+}
+
+export interface PullRequestReviewAssignment {
+  id: string
+  pull_request_id: string
+  reviewer_id?: string | null
+  reviewer: string
+  reviewer_name: string
+  team_id?: string | null
+  team_name: string
+  assigned_by?: string | null
+  created_at: string
+}
+
+export interface ReviewQueueItem extends PullRequest {
+  my_review_state: string
+  my_review_stale: boolean
+}
+
+export interface ReviewQueueResponse {
+  items: ReviewQueueItem[]
+  count: number
+}
+
+export interface ReviewerAssignmentInput {
+  reviewers?: string[]
+  teams?: string[]
+}
+
+export interface ReviewerAssignmentResponse {
+  pull_request: PullRequest
+  assignments: PullRequestReviewAssignment[]
+}
+
+export interface CodeOwnerRequirement {
+  pattern: string
+  paths: string[]
+  owners: string[]
+  approved_by: string[]
+  satisfied: boolean
 }
 
 export interface PullRequestMergeBox {
@@ -980,6 +1050,10 @@ export interface PullRequestMergeBox {
   required_checks: string[]
   failing_checks: string[]
   pending_checks: string[]
+  require_codeowners?: boolean
+  codeowners_loaded?: boolean
+  codeowners_source?: string
+  codeowners_requirements?: CodeOwnerRequirement[]
 }
 
 export interface PullRequestDetailResponse {

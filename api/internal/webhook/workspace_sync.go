@@ -163,32 +163,33 @@ type prSyncLabel struct {
 }
 
 type prSyncInput struct {
-	Number                 int
-	Title                  string
-	Description            string
-	Branch                 string
-	TargetBranch           string
-	Author                 string
-	State                  string
-	Merged                 bool
-	MergeSHA               string
-	HeadSHA                string
-	BaseSHA                string
-	HTMLURL                string
-	ReviewStatus           string
-	LabelsJSON             []byte
-	RequestedReviewersJSON []byte
-	Additions              *int
-	Deletions              *int
-	ChangedFiles           *int
-	Comments               *int
-	Draft                  *bool
-	Mergeable              *bool
-	ClosedAt               *time.Time
-	MergedAt               *time.Time
-	MergedBy               string
-	CreatedAt              time.Time
-	UpdatedAt              time.Time
+	Number                     int
+	Title                      string
+	Description                string
+	Branch                     string
+	TargetBranch               string
+	Author                     string
+	State                      string
+	Merged                     bool
+	MergeSHA                   string
+	HeadSHA                    string
+	BaseSHA                    string
+	HTMLURL                    string
+	ReviewStatus               string
+	LabelsJSON                 []byte
+	RequestedReviewersJSON     []byte
+	RequestedReviewerTeamsJSON []byte
+	Additions                  *int
+	Deletions                  *int
+	ChangedFiles               *int
+	Comments                   *int
+	Draft                      *bool
+	Mergeable                  *bool
+	ClosedAt                   *time.Time
+	MergedAt                   *time.Time
+	MergedBy                   string
+	CreatedAt                  time.Time
+	UpdatedAt                  time.Time
 }
 
 func pullRequestProjectionStatus(state string, merged bool, draft *bool) string {
@@ -260,20 +261,25 @@ func syncPullRequest(ctx context.Context, db *pgxpool.Pool, eventsClient *events
 	if in.RequestedReviewersJSON != nil {
 		reviewersArg = in.RequestedReviewersJSON
 	}
+	var reviewerTeamsArg interface{}
+	if in.RequestedReviewerTeamsJSON != nil {
+		reviewerTeamsArg = in.RequestedReviewerTeamsJSON
+	}
 	err := db.QueryRow(ctx, `
 		INSERT INTO pull_requests (repository_id, work_item_id, number, title, description, source_branch_id,
 			target_branch, author, author_id, status, review_status, merge_commit_sha, merged_at,
-			labels, requested_reviewers, head_sha, base_sha, source_branch, html_url,
+			labels, requested_reviewers, requested_reviewer_teams, head_sha, base_sha, source_branch, html_url,
 			additions, deletions, changed_files, comments_count, draft, mergeable,
 			closed_at, merged_by, created_at, updated_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,
 			(SELECT id FROM users WHERE lower(username)=lower($8::varchar) LIMIT 1),
 			$9,$10,$11,$12,
 			COALESCE($13::jsonb, '[]'::jsonb), COALESCE($14::jsonb, '[]'::jsonb),
-			$15,$16,$17,$18,
-			COALESCE($19::int, 0), COALESCE($20::int, 0), COALESCE($21::int, 0), COALESCE($22::int, 0),
-			COALESCE($23::bool, FALSE), COALESCE($24::bool, FALSE),
-			$25, COALESCE($26, ''), $27, $28)
+			COALESCE($15::jsonb, '[]'::jsonb),
+			$16,$17,$18,$19,
+			COALESCE($20::int, 0), COALESCE($21::int, 0), COALESCE($22::int, 0), COALESCE($23::int, 0),
+			COALESCE($24::bool, FALSE), COALESCE($25::bool, FALSE),
+			$26, COALESCE($27, ''), $28, $29)
 		ON CONFLICT (repository_id, number) DO UPDATE SET
 			work_item_id=COALESCE(EXCLUDED.work_item_id, pull_requests.work_item_id),
 			title=CASE WHEN EXCLUDED.title<>'' THEN EXCLUDED.title ELSE pull_requests.title END,
@@ -287,27 +293,29 @@ func syncPullRequest(ctx context.Context, db *pgxpool.Pool, eventsClient *events
 			merge_commit_sha=CASE WHEN EXCLUDED.merge_commit_sha<>'' THEN EXCLUDED.merge_commit_sha ELSE pull_requests.merge_commit_sha END,
 			merged_at=COALESCE(EXCLUDED.merged_at, pull_requests.merged_at),
 			labels=CASE WHEN $13::jsonb IS NULL THEN pull_requests.labels ELSE $13::jsonb END,
-			requested_reviewers=CASE WHEN $14::jsonb IS NULL THEN pull_requests.requested_reviewers ELSE $14::jsonb END,
 			head_sha=CASE WHEN EXCLUDED.head_sha<>'' THEN EXCLUDED.head_sha ELSE pull_requests.head_sha END,
 			base_sha=CASE WHEN EXCLUDED.base_sha<>'' THEN EXCLUDED.base_sha ELSE pull_requests.base_sha END,
 			source_branch=CASE WHEN EXCLUDED.source_branch<>'' THEN EXCLUDED.source_branch ELSE pull_requests.source_branch END,
 			html_url=CASE WHEN EXCLUDED.html_url<>'' THEN EXCLUDED.html_url ELSE pull_requests.html_url END,
-			additions=COALESCE($19::int, pull_requests.additions),
-			deletions=COALESCE($20::int, pull_requests.deletions),
-			changed_files=COALESCE($21::int, pull_requests.changed_files),
-			comments_count=COALESCE($22::int, pull_requests.comments_count),
-			draft=COALESCE($23::bool, pull_requests.draft),
-			mergeable=COALESCE($24::bool, pull_requests.mergeable),
+			additions=COALESCE($20::int, pull_requests.additions),
+			deletions=COALESCE($21::int, pull_requests.deletions),
+			changed_files=COALESCE($22::int, pull_requests.changed_files),
+			comments_count=COALESCE($23::int, pull_requests.comments_count),
+			draft=COALESCE($24::bool, pull_requests.draft),
+			mergeable=COALESCE($25::bool, pull_requests.mergeable),
 			closed_at=COALESCE(EXCLUDED.closed_at, pull_requests.closed_at),
 			merged_by=CASE WHEN EXCLUDED.merged_by<>'' THEN EXCLUDED.merged_by ELSE pull_requests.merged_by END,
 			updated_at=GREATEST(pull_requests.updated_at, EXCLUDED.updated_at)
 		RETURNING id`,
 		repo.RepositoryID, linked, in.Number, in.Title, in.Description, nullUUID(branchID),
 		in.TargetBranch, in.Author, status, review, in.MergeSHA, mergedAt,
-		labelsArg, reviewersArg, in.HeadSHA, in.BaseSHA, in.Branch, in.HTMLURL,
+		labelsArg, reviewersArg, reviewerTeamsArg, in.HeadSHA, in.BaseSHA, in.Branch, in.HTMLURL,
 		in.Additions, in.Deletions, in.ChangedFiles, in.Comments,
 		in.Draft, in.Mergeable, in.ClosedAt, in.MergedBy, createdAt.UTC(), updatedAt.UTC()).Scan(&prID)
 	if err != nil {
+		return uuid.Nil, err
+	}
+	if err := seedWebhookPullRequestAssignments(ctx, db, prID); err != nil {
 		return uuid.Nil, err
 	}
 	_, _ = db.Exec(ctx, `
@@ -336,6 +344,50 @@ func syncPullRequest(ctx context.Context, db *pgxpool.Pool, eventsClient *events
 			"work_item_id": linked, "merge_commit_sha": in.MergeSHA,
 		})
 	return prID, nil
+}
+
+func seedWebhookPullRequestAssignments(ctx context.Context, db *pgxpool.Pool, prID uuid.UUID) error {
+	if _, err := db.Exec(ctx, `
+		INSERT INTO pr_review_assignments
+			(pull_request_id, reviewer_id, reviewer, reviewer_name, assigned_by)
+		SELECT DISTINCT ON (lower(TRIM(item.login)))
+			p.id, u.id, TRIM(item.login),
+			COALESCE(NULLIF(u.display_name, ''), TRIM(item.login)), NULL
+		FROM pull_requests p
+		CROSS JOIN LATERAL jsonb_array_elements_text(
+			CASE WHEN jsonb_typeof(p.requested_reviewers) = 'array'
+			     THEN p.requested_reviewers ELSE '[]'::jsonb END
+		) AS item(login)
+		LEFT JOIN users u ON lower(u.username) = lower(TRIM(item.login))
+		WHERE p.id = $1 AND TRIM(item.login) <> ''
+		ORDER BY lower(TRIM(item.login))
+		ON CONFLICT DO NOTHING`, prID); err != nil {
+		return err
+	}
+	if _, err := db.Exec(ctx, `
+		INSERT INTO pr_review_assignments
+			(pull_request_id, team_id, team_name, assigned_by)
+		SELECT DISTINCT
+			p.id, t.id, COALESCE(t.name, TRIM(item.team)), NULL
+		FROM pull_requests p
+		JOIN git_repositories r ON r.id = p.repository_id
+		CROSS JOIN LATERAL jsonb_array_elements_text(
+			CASE WHEN jsonb_typeof(p.requested_reviewer_teams) = 'array'
+			     THEN p.requested_reviewer_teams ELSE '[]'::jsonb END
+		) AS item(team)
+		LEFT JOIN review_teams t
+			ON t.project_id = r.project_id
+			AND (
+				lower(t.slug) = lower(TRIM(item.team))
+				OR lower(t.name) = lower(TRIM(item.team))
+				OR lower(t.slug) = lower(regexp_replace(TRIM(item.team), '^.*/', ''))
+				OR lower(t.name) = lower(regexp_replace(TRIM(item.team), '^.*/', ''))
+			)
+		WHERE p.id = $1 AND TRIM(item.team) <> ''
+		ON CONFLICT DO NOTHING`, prID); err != nil {
+		return err
+	}
+	return nil
 }
 
 type providerReviewInput struct {

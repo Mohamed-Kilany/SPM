@@ -172,6 +172,7 @@ func TestPullRequestSyncInputCarriesProjection(t *testing.T) {
 			"html_url":"https://gitea.example/spm/atlas/pulls/7",
 			"labels":[{"id":3,"name":"bug","color":"ff0000","description":"defect"}],
 			"requested_reviewers":[{"login":"grace"},{"login":" "},{"login":"linus"}],
+			"requested_reviewers_teams":[{"name":"platform"},{"name":" "},{"name":"Platform"}],
 			"head":{"ref":"feature/ATL-7-checks","sha":"head123"},
 			"base":{"ref":"main","sha":"base123"},
 			"created_at":"2026-12-01T10:00:00Z","closed_at":"2026-12-02T11:30:00Z",
@@ -213,6 +214,11 @@ func TestPullRequestSyncInputCarriesProjection(t *testing.T) {
 	if err := json.Unmarshal(in.RequestedReviewersJSON, &reviewers); err != nil ||
 		len(reviewers) != 2 || reviewers[0] != "grace" || reviewers[1] != "linus" {
 		t.Fatalf("reviewers = %s (%v)", in.RequestedReviewersJSON, err)
+	}
+	var teams []string
+	if err := json.Unmarshal(in.RequestedReviewerTeamsJSON, &teams); err != nil ||
+		len(teams) != 1 || teams[0] != "platform" {
+		t.Fatalf("reviewer teams = %s (%v)", in.RequestedReviewerTeamsJSON, err)
 	}
 }
 

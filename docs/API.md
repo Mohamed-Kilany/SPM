@@ -13,7 +13,7 @@ inventory, not hand-maintained.
 | Generator and drift check | `api/cmd/openapi` |
 
 `TestRoutesMatchRegistration` proves the metadata table and the real Gin engine serve the same
-170 method/path pairs. `TestOpenAPIContractMatchesRouter` proves the document and the metadata
+178 method/path pairs. `TestOpenAPIContractMatchesRouter` proves the document and the metadata
 describe the same operations in both directions. `TestUIClientPathsExist` proves every API path
 used by `ui/src/api/client.ts` is documented.
 
@@ -146,8 +146,9 @@ and retry; it never silently overwrites.
 Pull request list filters, detail timeline, checks/status mapping, job-log
 proxying and changed-file diff endpoints are described in
 [`PR-CHECKS.md`](PR-CHECKS.md). Reviewer identity, commit-bound approvals,
-review threads, dismissal, merge-box policy evaluation and the review
-audit/telemetry contract are described in [`CODE-REVIEW.md`](CODE-REVIEW.md).
+review threads, reviewer teams/assignments and the review queue, suggestions,
+stale anchors, dismissal, CODEOWNERS-gated merge-box policy evaluation and the
+review audit/telemetry contract are described in [`CODE-REVIEW.md`](CODE-REVIEW.md).
 
 Code search endpoints (`GET /api/v1/projects/{id}/code-search`,
 `GET /api/v1/projects/{id}/repositories/{repoId}/code-search` and the audited

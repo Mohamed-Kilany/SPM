@@ -140,6 +140,11 @@ func Routes() []Route {
 		p(http.MethodGet, "/api/v1/projects/:id/pull-requests/:prId/checks", auth.CapCodeRead),
 		p(http.MethodGet, "/api/v1/projects/:id/pull-requests/:prId/checks/:jobId/logs", auth.CapCodeRead),
 		p(http.MethodGet, "/api/v1/projects/:id/pull-requests/:prId/files", auth.CapCodeRead),
+		p(http.MethodGet, "/api/v1/projects/:id/review-teams", auth.CapCodeRead),
+		p(http.MethodPost, "/api/v1/projects/:id/review-teams", auth.CapMemberWrite),
+		p(http.MethodPut, "/api/v1/projects/:id/review-teams/:teamId", auth.CapMemberWrite),
+		p(http.MethodDelete, "/api/v1/projects/:id/review-teams/:teamId", auth.CapMemberWrite),
+		p(http.MethodGet, "/api/v1/projects/:id/review-queue", auth.CapCodeRead),
 		p(http.MethodPost, "/api/v1/projects/:id/repositories", auth.CapCodeWrite),
 		p(http.MethodPost, "/api/v1/projects/:id/repositories/:repoId/provision", auth.CapCodeWrite),
 		p(http.MethodPost, "/api/v1/projects/:id/repositories/:repoId/sync", auth.CapCodeWrite),
@@ -154,6 +159,9 @@ func Routes() []Route {
 		p(http.MethodPost, "/api/v1/projects/:id/pull-requests/:prId/threads", auth.CapPRReview),
 		p(http.MethodPost, "/api/v1/projects/:id/pull-requests/:prId/threads/:threadId/comments", auth.CapPRReview),
 		p(http.MethodPatch, "/api/v1/projects/:id/pull-requests/:prId/threads/:threadId", auth.CapPRReview),
+		p(http.MethodPost, "/api/v1/projects/:id/pull-requests/:prId/reviewers", auth.CapPRReview),
+		p(http.MethodDelete, "/api/v1/projects/:id/pull-requests/:prId/reviewers/:login", auth.CapPRReview),
+		p(http.MethodDelete, "/api/v1/projects/:id/pull-requests/:prId/reviewer-teams/:team", auth.CapPRReview),
 
 		// Tickets.
 		p(http.MethodPost, "/api/v1/projects/:id/tickets", auth.CapWorkItemWrite),

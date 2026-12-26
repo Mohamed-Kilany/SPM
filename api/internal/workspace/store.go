@@ -719,6 +719,7 @@ func (s *Store) loadGit(ctx context.Context, projectID uuid.UUID, w *Workspace) 
 		       COALESCE(p.description, ''), COALESCE(p.source_branch_id::text, ''), p.target_branch,
 		       COALESCE(p.author, ''), p.status, p.review_status, COALESCE(p.merge_commit_sha, ''),
 		       COALESCE(p.labels, '[]'::jsonb), COALESCE(p.requested_reviewers, '[]'::jsonb),
+		       COALESCE(p.requested_reviewer_teams, '[]'::jsonb),
 		       COALESCE(p.head_sha, ''), COALESCE(p.base_sha, ''), COALESCE(p.source_branch, ''),
 		       COALESCE(p.html_url, ''), p.additions, p.deletions, p.changed_files, p.comments_count,
 		       p.draft, p.mergeable, p.closed_at, COALESCE(p.merged_by, ''),
@@ -734,10 +735,10 @@ func (s *Store) loadGit(ctx context.Context, projectID uuid.UUID, w *Workspace) 
 	for prRows.Next() {
 		var pr PullRequest
 		var item, source string
-		var labels, reviewers []byte
+		var labels, reviewers, reviewerTeams []byte
 		if err := prRows.Scan(&pr.ID, &pr.RepositoryID, &item, &pr.Number, &pr.Title, &pr.Description,
 			&source, &pr.TargetBranch, &pr.Author, &pr.Status, &pr.ReviewStatus, &pr.MergeCommitSHA,
-			&labels, &reviewers, &pr.HeadSHA, &pr.BaseSHA, &pr.SourceBranch, &pr.HTMLURL,
+			&labels, &reviewers, &reviewerTeams, &pr.HeadSHA, &pr.BaseSHA, &pr.SourceBranch, &pr.HTMLURL,
 			&pr.Additions, &pr.Deletions, &pr.ChangedFiles, &pr.CommentsCount, &pr.Draft,
 			&pr.Mergeable, &pr.ClosedAt, &pr.MergedBy,
 			&pr.CreatedAt, &pr.UpdatedAt, &pr.MergedAt); err != nil {
@@ -754,6 +755,11 @@ func (s *Store) loadGit(ctx context.Context, projectID uuid.UUID, w *Workspace) 
 		_ = json.Unmarshal(reviewers, &pr.RequestedReviewers)
 		if pr.RequestedReviewers == nil {
 			pr.RequestedReviewers = []string{}
+		}
+		pr.RequestedReviewerTeams = []string{}
+		_ = json.Unmarshal(reviewerTeams, &pr.RequestedReviewerTeams)
+		if pr.RequestedReviewerTeams == nil {
+			pr.RequestedReviewerTeams = []string{}
 		}
 		w.PullRequests = append(w.PullRequests, pr)
 	}

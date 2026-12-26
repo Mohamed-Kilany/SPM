@@ -33,6 +33,7 @@ const pullRequestSelectColumns = `
 	COALESCE(p.description, ''), COALESCE(p.source_branch_id::text, ''), COALESCE(NULLIF(p.target_branch, ''), 'main'),
 	COALESCE(p.author, ''), COALESCE(p.author_id::text, ''), p.status, p.review_status, COALESCE(p.merge_commit_sha, ''),
 	COALESCE(p.labels, '[]'::jsonb), COALESCE(p.requested_reviewers, '[]'::jsonb),
+	COALESCE(p.requested_reviewer_teams, '[]'::jsonb),
 	COALESCE(p.head_sha, ''), COALESCE(p.base_sha, ''), COALESCE(p.source_branch, ''),
 	COALESCE(p.html_url, ''), p.additions, p.deletions, p.changed_files, p.comments_count,
 	p.draft, p.mergeable, p.closed_at, COALESCE(p.merged_by, ''),
@@ -41,10 +42,10 @@ const pullRequestSelectColumns = `
 func scanPullRequestRow(row rowScanner) (PullRequest, error) {
 	var pr PullRequest
 	var item, source, authorID string
-	var labels, reviewers []byte
+	var labels, reviewers, reviewerTeams []byte
 	if err := row.Scan(&pr.ID, &pr.RepositoryID, &item, &pr.Number, &pr.Title, &pr.Description,
 		&source, &pr.TargetBranch, &pr.Author, &authorID, &pr.Status, &pr.ReviewStatus, &pr.MergeCommitSHA,
-		&labels, &reviewers, &pr.HeadSHA, &pr.BaseSHA, &pr.SourceBranch, &pr.HTMLURL,
+		&labels, &reviewers, &reviewerTeams, &pr.HeadSHA, &pr.BaseSHA, &pr.SourceBranch, &pr.HTMLURL,
 		&pr.Additions, &pr.Deletions, &pr.ChangedFiles, &pr.CommentsCount, &pr.Draft,
 		&pr.Mergeable, &pr.ClosedAt, &pr.MergedBy, &pr.CreatedAt, &pr.UpdatedAt, &pr.MergedAt); err != nil {
 		return pr, err
@@ -65,6 +66,13 @@ func scanPullRequestRow(row rowScanner) (PullRequest, error) {
 	}
 	if pr.RequestedReviewers == nil {
 		pr.RequestedReviewers = []string{}
+	}
+	pr.RequestedReviewerTeams = []string{}
+	if len(reviewerTeams) > 0 {
+		_ = json.Unmarshal(reviewerTeams, &pr.RequestedReviewerTeams)
+	}
+	if pr.RequestedReviewerTeams == nil {
+		pr.RequestedReviewerTeams = []string{}
 	}
 	return pr, nil
 }
@@ -148,11 +156,13 @@ func inferPullRequestWorkItem(ctx context.Context, db interface {
 }
 
 type providerPullRequestProjection struct {
-	ID             uuid.UUID
-	WorkItemID     *uuid.UUID
-	SourceBranchID *uuid.UUID
-	AuthorID       *uuid.UUID
-	ReviewStatus   string
+	ID                     uuid.UUID
+	WorkItemID             *uuid.UUID
+	SourceBranchID         *uuid.UUID
+	AuthorID               *uuid.UUID
+	ReviewStatus           string
+	RequestedReviewers     []string
+	RequestedReviewerTeams []string
 }
 
 func (h *Handler) upsertProviderPullRequest(ctx context.Context, projectID uuid.UUID, target repositoryTarget, info gitengine.PullRequestInfo, reviewStatus string) (providerPullRequestProjection, error) {
@@ -177,11 +187,17 @@ func (h *Handler) upsertProviderPullRequest(ctx context.Context, projectID uuid.
 		})
 	}
 	labelsJSON, _ := json.Marshal(labels)
-	reviewers := info.RequestedReviewers
-	if reviewers == nil {
-		reviewers = []string{}
+	reviewers := sanitizeReviewerList(info.RequestedReviewers)
+	projectTeams, teamErr := loadReviewTeams(ctx, h.store.DB(), projectID)
+	if teamErr != nil {
+		return result, teamErr
+	}
+	reviewerTeams, teamErr := canonicalizeReviewTeamTokens(projectTeams, sanitizeReviewerList(info.RequestedReviewerTeams), false)
+	if teamErr != nil {
+		return result, teamErr
 	}
 	reviewersJSON, _ := json.Marshal(reviewers)
+	reviewerTeamsJSON, _ := json.Marshal(reviewerTeams)
 	createdAt := info.CreatedAt
 	if createdAt.IsZero() {
 		createdAt = time.Now().UTC()
@@ -206,12 +222,12 @@ func (h *Handler) upsertProviderPullRequest(ctx context.Context, projectID uuid.
 		INSERT INTO pull_requests (
 			repository_id, work_item_id, number, title, description, source_branch_id, target_branch,
 			author, author_id, status, review_status, merge_commit_sha, merged_at, labels, requested_reviewers,
-			head_sha, base_sha, source_branch, html_url, additions, deletions, changed_files,
+			requested_reviewer_teams, head_sha, base_sha, source_branch, html_url, additions, deletions, changed_files,
 			comments_count, draft, mergeable, closed_at, merged_by, created_at, updated_at
 		)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,
 			(SELECT id FROM users WHERE lower(username)=lower($8::varchar) LIMIT 1),
-			$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)
+			$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)
 		ON CONFLICT (repository_id, number) DO UPDATE SET
 			work_item_id=COALESCE(pull_requests.work_item_id, EXCLUDED.work_item_id),
 			title=CASE WHEN EXCLUDED.title<>'' THEN EXCLUDED.title ELSE pull_requests.title END,
@@ -225,7 +241,6 @@ func (h *Handler) upsertProviderPullRequest(ctx context.Context, projectID uuid.
 			merge_commit_sha=CASE WHEN EXCLUDED.merge_commit_sha<>'' THEN EXCLUDED.merge_commit_sha ELSE pull_requests.merge_commit_sha END,
 			merged_at=COALESCE(EXCLUDED.merged_at, pull_requests.merged_at),
 			labels=EXCLUDED.labels,
-			requested_reviewers=EXCLUDED.requested_reviewers,
 			head_sha=CASE WHEN EXCLUDED.head_sha<>'' THEN EXCLUDED.head_sha ELSE pull_requests.head_sha END,
 			base_sha=CASE WHEN EXCLUDED.base_sha<>'' THEN EXCLUDED.base_sha ELSE pull_requests.base_sha END,
 			source_branch=CASE WHEN EXCLUDED.source_branch<>'' THEN EXCLUDED.source_branch ELSE pull_requests.source_branch END,
@@ -236,13 +251,15 @@ func (h *Handler) upsertProviderPullRequest(ctx context.Context, projectID uuid.
 			merged_by=CASE WHEN EXCLUDED.merged_by<>'' THEN EXCLUDED.merged_by ELSE pull_requests.merged_by END,
 			updated_at=GREATEST(pull_requests.updated_at, EXCLUDED.updated_at)
 		RETURNING id, COALESCE(work_item_id::text, ''), COALESCE(source_branch_id::text, ''),
-			COALESCE(author_id::text, ''), review_status`,
+			COALESCE(author_id::text, ''), review_status,
+			COALESCE(requested_reviewers, '[]'::jsonb), COALESCE(requested_reviewer_teams, '[]'::jsonb)`,
 		target.repoID, itemID, info.Number, info.Title, info.Body, sourceID,
 		firstNonEmptyText(info.BaseRef, target.defaultBranch), info.Author, status, reviewStatus,
-		info.MergeCommitSHA, info.MergedAt, labelsJSON, reviewersJSON, info.HeadSHA, info.BaseSHA,
-		info.HeadRef, info.HTMLURL, info.Additions, info.Deletions, info.ChangedFiles, info.Comments,
-		info.Draft, info.Mergeable, info.ClosedAt, mergedBy, createdAt.UTC(), updatedAt.UTC()).
-		Scan(&result.ID, &itemText, &sourceText, &authorText, &reviewStatusText)
+		info.MergeCommitSHA, info.MergedAt, labelsJSON, reviewersJSON, reviewerTeamsJSON,
+		info.HeadSHA, info.BaseSHA, info.HeadRef, info.HTMLURL, info.Additions, info.Deletions,
+		info.ChangedFiles, info.Comments, info.Draft, info.Mergeable, info.ClosedAt, mergedBy,
+		createdAt.UTC(), updatedAt.UTC()).
+		Scan(&result.ID, &itemText, &sourceText, &authorText, &reviewStatusText, &reviewersJSON, &reviewerTeamsJSON)
 	if err != nil {
 		return result, err
 	}
@@ -250,12 +267,25 @@ func (h *Handler) upsertProviderPullRequest(ctx context.Context, projectID uuid.
 	result.SourceBranchID = parseUUIDPtr(sourceText)
 	result.AuthorID = parseUUIDPtr(authorText)
 	result.ReviewStatus = reviewStatusText
+	result.RequestedReviewers = []string{}
+	_ = json.Unmarshal(reviewersJSON, &result.RequestedReviewers)
+	if result.RequestedReviewers == nil {
+		result.RequestedReviewers = []string{}
+	}
+	result.RequestedReviewerTeams = []string{}
+	_ = json.Unmarshal(reviewerTeamsJSON, &result.RequestedReviewerTeams)
+	if result.RequestedReviewerTeams == nil {
+		result.RequestedReviewerTeams = []string{}
+	}
 	if strings.TrimSpace(info.HeadSHA) != "" {
 		if changed, staleErr := markStaleApprovals(ctx, h.store.DB(), result.ID, info.HeadSHA); staleErr == nil && changed > 0 {
 			if recomputed, statusErr := recomputePullRequestReviewStatus(ctx, h.store.DB(), result.ID); statusErr == nil {
 				result.ReviewStatus = recomputed
 			}
 		}
+	}
+	if seedErr := h.seedPullRequestAssignmentsFromStored(ctx, projectID, result.ID, nil); seedErr != nil {
+		return result, seedErr
 	}
 	return result, nil
 }
@@ -277,15 +307,26 @@ func pullRequestFromProviderInfo(projectID uuid.UUID, target repositoryTarget, i
 		})
 	}
 	reviewers := append([]string(nil), info.RequestedReviewers...)
+	if projection.RequestedReviewers != nil {
+		reviewers = append([]string(nil), projection.RequestedReviewers...)
+	}
 	if reviewers == nil {
 		reviewers = []string{}
+	}
+	reviewerTeams := append([]string(nil), info.RequestedReviewerTeams...)
+	if projection.RequestedReviewerTeams != nil {
+		reviewerTeams = append([]string(nil), projection.RequestedReviewerTeams...)
+	}
+	if reviewerTeams == nil {
+		reviewerTeams = []string{}
 	}
 	return PullRequest{
 		ID: projection.ID, RepositoryID: target.repoID, WorkItemID: projection.WorkItemID,
 		Number: info.Number, Title: info.Title, Description: info.Body,
 		SourceBranchID: projection.SourceBranchID, TargetBranch: firstNonEmptyText(info.BaseRef, target.defaultBranch),
 		Author: info.Author, AuthorID: projection.AuthorID, Status: pullRequestStatusFromInfo(info), ReviewStatus: projection.ReviewStatus,
-		MergeCommitSHA: info.MergeCommitSHA, Labels: labels, RequestedReviewers: reviewers,
+		MergeCommitSHA: info.MergeCommitSHA, Labels: labels,
+		RequestedReviewers: reviewers, RequestedReviewerTeams: reviewerTeams,
 		HeadSHA: info.HeadSHA, BaseSHA: info.BaseSHA, SourceBranch: info.HeadRef, HTMLURL: info.HTMLURL,
 		Additions: info.Additions, Deletions: info.Deletions, ChangedFiles: info.ChangedFiles,
 		CommentsCount: info.Comments, Draft: info.Draft, Mergeable: info.Mergeable,
@@ -1057,7 +1098,7 @@ func (h *Handler) GetPullRequest(c *gin.Context) {
 				apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load pull request reviews")
 				return
 			}
-			threads, err := loadPullRequestReviewThreads(ctx, h.store.DB(), projection.ID)
+			threads, err := loadPullRequestReviewThreads(ctx, h.store.DB(), projection.ID, pr.HeadSHA)
 			if err != nil {
 				apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load review threads")
 				return
@@ -1090,12 +1131,13 @@ func (h *Handler) GetPullRequest(c *gin.Context) {
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load pull request reviews")
 		return
 	}
-	threads, err := loadPullRequestReviewThreads(ctx, h.store.DB(), target.PullRequest.ID)
+	headSHA := h.resolvePullRequestHeadSHA(ctx, target)
+	threads, err := loadPullRequestReviewThreads(ctx, h.store.DB(), target.PullRequest.ID, headSHA)
 	if err != nil {
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load review threads")
 		return
 	}
-	mergeBox, err := h.buildPullRequestMergeBox(ctx, projectID, target, target.PullRequest.HeadSHA)
+	mergeBox, err := h.buildPullRequestMergeBox(ctx, projectID, target, headSHA)
 	if err != nil {
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to evaluate merge policy")
 		return

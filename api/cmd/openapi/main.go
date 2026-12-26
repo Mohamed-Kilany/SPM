@@ -996,6 +996,10 @@ properties:
   requested_reviewers:
     type: array
     maxItems: 20
+    items: { type: string }
+  requested_reviewer_teams:
+    type: array
+    maxItems: 20
     items: { type: string }`,
 	"PullRequest": `type: object
 required: [id, repository_id, number, title, author, status, review_status, target_branch, created_at, updated_at]
@@ -1019,6 +1023,9 @@ properties:
     items:
       $ref: '#/components/schemas/PullRequestLabel'
   requested_reviewers:
+    type: array
+    items: { type: string }
+  requested_reviewer_teams:
     type: array
     items: { type: string }
   head_sha: { type: string }
@@ -1138,7 +1145,7 @@ properties:
   created_at: { type: string, format: date-time }
   updated_at: { type: string, format: date-time }`,
 	"PullRequestReviewComment": `type: object
-required: [id, thread_id, pull_request_id, author, author_name, body, created_at, updated_at]
+required: [id, thread_id, pull_request_id, author, author_name, body, suggestion, created_at, updated_at]
 properties:
   id: { type: string, format: uuid }
   thread_id: { type: string, format: uuid }
@@ -1148,10 +1155,11 @@ properties:
   author: { type: string }
   author_name: { type: string }
   body: { type: string }
+  suggestion: { type: string, maxLength: 10000, description: 'Optional plain-text suggested replacement; clients must render it as text, never HTML.' }
   created_at: { type: string, format: date-time }
   updated_at: { type: string, format: date-time }`,
 	"PullRequestReviewThread": `type: object
-required: [id, pull_request_id, path, line, commit_sha, resolved, created_at, updated_at, comments]
+required: [id, pull_request_id, path, line, commit_sha, resolved, stale, created_at, updated_at, comments]
 properties:
   id: { type: string, format: uuid }
   pull_request_id: { type: string, format: uuid }
@@ -1159,6 +1167,7 @@ properties:
   line: { type: integer, minimum: 0 }
   commit_sha: { type: string }
   resolved: { type: boolean }
+  stale: { type: boolean, description: 'True when the thread is unresolved and its commit anchor differs from the current head.' }
   resolved_by: { type: [string, "null"], format: uuid }
   resolved_at: { type: [string, "null"], format: date-time }
   created_by: { type: [string, "null"], format: uuid }
@@ -1168,8 +1177,101 @@ properties:
     type: array
     items:
       $ref: '#/components/schemas/PullRequestReviewComment'`,
+	"CodeOwnerRequirement": `type: object
+required: [pattern, paths, owners, approved_by, satisfied]
+properties:
+  pattern: { type: string }
+  paths:
+    type: array
+    items: { type: string }
+  owners:
+    type: array
+    items: { type: string }
+  approved_by:
+    type: array
+    items: { type: string }
+  satisfied: { type: boolean }`,
+	"ReviewTeam": `type: object
+required: [id, project_id, name, slug, description, members, created_at, updated_at]
+properties:
+  id: { type: string, format: uuid }
+  project_id: { type: string, format: uuid }
+  name: { type: string }
+  slug: { type: string }
+  description: { type: string }
+  members:
+    type: array
+    items: { type: string }
+  created_by: { type: [string, "null"], format: uuid }
+  created_at: { type: string, format: date-time }
+  updated_at: { type: string, format: date-time }`,
+	"ReviewTeamList": `type: object
+required: [teams, count]
+properties:
+  teams:
+    type: array
+    items:
+      $ref: '#/components/schemas/ReviewTeam'
+  count: { type: integer, minimum: 0 }`,
+	"ReviewTeamInput": `type: object
+required: [name]
+properties:
+  name: { type: string, maxLength: 100 }
+  slug: { type: string, maxLength: 100, description: Lowercase slug; derived from the name when omitted }
+  description: { type: string, maxLength: 500 }
+  members:
+    type: array
+    maxItems: 100
+    items: { type: string, description: Username of an active project member }`,
+	"PullRequestReviewAssignment": `type: object
+required: [id, pull_request_id, reviewer, reviewer_name, team_name, created_at]
+properties:
+  id: { type: string, format: uuid }
+  pull_request_id: { type: string, format: uuid }
+  reviewer_id: { type: [string, "null"], format: uuid }
+  reviewer: { type: string }
+  reviewer_name: { type: string }
+  team_id: { type: [string, "null"], format: uuid }
+  team_name: { type: string }
+  assigned_by: { type: [string, "null"], format: uuid }
+  created_at: { type: string, format: date-time }`,
+	"ReviewerAssignmentInput": `type: object
+description: At least one reviewer login or review team slug/name is required. Additions are merged into the existing assignments.
+properties:
+  reviewers:
+    type: array
+    maxItems: 20
+    items: { type: string }
+  teams:
+    type: array
+    maxItems: 20
+    items: { type: string }`,
+	"ReviewerAssignmentResult": `type: object
+required: [pull_request, assignments]
+properties:
+  pull_request:
+    $ref: '#/components/schemas/PullRequest'
+  assignments:
+    type: array
+    items:
+      $ref: '#/components/schemas/PullRequestReviewAssignment'`,
+	"ReviewQueueItem": `allOf:
+  - $ref: '#/components/schemas/PullRequest'
+  - type: object
+    required: [my_review_state, my_review_stale]
+    properties:
+      my_review_state: { type: string, enum: [pending, approved, changes_requested, commented, dismissed] }
+      my_review_stale: { type: boolean }`,
+	"ReviewQueueList": `type: object
+required: [items, count]
+properties:
+  items:
+    type: array
+    items:
+      $ref: '#/components/schemas/ReviewQueueItem'
+  count: { type: integer, minimum: 0 }`,
 	"PullRequestMergeBox": `type: object
-required: [blocked, reasons, required_approvals, allow_self_approval, approval_count, approvals, stale_approvals, changes_requested_by, linked_work_item, required_checks_known, required_checks, failing_checks, pending_checks]
+required: [blocked, reasons, required_approvals, allow_self_approval, approval_count, approvals, stale_approvals, changes_requested_by, linked_work_item, required_checks_known, required_checks, failing_checks, pending_checks, require_codeowners, codeowners_loaded, codeowners_source, codeowners_requirements]
 properties:
   blocked: { type: boolean }
   reasons:
@@ -1197,7 +1299,14 @@ properties:
     items: { type: string }
   pending_checks:
     type: array
-    items: { type: string }`,
+    items: { type: string }
+  require_codeowners: { type: boolean }
+  codeowners_loaded: { type: boolean }
+  codeowners_source: { type: string }
+  codeowners_requirements:
+    type: array
+    items:
+      $ref: '#/components/schemas/CodeOwnerRequirement'`,
 	"PullRequestReviewInput": `type: object
 required: [state]
 properties:
@@ -1212,11 +1321,13 @@ properties:
   path: { type: string, maxLength: 1024 }
   line: { type: integer, minimum: 0, default: 0 }
   commit_sha: { type: string }
-  body: { type: string, maxLength: 10000 }`,
+  body: { type: string, maxLength: 10000 }
+  suggestion: { type: string, maxLength: 10000, description: Optional plain-text suggested replacement }`,
 	"PullRequestReviewCommentInput": `type: object
 required: [body]
 properties:
-  body: { type: string, maxLength: 10000 }`,
+  body: { type: string, maxLength: 10000 }
+  suggestion: { type: string, maxLength: 10000, description: Optional plain-text suggested replacement }`,
 	"PullRequestReviewThreadUpdateInput": `type: object
 required: [resolved]
 properties:
@@ -2393,6 +2504,7 @@ func successCode(method, path string) string {
 			strings.HasSuffix(path, "/requeue"),
 			strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/merge"),
 			strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/reviews/{reviewId}/dismiss"),
+			strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/reviewers"),
 			strings.Contains(path, "/test-plans/") && strings.HasSuffix(path, "/cases"),
 			strings.HasSuffix(path, "/test-runs/{runId}/bugs"):
 			return "200"
@@ -2447,6 +2559,9 @@ func errorCodes(route server.Route, path string) []string {
 	if strings.Contains(path, "/auth/login") || strings.HasSuffix(path, "/auth/refresh") ||
 		strings.HasSuffix(path, "/search") || strings.Contains(path, "/webhooks/") {
 		codes = append(codes, "429")
+	}
+	if strings.Contains(path, "/review-teams") && (strings.EqualFold(route.Method, "POST") || strings.EqualFold(route.Method, "PUT")) {
+		codes = appendUnique(codes, "409")
 	}
 	if strings.HasSuffix(path, "/code-search") {
 		codes = appendUnique(codes, "400", "429", "504")
@@ -2603,10 +2718,14 @@ func requestSchema(method, path string) string {
 		return "RepositoryInput"
 	case strings.HasSuffix(path, "/branches"):
 		return "BranchInput"
+	case strings.HasSuffix(path, "/review-teams"), strings.Contains(path, "/review-teams/"):
+		return "ReviewTeamInput"
 	case strings.HasSuffix(path, "/pull-requests"):
 		return "PullRequestInput"
 	case strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/merge"):
 		return "MergeInput"
+	case strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/reviewers"):
+		return "ReviewerAssignmentInput"
 	case strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/reviews/{reviewId}/dismiss"):
 		return "PullRequestReviewDismissInput"
 	case strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/reviews"):
@@ -2667,6 +2786,17 @@ func successSchema(method, path string) string {
 		return "PullRequestReviewThread"
 	case strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/threads"):
 		return "PullRequestReviewThread"
+	case strings.HasSuffix(path, "/review-teams"):
+		if strings.EqualFold(method, "GET") {
+			return "ReviewTeamList"
+		}
+		return "ReviewTeam"
+	case strings.Contains(path, "/review-teams/"):
+		return "ReviewTeam"
+	case strings.HasSuffix(path, "/review-queue"):
+		return "ReviewQueueList"
+	case strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/reviewers"):
+		return "ReviewerAssignmentResult"
 	case strings.HasSuffix(path, "/pull-requests/{prId}/files"):
 		return "PullRequestFileList"
 	case strings.HasSuffix(path, "/pull-requests/{prId}/commits"):
@@ -2824,7 +2954,8 @@ func tagFor(path string) string {
 	case strings.Contains(path, "/test-"):
 		return "Tests"
 	case strings.Contains(path, "/repositories"), strings.Contains(path, "/branches"),
-		strings.Contains(path, "/pull-requests"):
+		strings.Contains(path, "/pull-requests"), strings.Contains(path, "/review-teams"),
+		strings.Contains(path, "/review-queue"):
 		return "Code"
 	case strings.Contains(path, "/environments"), strings.Contains(path, "/links"):
 		return "Delivery"
@@ -2901,6 +3032,14 @@ var summaryOverrides = map[string]string{
 	"POST /api/v1/projects/{id}/pull-requests/{prId}/threads":                                       "Create a pull request review thread",
 	"POST /api/v1/projects/{id}/pull-requests/{prId}/threads/{threadId}/comments":                   "Add a pull request review comment",
 	"PATCH /api/v1/projects/{id}/pull-requests/{prId}/threads/{threadId}":                           "Resolve or reopen a pull request review thread",
+	"GET /api/v1/projects/{id}/review-teams":                                                        "List review teams",
+	"POST /api/v1/projects/{id}/review-teams":                                                       "Create a review team",
+	"PUT /api/v1/projects/{id}/review-teams/{teamId}":                                               "Update a review team",
+	"DELETE /api/v1/projects/{id}/review-teams/{teamId}":                                            "Delete a review team",
+	"GET /api/v1/projects/{id}/review-queue":                                                        "Get the current reviewer's queue",
+	"POST /api/v1/projects/{id}/pull-requests/{prId}/reviewers":                                     "Request pull request reviewers",
+	"DELETE /api/v1/projects/{id}/pull-requests/{prId}/reviewers/{login}":                           "Remove a requested reviewer",
+	"DELETE /api/v1/projects/{id}/pull-requests/{prId}/reviewer-teams/{team}":                       "Remove a requested review team",
 	"POST /api/v1/projects/{id}/repositories/{repoId}/provision":                                    "Provision a repository",
 	"POST /api/v1/projects/{id}/repositories/{repoId}/sync":                                         "Synchronize a repository from Gitea",
 	"POST /api/v1/projects/{id}/repositories/{repoId}/webhook-token/rotate":                         "Rotate a repository webhook token",

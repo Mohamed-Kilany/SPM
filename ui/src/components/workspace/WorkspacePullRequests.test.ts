@@ -19,6 +19,13 @@ vi.mock('../../api/client', () => ({
     createPullRequestReviewThread: vi.fn(),
     addPullRequestReviewComment: vi.fn(),
     updatePullRequestReviewThread: vi.fn(),
+    listReviewTeams: vi.fn(),
+    createReviewTeam: vi.fn(),
+    deleteReviewTeam: vi.fn(),
+    getReviewQueue: vi.fn(),
+    addPullRequestReviewers: vi.fn(),
+    removePullRequestReviewer: vi.fn(),
+    removePullRequestReviewerTeam: vi.fn(),
   },
 }))
 
@@ -33,6 +40,13 @@ const dismissPullRequestReview = vi.mocked(api.dismissPullRequestReview)
 const createPullRequestReviewThread = vi.mocked(api.createPullRequestReviewThread)
 const addPullRequestReviewComment = vi.mocked(api.addPullRequestReviewComment)
 const updatePullRequestReviewThread = vi.mocked(api.updatePullRequestReviewThread)
+const listReviewTeams = vi.mocked(api.listReviewTeams)
+const createReviewTeam = vi.mocked(api.createReviewTeam)
+const deleteReviewTeam = vi.mocked(api.deleteReviewTeam)
+const getReviewQueue = vi.mocked(api.getReviewQueue)
+const addPullRequestReviewers = vi.mocked(api.addPullRequestReviewers)
+const removePullRequestReviewer = vi.mocked(api.removePullRequestReviewer)
+const removePullRequestReviewerTeam = vi.mocked(api.removePullRequestReviewerTeam)
 
 const label = { id: 1, name: 'bug', color: 'dc2626', description: 'Defect' }
 
@@ -178,6 +192,26 @@ describe('WorkspacePullRequests', () => {
       patch_limited: false,
       warnings: [],
     })
+    getReviewQueue.mockResolvedValue({ items: [], count: 0 })
+    listReviewTeams.mockResolvedValue({ teams: [], count: 0 })
+    createReviewTeam.mockResolvedValue({
+      id: 'team-new',
+      project_id: 'project-1',
+      name: 'Docs Owners',
+      slug: 'docs-owners',
+      description: '',
+      members: ['grace', 'linus'],
+      created_by: null,
+      created_at: '2026-12-25T10:00:00Z',
+      updated_at: '2026-12-25T10:00:00Z',
+    })
+    deleteReviewTeam.mockResolvedValue(undefined)
+    addPullRequestReviewers.mockResolvedValue({
+      pull_request: makePr(),
+      assignments: [],
+    })
+    removePullRequestReviewer.mockResolvedValue(undefined)
+    removePullRequestReviewerTeam.mockResolvedValue(undefined)
   })
 
   afterEach(() => {
@@ -688,5 +722,184 @@ describe('WorkspacePullRequests', () => {
     expect(readOnly.find('[data-testid="pr-thread-new"]').exists()).toBe(false)
     expect(readOnly.find('[data-testid="pr-review-dismiss"]').exists()).toBe(false)
     readOnly.unmount()
+  })
+
+  it('shows the review queue, manages teams, assigns reviewers and renders CODEOWNERS, stale anchors and suggestions', async () => {
+    const team = {
+      id: 'team-1',
+      project_id: 'project-1',
+      name: 'Platform Reviewers',
+      slug: 'platform-reviewers',
+      description: 'Owns platform code',
+      members: ['grace'],
+      created_by: null,
+      created_at: '2026-12-25T10:00:00Z',
+      updated_at: '2026-12-25T10:00:00Z',
+    }
+    const thread = {
+      id: 'thread-1',
+      pull_request_id: 'pr-1',
+      path: 'src/app.ts',
+      line: 12,
+      commit_sha: 'oldcommitsha1234567890',
+      resolved: false,
+      stale: true,
+      created_at: '2026-12-25T10:20:00Z',
+      updated_at: '2026-12-25T10:20:00Z',
+      comments: [
+        {
+          id: 'comment-1',
+          thread_id: 'thread-1',
+          pull_request_id: 'pr-1',
+          author: 'grace',
+          author_name: 'Grace Hopper',
+          body: 'Rename this.',
+          suggestion: 'return ok(values);',
+          created_at: '2026-12-25T10:20:00Z',
+          updated_at: '2026-12-25T10:20:00Z',
+        },
+      ],
+    }
+    const pr = makePr({
+      requested_reviewers: ['grace'],
+      requested_reviewer_teams: ['platform-reviewers'],
+    })
+    listPullRequests.mockResolvedValue(emptyList({ pull_requests: [pr] }))
+    getReviewQueue.mockResolvedValue({
+      items: [{ ...pr, my_review_state: 'pending', my_review_stale: false }],
+      count: 1,
+    })
+    listReviewTeams.mockResolvedValue({ teams: [team], count: 1 })
+    getPullRequest.mockResolvedValue({
+      pull_request: pr,
+      timeline: [],
+      available_labels: [label],
+      warnings: [],
+      source: 'provider',
+      reviews: [],
+      review_threads: [thread],
+      merge_box: {
+        blocked: true,
+        reasons: ['Code owner approval from @org/platform-reviewers is required for src/app.ts'],
+        required_approvals: 1,
+        allow_self_approval: false,
+        approval_count: 0,
+        approvals: [],
+        stale_approvals: [],
+        changes_requested_by: [],
+        linked_work_item: true,
+        required_checks_known: true,
+        required_checks: [],
+        failing_checks: [],
+        pending_checks: [],
+        require_codeowners: true,
+        codeowners_loaded: true,
+        codeowners_source: 'CODEOWNERS',
+        codeowners_requirements: [
+          {
+            pattern: '*.ts',
+            paths: ['src/app.ts'],
+            owners: ['@org/platform-reviewers'],
+            approved_by: [],
+            satisfied: false,
+          },
+        ],
+      },
+    })
+    createPullRequestReviewThread.mockResolvedValue({ ...thread, id: 'thread-new' })
+    addPullRequestReviewComment.mockResolvedValue(thread.comments[0])
+
+    const wrapper = mountComponent({ canReview: true })
+    await flushPromises()
+    expect(getReviewQueue).toHaveBeenCalledWith('project-1')
+    expect(listReviewTeams).toHaveBeenCalledWith('project-1')
+    const queue = wrapper.get('[data-testid="pr-review-queue"]')
+    expect(queue.text()).toContain('#7 Implement PR checks')
+    expect(queue.text()).toContain('pending')
+
+    await wrapper.get('[data-testid="pr-queue-row-7"]').trigger('click')
+    await flushPromises()
+    expect(getPullRequest).toHaveBeenCalledWith('project-1', 'pr-1')
+
+    const reviewers = wrapper.get('[data-testid="pr-reviewers"]')
+    expect(reviewers.text()).toContain('grace')
+    expect(reviewers.text()).toContain('@Platform Reviewers')
+    await wrapper.get('[data-testid="pr-reviewer-input"]').setValue('linus')
+    await wrapper.get('[data-testid="pr-reviewer-team-select"]').setValue('platform-reviewers')
+    await wrapper.get('[data-testid="pr-reviewer-add"]').trigger('click')
+    await flushPromises()
+    expect(addPullRequestReviewers).toHaveBeenCalledWith('project-1', 'pr-1', {
+      reviewers: ['linus'],
+      teams: ['platform-reviewers'],
+    })
+    await wrapper.get('[data-testid="pr-remove-reviewer-grace"]').trigger('click')
+    await flushPromises()
+    expect(removePullRequestReviewer).toHaveBeenCalledWith('project-1', 'pr-1', 'grace')
+    await wrapper.get('[data-testid="pr-remove-team-platform-reviewers"]').trigger('click')
+    await flushPromises()
+    expect(removePullRequestReviewerTeam).toHaveBeenCalledWith(
+      'project-1',
+      'pr-1',
+      'platform-reviewers',
+    )
+
+    const codeowners = wrapper.get('[data-testid="pr-codeowners"]')
+    expect(codeowners.text()).toContain('CODEOWNERS')
+    expect(codeowners.text()).toContain('*.ts')
+    expect(codeowners.text()).toContain('@org/platform-reviewers')
+    expect(codeowners.text()).toContain('owner approval required')
+
+    const threadCard = wrapper.get('[data-testid="pr-thread-thread-1"]')
+    expect(threadCard.text()).toContain('Stale anchor')
+    expect(threadCard.text()).toContain('oldcommi')
+    expect(threadCard.text()).toContain('return ok(values);')
+
+    await wrapper.get('[data-testid="pr-thread-new"]').trigger('click')
+    await wrapper.get('[data-testid="pr-thread-path"]').setValue('src/reviews.ts')
+    await wrapper.get('[data-testid="pr-thread-line"]').setValue('9')
+    await wrapper.get('[data-testid="pr-thread-body"]').setValue('Please fix this branch')
+    await wrapper.get('[data-testid="pr-thread-suggestion"]').setValue('const fixed = true;')
+    await wrapper.get('[data-testid="pr-thread-submit"]').trigger('click')
+    await flushPromises()
+    expect(createPullRequestReviewThread).toHaveBeenCalledWith('project-1', 'pr-1', {
+      path: 'src/reviews.ts',
+      line: 9,
+      body: 'Please fix this branch',
+      suggestion: 'const fixed = true;',
+    })
+
+    await wrapper.get('[data-testid="pr-thread-reply-input-thread-1"]').setValue('Applied the fix')
+    await wrapper.get('[data-testid="pr-thread-reply-suggestion-thread-1"]').setValue('return true;')
+    await wrapper.get('[data-testid="pr-thread-reply-thread-1"]').trigger('click')
+    await flushPromises()
+    expect(addPullRequestReviewComment).toHaveBeenCalledWith(
+      'project-1',
+      'pr-1',
+      'thread-1',
+      'Applied the fix',
+      'return true;',
+    )
+
+    await wrapper.get('[data-testid="pr-detail-back"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="pr-teams-open"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="pr-team-row-platform-reviewers"]').text()).toContain(
+      'Platform Reviewers',
+    )
+    await wrapper.get('[data-testid="pr-team-name"]').setValue('Docs Owners')
+    await wrapper.get('[data-testid="pr-team-slug"]').setValue('docs-owners')
+    await wrapper.get('[data-testid="pr-team-members"]').setValue('grace, linus')
+    await wrapper.get('[data-testid="pr-team-create"]').trigger('click')
+    await flushPromises()
+    expect(createReviewTeam).toHaveBeenCalledWith('project-1', {
+      name: 'Docs Owners',
+      slug: 'docs-owners',
+      members: ['grace', 'linus'],
+    })
+    await wrapper.get('[data-testid="pr-team-delete-platform-reviewers"]').trigger('click')
+    await flushPromises()
+    expect(deleteReviewTeam).toHaveBeenCalledWith('project-1', 'team-1')
+    wrapper.unmount()
   })
 })

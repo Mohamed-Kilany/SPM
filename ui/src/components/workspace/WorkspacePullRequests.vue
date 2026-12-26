@@ -22,6 +22,10 @@ import type {
   PullRequestReview,
   PullRequestReviewThread,
   PullRequestTimelineEvent,
+  ReviewQueueItem,
+  ReviewQueueResponse,
+  ReviewTeam,
+  ReviewTeamListResponse,
 } from '../../types/workspace'
 
 const props = withDefaults(
@@ -119,10 +123,27 @@ const threadOpen = ref(false)
 const threadPath = ref('')
 const threadLine = ref<number | string>(0)
 const threadBody = ref('')
+const threadSuggestion = ref('')
 const threadBusy = ref(false)
 const threadError = ref('')
 const replyByThread = reactive<Record<string, string>>({})
+const replySuggestionByThread = reactive<Record<string, string>>({})
 const replyBusy = ref('')
+
+const reviewQueue = ref<ReviewQueueItem[]>([])
+const queueLoading = ref(false)
+const queueError = ref('')
+const reviewTeams = ref<ReviewTeam[]>([])
+const teamsLoading = ref(false)
+const teamsError = ref('')
+const teamsOpen = ref(false)
+const teamForm = reactive({ name: '', slug: '', members: '' })
+const teamBusy = ref(false)
+const teamError = ref('')
+const reviewerInput = ref('')
+const selectedTeamSlug = ref('')
+const assignBusy = ref(false)
+const assignError = ref('')
 
 // Shared stale-response guard for tab/list fetches. Each call invalidates the
 // previous request so a fast filter or tab switch never paints old data.
@@ -212,6 +233,28 @@ const filesLoader = trackedLoader<PullRequestFileListResponse>(
     filesPatchLimited.value = Boolean(response.patch_limited)
     filesWarnings.value = response.warnings ?? []
     filesLoaded.value = true
+  },
+)
+const queueLoader = trackedLoader<ReviewQueueResponse>(
+  queueLoading,
+  queueError,
+  'Failed to load review queue',
+  (response) => {
+    reviewQueue.value = response.items ?? []
+  },
+  () => {
+    reviewQueue.value = []
+  },
+)
+const teamsLoader = trackedLoader<ReviewTeamListResponse>(
+  teamsLoading,
+  teamsError,
+  'Failed to load review teams',
+  (response) => {
+    reviewTeams.value = response.teams ?? []
+  },
+  () => {
+    reviewTeams.value = []
   },
 )
 
@@ -503,6 +546,13 @@ function resetDetailCaches(): void {
   threadPath.value = ''
   threadLine.value = 0
   threadBody.value = ''
+  threadSuggestion.value = ''
+  reviewerInput.value = ''
+  selectedTeamSlug.value = ''
+  assignError.value = ''
+  teamError.value = ''
+  for (const key of Object.keys(replyByThread)) delete replyByThread[key]
+  for (const key of Object.keys(replySuggestionByThread)) delete replySuggestionByThread[key]
 }
 
 function openDetail(pr: PullRequest, tab: DetailTab = 'conversation'): void {
@@ -640,6 +690,135 @@ function errorText(cause: unknown, fallback: string): string {
   return cause instanceof Error ? cause.message : fallback
 }
 
+function teamLabel(token: string): string {
+  const normalized = token.trim().toLowerCase().replace(/^@/, '')
+  const team = reviewTeams.value.find(
+    (entry) => entry.slug.toLowerCase() === normalized || entry.name.toLowerCase() === normalized,
+  )
+  return team?.name ?? token
+}
+
+function reviewerSummary(pr: PullRequest): string {
+  const people = pr.requested_reviewers ?? []
+  const teams = (pr.requested_reviewer_teams ?? []).map((team) => `@${teamLabel(team)}`)
+  return [...people, ...teams].join(', ')
+}
+
+function loadQueue(): void {
+  queueLoader.load(() => api.getReviewQueue(props.projectId))
+}
+
+function loadTeams(): void {
+  teamsLoader.load(() => api.listReviewTeams(props.projectId))
+}
+
+function openTeams(): void {
+  teamsOpen.value = true
+  teamError.value = ''
+  loadTeams()
+}
+
+async function createTeam(): Promise<void> {
+  if (teamBusy.value) return
+  const name = teamForm.name.trim()
+  if (!name) {
+    teamError.value = 'A team name is required'
+    return
+  }
+  const members = teamForm.members
+    .split(',')
+    .map((member) => member.trim())
+    .filter(Boolean)
+  teamBusy.value = true
+  teamError.value = ''
+  try {
+    await api.createReviewTeam(props.projectId, {
+      name,
+      slug: teamForm.slug.trim(),
+      members,
+    })
+    teamForm.name = ''
+    teamForm.slug = ''
+    teamForm.members = ''
+    loadTeams()
+  } catch (cause) {
+    teamError.value = errorText(cause, 'Failed to create review team')
+  } finally {
+    teamBusy.value = false
+  }
+}
+
+async function deleteTeam(team: ReviewTeam): Promise<void> {
+  if (teamBusy.value) return
+  teamBusy.value = true
+  teamError.value = ''
+  try {
+    await api.deleteReviewTeam(props.projectId, team.id)
+    loadTeams()
+    if (selectedPr.value) loadDetail()
+  } catch (cause) {
+    teamError.value = errorText(cause, 'Failed to delete review team')
+  } finally {
+    teamBusy.value = false
+  }
+}
+
+async function assignReviewers(): Promise<void> {
+  const pr = selectedPr.value
+  if (!pr || assignBusy.value) return
+  const reviewer = reviewerInput.value.trim()
+  const team = selectedTeamSlug.value
+  if (!reviewer && !team) {
+    assignError.value = 'Enter a reviewer login or select a review team'
+    return
+  }
+  const payload: { reviewers?: string[]; teams?: string[] } = {}
+  if (reviewer) payload.reviewers = [reviewer]
+  if (team) payload.teams = [team]
+  assignBusy.value = true
+  assignError.value = ''
+  try {
+    await api.addPullRequestReviewers(props.projectId, pr.id, payload)
+    reviewerInput.value = ''
+    selectedTeamSlug.value = ''
+    loadDetail()
+  } catch (cause) {
+    assignError.value = errorText(cause, 'Failed to request reviewers')
+  } finally {
+    assignBusy.value = false
+  }
+}
+
+async function removeReviewer(login: string): Promise<void> {
+  const pr = selectedPr.value
+  if (!pr || assignBusy.value) return
+  assignBusy.value = true
+  assignError.value = ''
+  try {
+    await api.removePullRequestReviewer(props.projectId, pr.id, login)
+    loadDetail()
+  } catch (cause) {
+    assignError.value = errorText(cause, 'Failed to remove reviewer')
+  } finally {
+    assignBusy.value = false
+  }
+}
+
+async function removeReviewerTeam(team: string): Promise<void> {
+  const pr = selectedPr.value
+  if (!pr || assignBusy.value) return
+  assignBusy.value = true
+  assignError.value = ''
+  try {
+    await api.removePullRequestReviewerTeam(props.projectId, pr.id, team)
+    loadDetail()
+  } catch (cause) {
+    assignError.value = errorText(cause, 'Failed to remove review team')
+  } finally {
+    assignBusy.value = false
+  }
+}
+
 function reviewStateClass(review: PullRequestReview): string {
   if (review.state === 'approved') return 'bg-emerald-50 text-emerald-700 ring-emerald-200'
   if (review.state === 'changes_requested') return 'bg-red-50 text-red-700 ring-red-200'
@@ -697,14 +876,18 @@ async function createThread(): Promise<void> {
   threadBusy.value = true
   threadError.value = ''
   try {
-    await api.createPullRequestReviewThread(props.projectId, pr.id, {
+    const payload: { path: string; line: number; body: string; suggestion?: string } = {
       path,
       line: Math.max(0, Number(threadLine.value) || 0),
       body,
-    })
+    }
+    const suggestion = threadSuggestion.value.trim()
+    if (suggestion) payload.suggestion = suggestion
+    await api.createPullRequestReviewThread(props.projectId, pr.id, payload)
     threadPath.value = ''
     threadLine.value = 0
     threadBody.value = ''
+    threadSuggestion.value = ''
     threadOpen.value = false
     loadDetail()
   } catch (cause) {
@@ -717,12 +900,18 @@ async function createThread(): Promise<void> {
 async function replyThread(thread: PullRequestReviewThread): Promise<void> {
   const pr = selectedPr.value
   const body = (replyByThread[thread.id] ?? '').trim()
+  const suggestion = (replySuggestionByThread[thread.id] ?? '').trim()
   if (!pr || !body || replyBusy.value) return
   replyBusy.value = thread.id
   threadError.value = ''
   try {
-    await api.addPullRequestReviewComment(props.projectId, pr.id, thread.id, body)
+    if (suggestion) {
+      await api.addPullRequestReviewComment(props.projectId, pr.id, thread.id, body, suggestion)
+    } else {
+      await api.addPullRequestReviewComment(props.projectId, pr.id, thread.id, body)
+    }
     replyByThread[thread.id] = ''
+    replySuggestionByThread[thread.id] = ''
     loadDetail()
   } catch (cause) {
     threadError.value = errorText(cause, 'Failed to add review comment')
@@ -748,6 +937,8 @@ async function toggleThread(thread: PullRequestReviewThread): Promise<void> {
 
 onMounted(() => {
   void loadList(true)
+  loadQueue()
+  loadTeams()
 })
 
 watch(
@@ -847,7 +1038,36 @@ watch(
             <AppIcon name="refresh" :size="13" :class="{ 'animate-spin': listLoading }" />
             Refresh
           </button>
+          <button type="button" class="btn-secondary pr-btn" data-testid="pr-teams-open" @click="openTeams">
+            <AppIcon name="users" :size="13" />
+            Teams
+          </button>
         </div>
+      </div>
+
+      <div class="mx-4 mt-4 rounded-xl border border-slate-200 bg-white p-3 sm:mx-6" data-testid="pr-review-queue">
+        <div class="flex items-center justify-between gap-2">
+          <p class="pr-section">My review queue</p>
+          <button type="button" class="pr-link" :disabled="queueLoading" @click="loadQueue">
+            {{ queueLoading ? 'Loading…' : 'Refresh' }}
+          </button>
+        </div>
+        <p v-if="queueError" class="mt-1 text-xs text-red-700" role="alert">{{ queueError }}</p>
+        <ul v-else-if="reviewQueue.length" class="mt-2 space-y-1">
+          <li v-for="item in reviewQueue" :key="item.id">
+            <button
+              type="button"
+              class="flex w-full flex-wrap items-center gap-2 text-left text-xs hover:text-indigo-700"
+              :data-testid="`pr-queue-row-${item.number}`"
+              @click="openDetail(item)"
+            >
+              <span class="font-semibold">#{{ item.number }} {{ item.title }}</span>
+              <span class="badge pr-badge-muted">{{ item.my_review_state.replace(/_/g, ' ') }}</span>
+              <span v-if="item.my_review_stale" class="badge bg-amber-50 text-amber-700 ring-amber-200">Stale</span>
+            </button>
+          </li>
+        </ul>
+        <p v-else-if="!queueLoading" class="mt-1 text-xs text-slate-500">No open pull requests are waiting for your review.</p>
       </div>
 
       <div v-if="listLoading" class="flex items-center gap-2 p-6 text-sm text-slate-500" role="status">
@@ -933,6 +1153,7 @@ watch(
                   <span v-if="typeof pr.changed_files === 'number'" class="ml-1">across {{ pr.changed_files }} file{{ pr.changed_files === 1 ? '' : 's' }}</span>
                 </span>
                 <span v-if="pr.comments_count" class="text-slate-500">{{ pr.comments_count }} comment{{ pr.comments_count === 1 ? '' : 's' }}</span>
+                <span v-if="reviewerSummary(pr)" class="text-slate-500">Reviewers: {{ reviewerSummary(pr) }}</span>
               </div>
             </div>
             <div class="pr-row">
@@ -1045,8 +1266,8 @@ watch(
             <span class="h-2 w-2 rounded-full" :style="{ backgroundColor: `#${label.color || '64748b'}` }" />
             {{ label.name }}
           </span>
-          <span v-if="(activePr.requested_reviewers ?? []).length" class="text-slate-500">
-            Reviewers: {{ (activePr.requested_reviewers ?? []).join(', ') }}
+          <span v-if="reviewerSummary(activePr)" class="text-slate-500">
+            Reviewers: {{ reviewerSummary(activePr) }}
           </span>
           <span class="text-slate-500">
             +{{ activePr.additions ?? 0 }} / -{{ activePr.deletions ?? 0 }} ·
@@ -1104,6 +1325,58 @@ watch(
             <p class="mt-1 whitespace-pre-wrap break-words text-sm text-slate-800">{{ activePr.description }}</p>
           </div>
 
+          <div v-if="activePr" class="mb-4 rounded-xl border border-slate-200 bg-white p-3" data-testid="pr-reviewers">
+            <p class="pr-section">Reviewers</p>
+            <div class="mt-2 flex flex-wrap gap-1.5">
+              <span v-for="login in activePr.requested_reviewers ?? []" :key="`reviewer-${login}`" class="pr-chip">
+                {{ login }}
+                <button
+                  v-if="canReview && activePr.status === 'open'"
+                  type="button"
+                  class="ml-1 font-semibold text-slate-500 hover:text-red-700"
+                  :aria-label="`Remove reviewer ${login}`"
+                  :data-testid="`pr-remove-reviewer-${login}`"
+                  @click="removeReviewer(login)"
+                >×</button>
+              </span>
+              <span v-for="team in activePr.requested_reviewer_teams ?? []" :key="`team-${team}`" class="pr-chip">
+                @{{ teamLabel(team) }}
+                <button
+                  v-if="canReview && activePr.status === 'open'"
+                  type="button"
+                  class="ml-1 font-semibold text-slate-500 hover:text-red-700"
+                  :aria-label="`Remove review team ${teamLabel(team)}`"
+                  :data-testid="`pr-remove-team-${team}`"
+                  @click="removeReviewerTeam(team)"
+                >×</button>
+              </span>
+              <span v-if="!reviewerSummary(activePr)" class="pr-muted">No reviewers requested.</span>
+            </div>
+            <div v-if="canReview && activePr.status === 'open'" class="mt-2 flex flex-wrap items-center gap-2">
+              <input
+                v-model="reviewerInput"
+                class="field-input w-40 py-1.5 text-xs"
+                placeholder="Reviewer login"
+                aria-label="Reviewer login"
+                data-testid="pr-reviewer-input"
+                @keydown.enter.prevent="assignReviewers"
+              />
+              <select
+                v-model="selectedTeamSlug"
+                class="field-input w-44 py-1.5 text-xs"
+                aria-label="Review team"
+                data-testid="pr-reviewer-team-select"
+              >
+                <option value="">Select team…</option>
+                <option v-for="team in reviewTeams" :key="team.id" :value="team.slug">{{ team.name }} ({{ team.slug }})</option>
+              </select>
+              <button type="button" class="btn-secondary pr-btn" :disabled="assignBusy" data-testid="pr-reviewer-add" @click="assignReviewers">
+                Request review
+              </button>
+            </div>
+            <p v-if="assignError" class="mt-1 text-xs font-medium text-red-700" role="alert" data-testid="pr-reviewer-error">{{ assignError }}</p>
+          </div>
+
           <div
             v-if="mergeBox"
             class="mb-4 rounded-xl border p-3"
@@ -1131,6 +1404,23 @@ watch(
               Approved by {{ mergeBox.approvals.join(', ') }}
             </p>
             <p v-if="mergeBox.allow_self_approval" class="mt-1 text-[11px] text-slate-600">Self-approval is allowed by project policy.</p>
+            <div v-if="mergeBox.require_codeowners" class="mt-2 rounded-lg border border-slate-200/80 bg-white/70 p-2" data-testid="pr-codeowners">
+              <p class="text-[11px] font-semibold text-slate-700">
+                CODEOWNERS required
+                <span v-if="mergeBox.codeowners_loaded" class="font-normal text-slate-500">· {{ mergeBox.codeowners_source || 'loaded' }}</span>
+                <span v-else class="font-normal text-red-700">· not loaded</span>
+              </p>
+              <ul v-if="(mergeBox.codeowners_requirements ?? []).length" class="mt-1 space-y-1 text-[11px] text-slate-700">
+                <li v-for="requirement in mergeBox.codeowners_requirements ?? []" :key="requirement.pattern">
+                  <span class="font-mono">{{ requirement.pattern }}</span>
+                  <span :class="requirement.satisfied ? 'text-emerald-700' : 'text-amber-800'">
+                    {{ requirement.satisfied ? 'satisfied' : 'owner approval required' }}
+                  </span>
+                  · {{ requirement.owners.join(', ') }} · {{ requirement.paths.join(', ') }}
+                  <span v-if="requirement.approved_by.length">({{ requirement.approved_by.join(', ') }})</span>
+                </li>
+              </ul>
+            </div>
           </div>
 
           <div v-if="canReview && activePr?.status === 'open'" class="mb-4 rounded-xl border border-slate-200 bg-white p-3" data-testid="pr-review-form">
@@ -1225,6 +1515,14 @@ watch(
                 aria-label="Thread comment"
                 data-testid="pr-thread-body"
               ></textarea>
+              <textarea
+                v-model="threadSuggestion"
+                rows="2"
+                class="field-input font-mono text-xs"
+                placeholder="Suggested replacement (optional)"
+                aria-label="Thread suggestion"
+                data-testid="pr-thread-suggestion"
+              ></textarea>
               <button type="button" class="btn-primary pr-btn" :disabled="threadBusy" data-testid="pr-thread-submit" @click="createThread">
                 Start thread
               </button>
@@ -1244,6 +1542,8 @@ watch(
                   <span class="badge" :class="thread.resolved ? 'bg-emerald-50 text-emerald-700 ring-emerald-200' : 'bg-amber-50 text-amber-700 ring-amber-200'">
                     {{ thread.resolved ? 'Resolved' : 'Open' }}
                   </span>
+                  <span v-if="thread.stale" class="badge bg-amber-50 text-amber-700 ring-amber-200" data-testid="pr-thread-stale">Stale anchor</span>
+                  <span v-if="thread.commit_sha" class="font-mono text-[10px] text-slate-500">{{ shortId(thread.commit_sha, 8) }}</span>
                   <button
                     v-if="canReview"
                     type="button"
@@ -1262,6 +1562,12 @@ watch(
                       <span class="font-normal text-slate-500">· {{ timeAgo(comment.created_at) }}</span>
                     </p>
                     <p class="mt-0.5 whitespace-pre-wrap break-words text-xs text-slate-800">{{ comment.body }}</p>
+                    <pre
+                      v-if="comment.suggestion"
+                      class="mt-1 overflow-x-auto rounded-lg bg-emerald-50 p-2 font-mono text-[11px] text-emerald-900"
+                      tabindex="0"
+                      data-testid="pr-thread-suggestion-view"
+                    ><code>{{ comment.suggestion }}</code></pre>
                   </div>
                 </div>
                 <div v-if="canReview" class="mt-2 flex flex-wrap gap-2">
@@ -1271,6 +1577,13 @@ watch(
                     placeholder="Reply to thread"
                     :aria-label="`Reply to thread on ${thread.path}`"
                     :data-testid="`pr-thread-reply-input-${thread.id}`"
+                  />
+                  <input
+                    v-model="replySuggestionByThread[thread.id]"
+                    class="field-input min-w-[9rem] flex-1 py-1.5 font-mono text-xs"
+                    placeholder="Suggested replacement (optional)"
+                    :aria-label="`Suggested replacement for thread on ${thread.path}`"
+                    :data-testid="`pr-thread-reply-suggestion-${thread.id}`"
                   />
                   <button
                     type="button"
@@ -1670,6 +1983,83 @@ watch(
         </template>
       </section>
     </template>
+
+    <BaseModal v-model="teamsOpen" title="Review teams" max-width="lg">
+      <div class="space-y-3" data-testid="pr-teams-modal">
+        <p class="text-xs text-slate-600">
+          Review teams group active project members for reviewer requests and CODEOWNERS matching.
+        </p>
+        <div v-if="teamsLoading && !reviewTeams.length" class="pr-loading" role="status">
+          <AppIcon name="loader" :size="16" class="animate-spin" />
+          Loading review teams…
+        </div>
+        <div v-else-if="teamsError" class="pr-alert" role="alert">
+          {{ teamsError }}
+          <button type="button" class="ml-2 font-semibold underline" @click="loadTeams">Retry</button>
+        </div>
+        <ul v-else-if="reviewTeams.length" class="space-y-1.5" data-testid="pr-team-list">
+          <li
+            v-for="team in reviewTeams"
+            :key="team.id"
+            class="flex items-start justify-between gap-2 rounded-lg border border-slate-200 px-3 py-2"
+            :data-testid="`pr-team-row-${team.slug}`"
+          >
+            <div class="min-w-0">
+              <p class="text-xs font-semibold text-slate-800">
+                {{ team.name }} <span class="font-mono font-normal text-slate-500">@{{ team.slug }}</span>
+              </p>
+              <p class="mt-0.5 break-words text-[11px] text-slate-500">
+                {{ team.description || 'No description' }}
+                · {{ team.members.length }} member{{ team.members.length === 1 ? '' : 's' }}<span v-if="team.members.length">: {{ team.members.join(', ') }}</span>
+              </p>
+            </div>
+            <button
+              type="button"
+              class="pr-danger-link"
+              :disabled="teamBusy"
+              :data-testid="`pr-team-delete-${team.slug}`"
+              @click="deleteTeam(team)"
+            >
+              Remove
+            </button>
+          </li>
+        </ul>
+        <p v-else class="pr-muted">No review teams yet.</p>
+        <div class="space-y-2 rounded-xl border border-slate-200 p-3" data-testid="pr-team-form">
+          <p class="pr-section">New review team</p>
+          <div class="flex flex-wrap gap-2">
+            <input
+              v-model="teamForm.name"
+              class="field-input min-w-[9rem] flex-1 py-1.5 text-xs"
+              placeholder="Team name"
+              aria-label="Team name"
+              data-testid="pr-team-name"
+            />
+            <input
+              v-model="teamForm.slug"
+              class="field-input w-40 py-1.5 font-mono text-xs"
+              placeholder="slug (optional)"
+              aria-label="Team slug"
+              data-testid="pr-team-slug"
+            />
+          </div>
+          <input
+            v-model="teamForm.members"
+            class="field-input py-1.5 text-xs"
+            placeholder="Members (comma-separated usernames)"
+            aria-label="Team members"
+            data-testid="pr-team-members"
+          />
+          <button type="button" class="btn-primary pr-btn" :disabled="teamBusy" data-testid="pr-team-create" @click="createTeam">
+            Create team
+          </button>
+          <p v-if="teamError" class="text-xs font-medium text-red-700" role="alert" data-testid="pr-team-error">{{ teamError }}</p>
+        </div>
+      </div>
+      <template #footer>
+        <button type="button" class="btn-secondary" @click="teamsOpen = false">Close</button>
+      </template>
+    </BaseModal>
 
     <BaseModal v-model="logOpen" :title="logTitle" max-width="lg">
       <div v-if="logLoading" class="pr-loading" role="status">
