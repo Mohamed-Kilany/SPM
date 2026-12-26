@@ -31,7 +31,7 @@ const (
 const pullRequestSelectColumns = `
 	p.id, p.repository_id, COALESCE(p.work_item_id::text, ''), p.number, p.title,
 	COALESCE(p.description, ''), COALESCE(p.source_branch_id::text, ''), COALESCE(NULLIF(p.target_branch, ''), 'main'),
-	COALESCE(p.author, ''), p.status, p.review_status, COALESCE(p.merge_commit_sha, ''),
+	COALESCE(p.author, ''), COALESCE(p.author_id::text, ''), p.status, p.review_status, COALESCE(p.merge_commit_sha, ''),
 	COALESCE(p.labels, '[]'::jsonb), COALESCE(p.requested_reviewers, '[]'::jsonb),
 	COALESCE(p.head_sha, ''), COALESCE(p.base_sha, ''), COALESCE(p.source_branch, ''),
 	COALESCE(p.html_url, ''), p.additions, p.deletions, p.changed_files, p.comments_count,
@@ -40,10 +40,10 @@ const pullRequestSelectColumns = `
 
 func scanPullRequestRow(row rowScanner) (PullRequest, error) {
 	var pr PullRequest
-	var item, source string
+	var item, source, authorID string
 	var labels, reviewers []byte
 	if err := row.Scan(&pr.ID, &pr.RepositoryID, &item, &pr.Number, &pr.Title, &pr.Description,
-		&source, &pr.TargetBranch, &pr.Author, &pr.Status, &pr.ReviewStatus, &pr.MergeCommitSHA,
+		&source, &pr.TargetBranch, &pr.Author, &authorID, &pr.Status, &pr.ReviewStatus, &pr.MergeCommitSHA,
 		&labels, &reviewers, &pr.HeadSHA, &pr.BaseSHA, &pr.SourceBranch, &pr.HTMLURL,
 		&pr.Additions, &pr.Deletions, &pr.ChangedFiles, &pr.CommentsCount, &pr.Draft,
 		&pr.Mergeable, &pr.ClosedAt, &pr.MergedBy, &pr.CreatedAt, &pr.UpdatedAt, &pr.MergedAt); err != nil {
@@ -51,6 +51,7 @@ func scanPullRequestRow(row rowScanner) (PullRequest, error) {
 	}
 	pr.WorkItemID = parseUUIDPtr(item)
 	pr.SourceBranchID = parseUUIDPtr(source)
+	pr.AuthorID = parseUUIDPtr(authorID)
 	pr.Labels = []PullRequestLabel{}
 	if len(labels) > 0 {
 		_ = json.Unmarshal(labels, &pr.Labels)
@@ -150,6 +151,7 @@ type providerPullRequestProjection struct {
 	ID             uuid.UUID
 	WorkItemID     *uuid.UUID
 	SourceBranchID *uuid.UUID
+	AuthorID       *uuid.UUID
 	ReviewStatus   string
 }
 
@@ -199,14 +201,17 @@ func (h *Handler) upsertProviderPullRequest(ctx context.Context, projectID uuid.
 	}
 	mergedBy := strings.TrimSpace(info.MergedBy)
 	var itemText, sourceText, reviewStatusText string
+	var authorText string
 	err := h.store.DB().QueryRow(ctx, `
 		INSERT INTO pull_requests (
 			repository_id, work_item_id, number, title, description, source_branch_id, target_branch,
-			author, status, review_status, merge_commit_sha, merged_at, labels, requested_reviewers,
+			author, author_id, status, review_status, merge_commit_sha, merged_at, labels, requested_reviewers,
 			head_sha, base_sha, source_branch, html_url, additions, deletions, changed_files,
 			comments_count, draft, mergeable, closed_at, merged_by, created_at, updated_at
 		)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,
+			(SELECT id FROM users WHERE lower(username)=lower($8::varchar) LIMIT 1),
+			$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)
 		ON CONFLICT (repository_id, number) DO UPDATE SET
 			work_item_id=COALESCE(pull_requests.work_item_id, EXCLUDED.work_item_id),
 			title=CASE WHEN EXCLUDED.title<>'' THEN EXCLUDED.title ELSE pull_requests.title END,
@@ -214,6 +219,7 @@ func (h *Handler) upsertProviderPullRequest(ctx context.Context, projectID uuid.
 			source_branch_id=COALESCE(pull_requests.source_branch_id, EXCLUDED.source_branch_id),
 			target_branch=CASE WHEN EXCLUDED.target_branch<>'' THEN EXCLUDED.target_branch ELSE pull_requests.target_branch END,
 			author=CASE WHEN EXCLUDED.author<>'' THEN EXCLUDED.author ELSE pull_requests.author END,
+			author_id=COALESCE(pull_requests.author_id, EXCLUDED.author_id),
 			status=EXCLUDED.status,
 			review_status=CASE WHEN EXCLUDED.review_status<>'pending' THEN EXCLUDED.review_status ELSE pull_requests.review_status END,
 			merge_commit_sha=CASE WHEN EXCLUDED.merge_commit_sha<>'' THEN EXCLUDED.merge_commit_sha ELSE pull_requests.merge_commit_sha END,
@@ -229,19 +235,28 @@ func (h *Handler) upsertProviderPullRequest(ctx context.Context, projectID uuid.
 			closed_at=COALESCE(EXCLUDED.closed_at, pull_requests.closed_at),
 			merged_by=CASE WHEN EXCLUDED.merged_by<>'' THEN EXCLUDED.merged_by ELSE pull_requests.merged_by END,
 			updated_at=GREATEST(pull_requests.updated_at, EXCLUDED.updated_at)
-		RETURNING id, COALESCE(work_item_id::text, ''), COALESCE(source_branch_id::text, ''), review_status`,
+		RETURNING id, COALESCE(work_item_id::text, ''), COALESCE(source_branch_id::text, ''),
+			COALESCE(author_id::text, ''), review_status`,
 		target.repoID, itemID, info.Number, info.Title, info.Body, sourceID,
 		firstNonEmptyText(info.BaseRef, target.defaultBranch), info.Author, status, reviewStatus,
 		info.MergeCommitSHA, info.MergedAt, labelsJSON, reviewersJSON, info.HeadSHA, info.BaseSHA,
 		info.HeadRef, info.HTMLURL, info.Additions, info.Deletions, info.ChangedFiles, info.Comments,
 		info.Draft, info.Mergeable, info.ClosedAt, mergedBy, createdAt.UTC(), updatedAt.UTC()).
-		Scan(&result.ID, &itemText, &sourceText, &reviewStatusText)
+		Scan(&result.ID, &itemText, &sourceText, &authorText, &reviewStatusText)
 	if err != nil {
 		return result, err
 	}
 	result.WorkItemID = parseUUIDPtr(itemText)
 	result.SourceBranchID = parseUUIDPtr(sourceText)
+	result.AuthorID = parseUUIDPtr(authorText)
 	result.ReviewStatus = reviewStatusText
+	if strings.TrimSpace(info.HeadSHA) != "" {
+		if changed, staleErr := markStaleApprovals(ctx, h.store.DB(), result.ID, info.HeadSHA); staleErr == nil && changed > 0 {
+			if recomputed, statusErr := recomputePullRequestReviewStatus(ctx, h.store.DB(), result.ID); statusErr == nil {
+				result.ReviewStatus = recomputed
+			}
+		}
+	}
 	return result, nil
 }
 
@@ -269,7 +284,7 @@ func pullRequestFromProviderInfo(projectID uuid.UUID, target repositoryTarget, i
 		ID: projection.ID, RepositoryID: target.repoID, WorkItemID: projection.WorkItemID,
 		Number: info.Number, Title: info.Title, Description: info.Body,
 		SourceBranchID: projection.SourceBranchID, TargetBranch: firstNonEmptyText(info.BaseRef, target.defaultBranch),
-		Author: info.Author, Status: pullRequestStatusFromInfo(info), ReviewStatus: projection.ReviewStatus,
+		Author: info.Author, AuthorID: projection.AuthorID, Status: pullRequestStatusFromInfo(info), ReviewStatus: projection.ReviewStatus,
 		MergeCommitSHA: info.MergeCommitSHA, Labels: labels, RequestedReviewers: reviewers,
 		HeadSHA: info.HeadSHA, BaseSHA: info.BaseSHA, SourceBranch: info.HeadRef, HTMLURL: info.HTMLURL,
 		Additions: info.Additions, Deletions: info.Deletions, ChangedFiles: info.ChangedFiles,
@@ -1013,7 +1028,10 @@ func (h *Handler) GetPullRequest(c *gin.Context) {
 					})
 				}
 			}
-			reviewStatus := derivePullRequestReviewStatus(reviews, target.PullRequest.ReviewStatus)
+			reviewStatus := ""
+			if reviewsErr != nil {
+				reviewStatus = target.PullRequest.ReviewStatus
+			}
 			repositoryTarget := repositoryTarget{
 				projectID: projectID, repoID: target.RepositoryID, name: target.RepositoryName,
 				defaultBranch: target.DefaultBranch, provider: target.Provider,
@@ -1023,11 +1041,40 @@ func (h *Handler) GetPullRequest(c *gin.Context) {
 				apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to cache pull request projection")
 				return
 			}
+			if reviewsErr == nil {
+				if syncErr := syncProviderReviews(ctx, h.store.DB(), projection.ID, info.HeadSHA, reviews); syncErr != nil {
+					apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to synchronize provider reviews")
+					return
+				}
+				if status, statusErr := recomputePullRequestReviewStatus(ctx, h.store.DB(), projection.ID); statusErr == nil {
+					projection.ReviewStatus = status
+				}
+			}
 			pr := pullRequestFromProviderInfo(projectID, repositoryTarget, info, projection)
 			events := mergePullRequestTimeline(pr, timeline, comments, reviews, reviewComments)
+			dbReviews, err := loadPullRequestReviews(ctx, h.store.DB(), projection.ID)
+			if err != nil {
+				apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load pull request reviews")
+				return
+			}
+			threads, err := loadPullRequestReviewThreads(ctx, h.store.DB(), projection.ID)
+			if err != nil {
+				apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load review threads")
+				return
+			}
+			detailTarget := pullRequestTarget{
+				ProjectID: projectID, RepositoryID: target.RepositoryID, RepositoryName: target.RepositoryName,
+				Provider: target.Provider, DefaultBranch: target.DefaultBranch, PullRequest: pr,
+			}
+			mergeBox, boxErr := h.buildPullRequestMergeBox(ctx, projectID, detailTarget, pr.HeadSHA)
+			if boxErr != nil {
+				apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to evaluate merge policy")
+				return
+			}
 			c.JSON(http.StatusOK, gin.H{
 				"pull_request": pr, "timeline": events, "available_labels": available,
 				"warnings": warnings, "source": "provider",
+				"reviews": dbReviews, "review_threads": threads, "merge_box": mergeBox,
 			})
 			return
 		}
@@ -1038,10 +1085,26 @@ func (h *Handler) GetPullRequest(c *gin.Context) {
 		warnings = append(warnings, "Pull request provider reads are available for Gitea repositories only; showing synchronized projection.")
 	}
 	events := cachedPullRequestTimeline(target.PullRequest)
+	dbReviews, err := loadPullRequestReviews(ctx, h.store.DB(), target.PullRequest.ID)
+	if err != nil {
+		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load pull request reviews")
+		return
+	}
+	threads, err := loadPullRequestReviewThreads(ctx, h.store.DB(), target.PullRequest.ID)
+	if err != nil {
+		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load review threads")
+		return
+	}
+	mergeBox, err := h.buildPullRequestMergeBox(ctx, projectID, target, target.PullRequest.HeadSHA)
+	if err != nil {
+		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to evaluate merge policy")
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"pull_request": target.PullRequest, "timeline": events,
 		"available_labels": availableLabelsFromRows([]PullRequest{target.PullRequest}),
 		"warnings":         warnings, "source": "cache",
+		"reviews": dbReviews, "review_threads": threads, "merge_box": mergeBox,
 	})
 }
 

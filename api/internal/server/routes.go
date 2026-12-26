@@ -319,6 +319,11 @@ func Register(r *gin.Engine, h Handlers) {
 		project(http.MethodPost, "/pull-requests", auth.CapCodeWrite, h.Workspace.CreatePullRequest)
 		project(http.MethodPut, "/pull-requests/:prId", auth.CapCodeWrite, h.Workspace.UpdatePullRequest)
 		project(http.MethodPost, "/pull-requests/:prId/merge", auth.CapPRMerge, h.Workspace.MergePullRequest)
+		project(http.MethodPost, "/pull-requests/:prId/reviews", auth.CapPRReview, h.Workspace.SubmitPullRequestReview)
+		project(http.MethodPost, "/pull-requests/:prId/reviews/:reviewId/dismiss", auth.CapPRReview, h.Workspace.DismissPullRequestReview)
+		project(http.MethodPost, "/pull-requests/:prId/threads", auth.CapPRReview, h.Workspace.CreatePullRequestReviewThread)
+		project(http.MethodPost, "/pull-requests/:prId/threads/:threadId/comments", auth.CapPRReview, h.Workspace.AddPullRequestReviewComment)
+		project(http.MethodPatch, "/pull-requests/:prId/threads/:threadId", auth.CapPRReview, h.Workspace.UpdatePullRequestReviewThread)
 		project(http.MethodPost, "/environments", auth.CapDeliveryDeploy, h.Workspace.CreateEnvironment)
 	}
 

@@ -19,6 +19,8 @@ import type {
   PullRequestFileListResponse,
   PullRequestLabel,
   PullRequestListResponse,
+  PullRequestReview,
+  PullRequestReviewThread,
   PullRequestTimelineEvent,
 } from '../../types/workspace'
 
@@ -28,11 +30,13 @@ const props = withDefaults(
     repositoryId?: string
     refreshKey?: number
     canMerge?: boolean
+    canReview?: boolean
   }>(),
   {
     repositoryId: '',
     refreshKey: 0,
     canMerge: false,
+    canReview: false,
   },
 )
 
@@ -105,6 +109,20 @@ const logLoading = ref(false)
 const logError = ref('')
 const logText = ref('')
 const logTitle = ref('Check job log')
+
+const reviewState = ref('approved')
+const reviewBody = ref('')
+const reviewBusy = ref(false)
+const reviewError = ref('')
+const dismissingId = ref('')
+const threadOpen = ref(false)
+const threadPath = ref('')
+const threadLine = ref<number | string>(0)
+const threadBody = ref('')
+const threadBusy = ref(false)
+const threadError = ref('')
+const replyByThread = reactive<Record<string, string>>({})
+const replyBusy = ref('')
 
 // Shared stale-response guard for tab/list fetches. Each call invalidates the
 // previous request so a fast filter or tab switch never paints old data.
@@ -206,6 +224,9 @@ const workItemByID = computed(() => {
 const activePr = computed(() => detail.value?.pull_request ?? selectedPr.value)
 const timeline = computed(() => detail.value?.timeline ?? [])
 const detailWarnings = computed(() => detail.value?.warnings ?? [])
+const reviews = computed(() => detail.value?.reviews ?? [])
+const reviewThreads = computed(() => detail.value?.review_threads ?? [])
+const mergeBox = computed(() => detail.value?.merge_box ?? null)
 
 const checks = computed(() => checksResponse.value?.checks ?? [])
 const requiredCheckCount = computed(() => checks.value.filter((check) => check.required).length)
@@ -474,6 +495,14 @@ function resetDetailCaches(): void {
   logOpen.value = false
   logError.value = ''
   logText.value = ''
+  reviewError.value = ''
+  reviewBody.value = ''
+  dismissingId.value = ''
+  threadOpen.value = false
+  threadError.value = ''
+  threadPath.value = ''
+  threadLine.value = 0
+  threadBody.value = ''
 }
 
 function openDetail(pr: PullRequest, tab: DetailTab = 'conversation'): void {
@@ -607,6 +636,116 @@ function markerFor(kind: string): string {
   return ' '
 }
 
+function errorText(cause: unknown, fallback: string): string {
+  return cause instanceof Error ? cause.message : fallback
+}
+
+function reviewStateClass(review: PullRequestReview): string {
+  if (review.state === 'approved') return 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+  if (review.state === 'changes_requested') return 'bg-red-50 text-red-700 ring-red-200'
+  if (review.state === 'dismissed') return 'bg-slate-100 text-slate-600 ring-slate-200'
+  return 'bg-sky-50 text-sky-700 ring-sky-200'
+}
+
+async function submitReview(): Promise<void> {
+  const pr = selectedPr.value
+  if (!pr || reviewBusy.value) return
+  if (reviewState.value !== 'approved' && !reviewBody.value.trim()) {
+    reviewError.value = 'A review comment is required for changes requested and comment reviews'
+    return
+  }
+  reviewBusy.value = true
+  reviewError.value = ''
+  try {
+    await api.submitPullRequestReview(props.projectId, pr.id, {
+      state: reviewState.value,
+      body: reviewBody.value.trim(),
+    })
+    reviewBody.value = ''
+    loadDetail()
+  } catch (cause) {
+    reviewError.value = errorText(cause, 'Failed to submit review')
+  } finally {
+    reviewBusy.value = false
+  }
+}
+
+async function dismissReview(review: PullRequestReview): Promise<void> {
+  const pr = selectedPr.value
+  if (!pr || dismissingId.value) return
+  dismissingId.value = review.id
+  reviewError.value = ''
+  try {
+    await api.dismissPullRequestReview(props.projectId, pr.id, review.id)
+    loadDetail()
+  } catch (cause) {
+    reviewError.value = errorText(cause, 'Failed to dismiss review')
+  } finally {
+    dismissingId.value = ''
+  }
+}
+
+async function createThread(): Promise<void> {
+  const pr = selectedPr.value
+  if (!pr || threadBusy.value) return
+  const path = threadPath.value.trim()
+  const body = threadBody.value.trim()
+  if (!path || !body) {
+    threadError.value = 'A file path and comment are required'
+    return
+  }
+  threadBusy.value = true
+  threadError.value = ''
+  try {
+    await api.createPullRequestReviewThread(props.projectId, pr.id, {
+      path,
+      line: Math.max(0, Number(threadLine.value) || 0),
+      body,
+    })
+    threadPath.value = ''
+    threadLine.value = 0
+    threadBody.value = ''
+    threadOpen.value = false
+    loadDetail()
+  } catch (cause) {
+    threadError.value = errorText(cause, 'Failed to create review thread')
+  } finally {
+    threadBusy.value = false
+  }
+}
+
+async function replyThread(thread: PullRequestReviewThread): Promise<void> {
+  const pr = selectedPr.value
+  const body = (replyByThread[thread.id] ?? '').trim()
+  if (!pr || !body || replyBusy.value) return
+  replyBusy.value = thread.id
+  threadError.value = ''
+  try {
+    await api.addPullRequestReviewComment(props.projectId, pr.id, thread.id, body)
+    replyByThread[thread.id] = ''
+    loadDetail()
+  } catch (cause) {
+    threadError.value = errorText(cause, 'Failed to add review comment')
+  } finally {
+    replyBusy.value = ''
+  }
+}
+
+async function toggleThread(thread: PullRequestReviewThread): Promise<void> {
+  const pr = selectedPr.value
+  if (!pr || threadBusy.value) return
+  threadBusy.value = true
+  threadError.value = ''
+  try {
+    await api.updatePullRequestReviewThread(props.projectId, pr.id, thread.id, !thread.resolved)
+    loadDetail()
+  } catch (cause) {
+    threadError.value = errorText(cause, 'Failed to update review thread')
+  } finally {
+    threadBusy.value = false
+  }
+}
+
 onMounted(() => {
   void loadList(true)
 })
@@ -631,7 +770,7 @@ watch(
 <template>
   <div class="space-y-4">
     <template v-if="!selectedPr">
-      <div class="flex flex-wrap items-end gap-3 border-b border-slate-100 px-4 py-4 sm:px-6">
+      <div class="pr-toolbar">
         <div class="min-w-[130px]">
           <label class="field-label" for="pr-filter-state">State</label>
           <select
@@ -689,18 +828,18 @@ watch(
           </select>
         </div>
         <div class="flex items-center gap-2 pb-0.5">
-          <button type="button" class="btn-primary py-1.5 text-xs" data-testid="pr-filter-apply" @click="applyFilters">
+          <button type="button" class="btn-primary pr-btn" data-testid="pr-filter-apply" @click="applyFilters">
             <AppIcon name="filter" :size="13" />
             Apply
           </button>
-          <button type="button" class="btn-secondary py-1.5 text-xs" data-testid="pr-filter-reset" @click="resetFilters">
+          <button type="button" class="btn-secondary pr-btn" data-testid="pr-filter-reset" @click="resetFilters">
             Reset
           </button>
         </div>
         <div class="flex items-center gap-2 pb-0.5">
           <button
             type="button"
-            class="btn-secondary py-1.5 text-xs"
+            class="btn-secondary pr-btn"
             :disabled="listLoading"
             data-testid="pr-list-refresh"
             @click="loadList(false)"
@@ -739,14 +878,14 @@ watch(
             v-for="pr in pullRequests"
             :id="`code-pr-${pr.id}`"
             :key="pr.id"
-            class="flex scroll-mt-24 flex-wrap items-start gap-3 px-4 py-4 transition-colors sm:px-6"
+            class="pr-list-row"
             :data-testid="`pr-row-${pr.number}`"
           >
             <span class="mt-0.5 flex h-9 w-9 flex-none items-center justify-center rounded-full bg-violet-50 text-violet-700">
               <AppIcon name="pullRequest" :size="17" />
             </span>
             <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-2">
+              <div class="pr-row">
                 <button
                   type="button"
                   class="text-left text-sm font-semibold text-slate-900 hover:text-indigo-700"
@@ -781,7 +920,7 @@ watch(
                 <button
                   v-if="pr.work_item_id"
                   type="button"
-                  class="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-1 font-mono font-semibold text-indigo-700 hover:bg-indigo-100"
+                  class="pr-item-label"
                   @click="emit('open-work-item', pr.work_item_id)"
                 >
                   <AppIcon name="link" :size="11" />
@@ -796,18 +935,18 @@ watch(
                 <span v-if="pr.comments_count" class="text-slate-500">{{ pr.comments_count }} comment{{ pr.comments_count === 1 ? '' : 's' }}</span>
               </div>
             </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <button type="button" class="btn-secondary py-1.5 text-xs" @click="openDetail(pr, 'files')">
+            <div class="pr-row">
+              <button type="button" class="btn-secondary pr-btn" @click="openDetail(pr, 'files')">
                 <AppIcon name="file" :size="12" />
                 Files
               </button>
-              <button type="button" class="btn-secondary py-1.5 text-xs" @click="openDetail(pr)">
+              <button type="button" class="btn-secondary pr-btn" @click="openDetail(pr)">
                 View details
               </button>
               <button
                 v-if="pr.status === 'open' && canMerge"
                 type="button"
-                class="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                class="pr-merge-btn"
                 @click="emit('merge', pr)"
               >
                 Merge PR
@@ -827,7 +966,7 @@ watch(
           <div class="flex items-center gap-2">
             <button
               type="button"
-              class="btn-secondary py-1.5 text-xs"
+              class="btn-secondary pr-btn"
               :disabled="page <= 1 || listLoading"
               data-testid="pr-prev-page"
               @click="previousPage"
@@ -837,7 +976,7 @@ watch(
             </button>
             <button
               type="button"
-              class="btn-secondary py-1.5 text-xs"
+              class="btn-secondary pr-btn"
               :disabled="!listHasMore || listLoading"
               data-testid="pr-next-page"
               @click="nextPage"
@@ -851,7 +990,7 @@ watch(
     </template>
 
     <template v-else>
-      <div class="border-b border-slate-100 px-4 py-3 sm:px-6">
+      <div class="pr-head">
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div class="min-w-0">
             <button type="button" class="text-xs font-semibold text-indigo-700 hover:underline" data-testid="pr-detail-back" @click="closeDetail">
@@ -873,15 +1012,15 @@ watch(
               <span v-if="activePr.base_sha"> · base {{ shortId(activePr.base_sha, 10) }}</span>
             </p>
           </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <button type="button" class="btn-secondary py-1.5 text-xs" :disabled="detailLoading" data-testid="pr-detail-refresh" @click="refreshDetail">
+          <div class="pr-row">
+            <button type="button" class="btn-secondary pr-btn" :disabled="detailLoading" data-testid="pr-detail-refresh" @click="refreshDetail">
               <AppIcon name="refresh" :size="13" :class="{ 'animate-spin': detailLoading }" />
               Refresh
             </button>
             <button
               v-if="activePr?.work_item_id"
               type="button"
-              class="btn-secondary py-1.5 text-xs"
+              class="btn-secondary pr-btn"
               @click="emit('open-work-item', activePr.work_item_id)"
             >
               <AppIcon name="link" :size="12" />
@@ -890,7 +1029,7 @@ watch(
             <button
               v-if="activePr?.status === 'open' && canMerge"
               type="button"
-              class="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+              class="pr-merge-btn"
               @click="emit('merge', activePr)"
             >
               Merge PR
@@ -915,7 +1054,7 @@ watch(
           </span>
         </div>
         <div
-          class="mt-3 flex flex-wrap gap-1 border-b border-slate-200"
+          class="pr-tabs"
           role="tablist"
           aria-label="Pull request detail"
         >
@@ -927,8 +1066,8 @@ watch(
             role="tab"
             :aria-selected="detailTab === tab.id"
             :aria-controls="detailTab === tab.id ? `pr-panel-${tab.id}` : undefined"
-            class="border-b-2 px-3 py-2 text-xs font-semibold"
-            :class="detailTab === tab.id ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-600 hover:text-slate-800'"
+            class="pr-tab"
+            :class="detailTab === tab.id ? 'pr-tab-on' : 'pr-tab-off'"
             :data-testid="`pr-tab-${tab.id}`"
             @click="selectTab(tab.id)"
           >
@@ -943,7 +1082,7 @@ watch(
         id="pr-panel-conversation"
         role="tabpanel"
         aria-labelledby="pr-tab-conversation"
-        class="px-4 py-4 sm:px-6"
+        class="pr-section-panel"
       >
         <div v-if="detailLoading" class="pr-loading" role="status">
           <AppIcon name="loader" :size="16" class="animate-spin" />
@@ -961,9 +1100,193 @@ watch(
             </ul>
           </div>
           <div v-if="activePr?.description" class="mb-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
-            <p class="text-xs font-semibold uppercase tracking-wide text-slate-500">Description</p>
+            <p class="pr-section">Description</p>
             <p class="mt-1 whitespace-pre-wrap break-words text-sm text-slate-800">{{ activePr.description }}</p>
           </div>
+
+          <div
+            v-if="mergeBox"
+            class="mb-4 rounded-xl border p-3"
+            :class="mergeBox.blocked ? 'border-amber-200 bg-amber-50' : 'border-emerald-200 bg-emerald-50'"
+            data-testid="pr-merge-box"
+          >
+            <div class="pr-row">
+              <p class="text-xs font-semibold uppercase tracking-wide" :class="mergeBox.blocked ? 'text-amber-900' : 'text-emerald-900'">
+                {{ mergeBox.blocked ? 'Merge blocked' : 'Ready to merge' }}
+              </p>
+              <span class="badge pr-badge-neutral" data-testid="pr-merge-approvals">
+                {{ mergeBox.approval_count }} / {{ mergeBox.required_approvals }} approvals
+              </span>
+              <span v-if="mergeBox.stale_approvals.length" class="badge bg-amber-100 text-amber-800 ring-amber-300">
+                {{ mergeBox.stale_approvals.length }} stale
+              </span>
+            </div>
+            <ul v-if="mergeBox.blocked && mergeBox.reasons.length" class="mt-2 list-disc space-y-0.5 pl-4 text-xs text-amber-950" data-testid="pr-merge-reasons">
+              <li v-for="(reason, index) in mergeBox.reasons" :key="index">{{ reason }}</li>
+            </ul>
+            <p v-else-if="!mergeBox.blocked" class="mt-1 text-xs text-emerald-900">
+              All required reviews, checks and linked work are satisfied.
+            </p>
+            <p v-if="mergeBox.approvals.length" class="mt-1 text-[11px] text-slate-600">
+              Approved by {{ mergeBox.approvals.join(', ') }}
+            </p>
+            <p v-if="mergeBox.allow_self_approval" class="mt-1 text-[11px] text-slate-600">Self-approval is allowed by project policy.</p>
+          </div>
+
+          <div v-if="canReview && activePr?.status === 'open'" class="mb-4 rounded-xl border border-slate-200 bg-white p-3" data-testid="pr-review-form">
+            <p class="pr-section">Submit review</p>
+            <div class="mt-2 flex flex-wrap items-start gap-2">
+              <select v-model="reviewState" class="field-input w-40 py-1.5 text-xs" aria-label="Review decision" data-testid="pr-review-state">
+                <option value="approved">Approve</option>
+                <option value="changes_requested">Request changes</option>
+                <option value="commented">Comment</option>
+              </select>
+              <textarea
+                v-model="reviewBody"
+                rows="2"
+                class="field-input min-w-[12rem] flex-1 py-1.5 text-xs"
+                placeholder="Review comment"
+                aria-label="Review comment"
+                data-testid="pr-review-body"
+              ></textarea>
+              <button type="button" class="btn-primary pr-btn" :disabled="reviewBusy" data-testid="pr-review-submit" @click="submitReview">
+                <AppIcon v-if="reviewBusy" name="loader" :size="12" class="animate-spin" />
+                Submit review
+              </button>
+            </div>
+            <p class="pr-hint">Approvals bind to the current head commit; stale or self approvals are ignored when policy forbids them.</p>
+          </div>
+          <p v-if="reviewError" class="mb-3 text-xs font-medium text-red-700" role="alert" data-testid="pr-review-error">{{ reviewError }}</p>
+
+          <div v-if="reviews.length" class="mb-4 space-y-2" data-testid="pr-reviews">
+            <p class="pr-section">Reviews</p>
+            <div v-for="review in reviews" :key="review.id" class="pr-card" data-testid="pr-review-row">
+              <div class="pr-row">
+                <span class="text-xs font-semibold text-slate-900">{{ review.reviewer_name || review.reviewer || 'Unknown reviewer' }}</span>
+                <span class="badge" :class="reviewStateClass(review)">{{ review.state.replace(/_/g, ' ') }}</span>
+                <span v-if="review.stale" class="badge bg-amber-50 text-amber-700 ring-amber-200">Stale</span>
+                <span class="text-[11px] text-slate-500">{{ review.provider }} · {{ formatDateTime(review.submitted_at) }}</span>
+                <span v-if="review.commit_sha" class="font-mono text-[11px] text-slate-500">{{ shortId(review.commit_sha, 8) }}</span>
+                <button
+                  v-if="canReview && review.state !== 'dismissed'"
+                  type="button"
+                  class="pr-danger-link"
+                  :disabled="dismissingId === review.id"
+                  data-testid="pr-review-dismiss"
+                  @click="dismissReview(review)"
+                >
+                  Dismiss
+                </button>
+              </div>
+              <p v-if="review.body" class="mt-1 whitespace-pre-wrap break-words text-xs text-slate-700">{{ review.body }}</p>
+              <p v-if="review.state === 'dismissed' && review.dismissal_reason" class="pr-hint">
+                Dismissed: {{ review.dismissal_reason }}
+              </p>
+            </div>
+          </div>
+
+          <div class="mb-4" data-testid="pr-review-threads">
+            <div class="mb-2 flex items-center justify-between gap-2">
+              <p class="pr-section">Review threads</p>
+              <button
+                v-if="canReview && activePr?.status === 'open'"
+                type="button"
+                class="btn-secondary pr-btn-xs"
+                data-testid="pr-thread-new"
+                @click="threadOpen = !threadOpen"
+              >
+                {{ threadOpen ? 'Cancel' : 'New thread' }}
+              </button>
+            </div>
+            <div v-if="threadOpen" class="mb-3 space-y-2 rounded-xl border border-slate-200 p-3" data-testid="pr-thread-form">
+              <div class="flex flex-wrap gap-2">
+                <input
+                  v-model="threadPath"
+                  class="field-input min-w-[10rem] flex-1 py-1.5 text-xs"
+                  placeholder="src/path/file.ts"
+                  aria-label="Thread file path"
+                  data-testid="pr-thread-path"
+                />
+                <input
+                  v-model.number="threadLine"
+                  type="number"
+                  min="0"
+                  class="field-input w-24 py-1.5 text-xs"
+                  placeholder="Line"
+                  aria-label="Thread line"
+                  data-testid="pr-thread-line"
+                />
+              </div>
+              <textarea
+                v-model="threadBody"
+                rows="2"
+                class="field-input text-xs"
+                placeholder="Comment on this file and line"
+                aria-label="Thread comment"
+                data-testid="pr-thread-body"
+              ></textarea>
+              <button type="button" class="btn-primary pr-btn" :disabled="threadBusy" data-testid="pr-thread-submit" @click="createThread">
+                Start thread
+              </button>
+            </div>
+            <p v-if="threadError" class="mb-2 text-xs font-medium text-red-700" role="alert" data-testid="pr-thread-error">{{ threadError }}</p>
+            <div v-if="reviewThreads.length" class="space-y-2">
+              <article
+                v-for="thread in reviewThreads"
+                :key="thread.id"
+                class="rounded-xl border border-slate-200 px-3 py-2.5"
+                :data-testid="`pr-thread-${thread.id}`"
+              >
+                <div class="pr-row">
+                  <span class="pr-chip">
+                    {{ thread.path }}<span v-if="thread.line">:{{ thread.line }}</span>
+                  </span>
+                  <span class="badge" :class="thread.resolved ? 'bg-emerald-50 text-emerald-700 ring-emerald-200' : 'bg-amber-50 text-amber-700 ring-amber-200'">
+                    {{ thread.resolved ? 'Resolved' : 'Open' }}
+                  </span>
+                  <button
+                    v-if="canReview"
+                    type="button"
+                    class="pr-link ml-auto"
+                    :disabled="threadBusy"
+                    data-testid="pr-thread-toggle"
+                    @click="toggleThread(thread)"
+                  >
+                    {{ thread.resolved ? 'Reopen' : 'Resolve' }}
+                  </button>
+                </div>
+                <div class="mt-2 space-y-1.5">
+                  <div v-for="comment in thread.comments" :key="comment.id" class="pr-comment">
+                    <p class="text-[11px] font-semibold text-slate-700">
+                      {{ comment.author_name || comment.author || 'Unknown' }}
+                      <span class="font-normal text-slate-500">· {{ timeAgo(comment.created_at) }}</span>
+                    </p>
+                    <p class="mt-0.5 whitespace-pre-wrap break-words text-xs text-slate-800">{{ comment.body }}</p>
+                  </div>
+                </div>
+                <div v-if="canReview" class="mt-2 flex flex-wrap gap-2">
+                  <input
+                    v-model="replyByThread[thread.id]"
+                    class="field-input min-w-[10rem] flex-1 py-1.5 text-xs"
+                    placeholder="Reply to thread"
+                    :aria-label="`Reply to thread on ${thread.path}`"
+                    :data-testid="`pr-thread-reply-input-${thread.id}`"
+                  />
+                  <button
+                    type="button"
+                    class="btn-secondary pr-btn"
+                    :disabled="replyBusy === thread.id"
+                    :data-testid="`pr-thread-reply-${thread.id}`"
+                    @click="replyThread(thread)"
+                  >
+                    Reply
+                  </button>
+                </div>
+              </article>
+            </div>
+            <p v-else class="pr-muted" data-testid="pr-thread-empty">No review threads yet.</p>
+          </div>
+
           <div v-if="timeline.length" class="relative space-y-4" data-testid="pr-timeline">
             <div
               v-for="event in timeline"
@@ -971,10 +1294,10 @@ watch(
               class="flex gap-3"
               :data-testid="`pr-timeline-event-${event.id}`"
             >
-              <span class="mt-0.5 flex h-8 w-8 flex-none items-center justify-center rounded-full" :class="timelineTone(event)">
+              <span class="pr-avatar" :class="timelineTone(event)">
                 <AppIcon :name="event.type === 'commented' || event.type === 'review_comment' ? 'inbox' : event.type === 'commits_pushed' ? 'commit' : event.type === 'merged' ? 'check-circle' : 'pullRequest'" :size="14" />
               </span>
-              <div class="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2.5">
+              <div class="pr-timeline-card">
                 <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <span class="text-xs font-semibold text-slate-900">{{ actorName(event) }}</span>
                   <span v-if="event.actor && event.actor_name && event.actor !== event.actor_name" class="text-[11px] text-slate-500">@{{ event.actor }}</span>
@@ -992,7 +1315,7 @@ watch(
                 <div v-if="event.commit_sha" class="mt-2">
                   <button
                     type="button"
-                    class="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-1 font-mono text-[11px] font-semibold text-slate-700 hover:bg-slate-200"
+                    class="pr-sha-btn"
                     @click="emit('open-commit', event.commit_sha)"
                   >
                     <AppIcon name="commit" :size="11" />
@@ -1013,7 +1336,7 @@ watch(
         id="pr-panel-commits"
         role="tabpanel"
         aria-labelledby="pr-tab-commits"
-        class="px-4 py-4 sm:px-6"
+        class="pr-section-panel"
       >
         <div v-if="commitsLoading && !commits.length" class="pr-loading" role="status">
           <AppIcon name="loader" :size="16" class="animate-spin" />
@@ -1024,9 +1347,9 @@ watch(
           <button type="button" class="ml-2 font-semibold underline" @click="loadCommits(true)">Retry</button>
         </div>
         <template v-else>
-          <div v-if="commitsError" class="mb-3 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800" role="alert">{{ commitsError }}</div>
+          <div v-if="commitsError" class="pr-errbox" role="alert">{{ commitsError }}</div>
           <div v-if="commits.length" class="divide-y divide-slate-100" data-testid="pr-commits">
-            <div v-for="commit in commits" :key="commit.sha" class="flex flex-wrap items-start gap-3 py-3">
+            <div v-for="commit in commits" :key="commit.sha" class="pr-line">
               <span class="mt-0.5 flex h-8 w-8 flex-none items-center justify-center rounded-full bg-slate-100 text-slate-600">
                 <AppIcon name="commit" :size="14" />
               </span>
@@ -1069,7 +1392,7 @@ watch(
         id="pr-panel-checks"
         role="tabpanel"
         aria-labelledby="pr-tab-checks"
-        class="px-4 py-4 sm:px-6"
+        class="pr-section-panel"
       >
         <div v-if="checksLoading && !checksResponse" class="pr-loading" role="status">
           <AppIcon name="loader" :size="16" class="animate-spin" />
@@ -1080,7 +1403,7 @@ watch(
           <button type="button" class="ml-2 font-semibold underline" @click="loadChecks">Retry</button>
         </div>
         <template v-else>
-          <div v-if="checksError" class="mb-3 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800" role="alert">{{ checksError }}</div>
+          <div v-if="checksError" class="pr-errbox" role="alert">{{ checksError }}</div>
           <div v-if="checksResponse" class="mb-4 flex flex-wrap items-center gap-2 text-xs text-slate-600" data-testid="pr-checks-summary">
             <span class="badge pr-badge-neutral">{{ checks.length }} checks</span>
             <span class="badge bg-indigo-50 text-indigo-700 ring-indigo-200">{{ requiredCheckCount }} required</span>
@@ -1099,19 +1422,19 @@ watch(
             <article
               v-for="check in checks"
               :key="check.id"
-              class="overflow-hidden rounded-xl border"
+              class="pr-check-card"
               :class="isFailingStatus(check.status) || check.status === 'missing' ? 'border-red-200' : 'border-slate-200'"
               :data-testid="`pr-check-${check.id}`"
             >
-              <div class="flex flex-wrap items-start gap-3 px-3 py-3">
+              <div class="pr-check-row">
                 <span
-                  class="mt-0.5 flex h-7 w-7 flex-none items-center justify-center rounded-full ring-1 ring-inset"
+                  class="pr-round"
                   :class="checkStatusClass(check.status)"
                 >
                   <AppIcon :name="checkIcon(check.status)" :size="14" :class="{ 'animate-spin': check.status === 'running' }" />
                 </span>
                 <div class="min-w-0 flex-1">
-                  <div class="flex flex-wrap items-center gap-2">
+                  <div class="pr-row">
                     <p class="text-sm font-semibold text-slate-900">{{ check.name || check.context }}</p>
                     <span class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ring-inset" :class="checkStatusClass(check.status)">
                       {{ checkStatusLabel(check.status) }}
@@ -1140,7 +1463,7 @@ watch(
                     <button
                       v-if="check.steps.length"
                       type="button"
-                      class="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                      class="pr-mini-btn"
                       :aria-expanded="expandedChecks.has(check.id)"
                       @click="toggleCheckExpanded(check.id)"
                     >
@@ -1150,7 +1473,7 @@ watch(
                     <button
                       v-if="canOpenLog(check)"
                       type="button"
-                      class="btn-secondary py-1 text-[11px]"
+                      class="btn-secondary pr-btn-xs"
                       data-testid="pr-check-log"
                       @click="openLog(check)"
                     >
@@ -1160,7 +1483,7 @@ watch(
                     <button
                       v-if="check.commit_sha"
                       type="button"
-                      class="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-1 font-mono text-[11px] font-semibold text-slate-700 hover:bg-slate-200"
+                      class="pr-sha-btn"
                       data-testid="pr-check-commit"
                       @click="emit('open-commit', check.commit_sha)"
                     >
@@ -1168,7 +1491,7 @@ watch(
                       Commit {{ shortId(check.commit_sha, 10) }}
                     </button>
                   </div>
-                  <div v-if="expandedChecks.has(check.id)" class="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-2" data-testid="pr-check-steps">
+                  <div v-if="expandedChecks.has(check.id)" class="pr-steps" data-testid="pr-check-steps">
                     <ul class="space-y-1">
                       <li v-for="step in check.steps" :key="`${check.id}-${step.number}`" class="flex flex-wrap items-center gap-2 text-[11px]">
                         <span class="font-mono text-slate-500">#{{ step.number }}</span>
@@ -1195,7 +1518,7 @@ watch(
         id="pr-panel-files"
         role="tabpanel"
         aria-labelledby="pr-tab-files"
-        class="px-4 py-4 sm:px-6"
+        class="pr-section-panel"
       >
         <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-2 text-xs text-slate-600">
@@ -1242,7 +1565,7 @@ watch(
           <button type="button" class="ml-2 font-semibold underline" @click="loadFiles(true)">Retry</button>
         </div>
         <template v-else>
-          <div v-if="filesError" class="mb-3 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800" role="alert">{{ filesError }}</div>
+          <div v-if="filesError" class="pr-errbox" role="alert">{{ filesError }}</div>
           <div v-if="files.length" class="space-y-3" data-testid="pr-files">
             <article
               v-for="(file, index) in files"
@@ -1250,10 +1573,10 @@ watch(
               class="overflow-hidden rounded-xl border border-slate-200"
               :data-testid="`pr-file-row-${index}`"
             >
-              <div class="flex flex-wrap items-center gap-2 bg-slate-50 px-3 py-2">
+              <div class="pr-file-head">
                 <button
                   type="button"
-                  class="flex h-6 w-6 flex-none items-center justify-center rounded-md text-slate-600 hover:bg-slate-200"
+                  class="pr-chevron-btn"
                   :aria-expanded="!collapsedFiles.has(file.filename)"
                   :aria-label="`${collapsedFiles.has(file.filename) ? 'Expand' : 'Collapse'} diff for ${file.filename}`"
                   :data-testid="`pr-file-toggle-${index}`"
@@ -1268,7 +1591,7 @@ watch(
                 </div>
                 <span class="text-[11px] font-semibold text-emerald-700">+{{ file.additions }}</span>
                 <span class="text-[11px] font-semibold text-red-700">-{{ file.deletions }}</span>
-                <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100">
+                <label class="pr-file-toggle">
                   <input
                     type="checkbox"
                     class="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
@@ -1292,16 +1615,16 @@ watch(
                       <div
                         v-for="(line, lineIndex) in hunk.lines"
                         :key="`${file.filename}-u-${hunkIndex}-${lineIndex}`"
-                        class="grid min-w-[560px] grid-cols-[3rem_3rem_1.5rem_1fr] font-mono text-[11px] leading-5"
+                        class="pr-diff-row"
                         :class="unifiedRowClass(line.kind)"
                       >
-                        <span class="select-none px-1 text-right text-slate-600">{{ line.oldNumber ?? '' }}</span>
-                        <span class="select-none px-1 text-right text-slate-600">{{ line.newNumber ?? '' }}</span>
+                        <span class="pr-num">{{ line.oldNumber ?? '' }}</span>
+                        <span class="pr-num">{{ line.newNumber ?? '' }}</span>
                         <span
                           class="select-none text-center font-semibold"
                           :class="line.kind === 'add' ? 'text-emerald-700' : line.kind === 'del' ? 'text-red-700' : 'text-slate-500'"
                         >{{ markerFor(line.kind) }}</span>
-                        <pre class="whitespace-pre-wrap break-all px-2 font-mono text-slate-800">{{ line.text || ' ' }}</pre>
+                        <pre class="pr-diff-text">{{ line.text || ' ' }}</pre>
                       </div>
                     </template>
                     <template v-else>
@@ -1314,14 +1637,14 @@ watch(
                           class="grid grid-cols-[3rem_1.25rem_1fr] border-r border-slate-200"
                           :class="row.left ? unifiedRowClass(row.left.kind) : 'bg-slate-50'"
                         >
-                          <span class="select-none px-1 text-right text-slate-600">{{ row.left?.oldNumber ?? '' }}</span>
+                          <span class="pr-num">{{ row.left?.oldNumber ?? '' }}</span>
                           <span class="select-none text-center font-semibold" :class="row.left?.kind === 'del' ? 'text-red-700' : 'text-slate-500'">{{ row.left ? markerFor(row.left.kind) : '' }}</span>
-                          <pre class="whitespace-pre-wrap break-all px-2 font-mono text-slate-800">{{ row.left ? (row.left.text || ' ') : '' }}</pre>
+                          <pre class="pr-diff-text">{{ row.left ? (row.left.text || ' ') : '' }}</pre>
                         </div>
                         <div class="grid grid-cols-[3rem_1.25rem_1fr]" :class="row.right ? unifiedRowClass(row.right.kind) : 'bg-slate-50'">
-                          <span class="select-none px-1 text-right text-slate-600">{{ row.right?.newNumber ?? '' }}</span>
+                          <span class="pr-num">{{ row.right?.newNumber ?? '' }}</span>
                           <span class="select-none text-center font-semibold" :class="row.right?.kind === 'add' ? 'text-emerald-700' : 'text-slate-500'">{{ row.right ? markerFor(row.right.kind) : '' }}</span>
-                          <pre class="whitespace-pre-wrap break-all px-2 font-mono text-slate-800">{{ row.right ? (row.right.text || ' ') : '' }}</pre>
+                          <pre class="pr-diff-text">{{ row.right ? (row.right.text || ' ') : '' }}</pre>
                         </div>
                       </div>
                     </template>
@@ -1330,7 +1653,7 @@ watch(
                 <p v-else-if="file.binary || parsedFor(file).binary" class="px-3 py-3 text-xs text-slate-600">
                   Binary file — no textual diff available.
                 </p>
-                <pre v-else-if="file.patch" class="max-h-72 overflow-auto border-t border-slate-200 bg-slate-950 px-3 py-3 font-mono text-[11px] leading-5 text-slate-100" tabindex="0"><code>{{ file.patch }}</code></pre>
+                <pre v-else-if="file.patch" class="pr-pre" tabindex="0"><code>{{ file.patch }}</code></pre>
                 <p v-else class="px-3 py-3 text-xs text-slate-500">No textual diff available.</p>
               </div>
             </article>
@@ -1358,7 +1681,7 @@ watch(
       </div>
       <pre
         v-else
-        class="max-h-[60vh] overflow-auto rounded-xl bg-slate-950 p-3 font-mono text-[11px] leading-5 text-slate-100"
+        class="pr-log-pre"
         tabindex="0"
         data-testid="pr-log-content"
       ><code>{{ logText || 'No log output was returned for this job.' }}</code></pre>

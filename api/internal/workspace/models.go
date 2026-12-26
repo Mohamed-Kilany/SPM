@@ -62,6 +62,12 @@ type MergePolicy struct {
 	RequireLinkedWorkItem bool `json:"require_linked_work_item"`
 	RequireApprovedReview bool `json:"require_approved_review"`
 	RequirePassingChecks  bool `json:"require_passing_checks"`
+	// RequiredApprovals is the minimum number of distinct non-author approvals
+	// on the current head commit when RequireApprovedReview is enabled.
+	RequiredApprovals int `json:"required_approvals"`
+	// AllowSelfApproval opts a project out of the default anti-self-approval
+	// rule. It is false by default so an author never approves their own PR.
+	AllowSelfApproval bool `json:"allow_self_approval"`
 }
 
 // BoardSettings carries the project board policy. WIP limits are keyed by the
@@ -92,6 +98,8 @@ func DefaultProjectSettings() ProjectSettings {
 			RequireLinkedWorkItem: true,
 			RequireApprovedReview: false,
 			RequirePassingChecks:  true,
+			RequiredApprovals:     1,
+			AllowSelfApproval:     false,
 		},
 		Board: BoardSettings{
 			WIPLimits:    map[string]int{},
@@ -538,6 +546,7 @@ type PullRequest struct {
 	SourceBranchID     *uuid.UUID         `json:"source_branch_id"`
 	TargetBranch       string             `json:"target_branch"`
 	Author             string             `json:"author"`
+	AuthorID           *uuid.UUID         `json:"author_id"`
 	Status             string             `json:"status"`
 	ReviewStatus       string             `json:"review_status"`
 	MergeCommitSHA     string             `json:"merge_commit_sha"`
@@ -558,6 +567,76 @@ type PullRequest struct {
 	CreatedAt          time.Time          `json:"created_at"`
 	UpdatedAt          time.Time          `json:"updated_at"`
 	MergedAt           *time.Time         `json:"merged_at"`
+}
+
+// PullRequestReview is a first-class review decision tied to a reviewer and the
+// reviewed commit SHA. Provider reviews are synchronized into the same table.
+type PullRequestReview struct {
+	ID              uuid.UUID  `json:"id"`
+	PullRequestID   uuid.UUID  `json:"pull_request_id"`
+	ReviewerID      *uuid.UUID `json:"reviewer_id"`
+	Reviewer        string     `json:"reviewer"`
+	ReviewerName    string     `json:"reviewer_name"`
+	Provider        string     `json:"provider"`
+	ProviderID      *int64     `json:"provider_id"`
+	State           string     `json:"state"`
+	Body            string     `json:"body"`
+	CommitSHA       string     `json:"commit_sha"`
+	Stale           bool       `json:"stale"`
+	DismissedBy     *uuid.UUID `json:"dismissed_by"`
+	DismissedAt     *time.Time `json:"dismissed_at"`
+	DismissalReason string     `json:"dismissal_reason"`
+	SubmittedAt     time.Time  `json:"submitted_at"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+}
+
+// PullRequestReviewComment is one plain-text message inside a review thread.
+type PullRequestReviewComment struct {
+	ID            uuid.UUID  `json:"id"`
+	ThreadID      uuid.UUID  `json:"thread_id"`
+	PullRequestID uuid.UUID  `json:"pull_request_id"`
+	ReviewID      *uuid.UUID `json:"review_id"`
+	AuthorID      *uuid.UUID `json:"author_id"`
+	Author        string     `json:"author"`
+	AuthorName    string     `json:"author_name"`
+	Body          string     `json:"body"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+// PullRequestReviewThread is a resolvable inline discussion anchored to a file.
+type PullRequestReviewThread struct {
+	ID            uuid.UUID                  `json:"id"`
+	PullRequestID uuid.UUID                  `json:"pull_request_id"`
+	Path          string                     `json:"path"`
+	Line          int                        `json:"line"`
+	CommitSHA     string                     `json:"commit_sha"`
+	Resolved      bool                       `json:"resolved"`
+	ResolvedBy    *uuid.UUID                 `json:"resolved_by"`
+	ResolvedAt    *time.Time                 `json:"resolved_at"`
+	CreatedBy     *uuid.UUID                 `json:"created_by"`
+	CreatedAt     time.Time                  `json:"created_at"`
+	UpdatedAt     time.Time                  `json:"updated_at"`
+	Comments      []PullRequestReviewComment `json:"comments"`
+}
+
+// PullRequestMergeBox is the server-side merge policy evaluation. Reasons
+// lists every blocking condition so the UI can explain all of them.
+type PullRequestMergeBox struct {
+	Blocked             bool     `json:"blocked"`
+	Reasons             []string `json:"reasons"`
+	RequiredApprovals   int      `json:"required_approvals"`
+	AllowSelfApproval   bool     `json:"allow_self_approval"`
+	ApprovalCount       int      `json:"approval_count"`
+	Approvals           []string `json:"approvals"`
+	StaleApprovals      []string `json:"stale_approvals"`
+	ChangesRequestedBy  []string `json:"changes_requested_by"`
+	LinkedWorkItem      bool     `json:"linked_work_item"`
+	RequiredChecksKnown bool     `json:"required_checks_known"`
+	RequiredChecks      []string `json:"required_checks"`
+	FailingChecks       []string `json:"failing_checks"`
+	PendingChecks       []string `json:"pending_checks"`
 }
 
 // Build is a CI execution. Every field is projected from provider evidence;

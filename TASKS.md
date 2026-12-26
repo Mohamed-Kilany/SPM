@@ -2356,22 +2356,48 @@ actions still work), permission-filtered.
   enforcement point.
 
 #### GOV-03 · Reviewer identity and anti-self-approval
-- **Status:** TODO · **Priority:** P0 · **Estimate:** L · **Branch:** `feature/code-reviews-identity`
+- **Status:** DONE · **Priority:** P0 · **Estimate:** L · **Branch:** `feature/code-reviews-identity`
 - **Depends on:** GOV-01, COD-03
 - **Scope:** Add first-class pull request reviews: `pr_reviews` (reviewer, state, body,
   commit SHA, timestamps), review comments/threads, reviewer assignment and merge policy
   evaluation using real identities. Sync with Gitea where possible; never trust a client
   `review_status` string.
 - **Acceptance criteria:**
-  - [ ] A user cannot approve their own PR when policy forbids it.
-  - [ ] An approval is tied to a reviewer and a commit SHA; a new push marks it stale.
-  - [ ] Merge policy requires N distinct non-author approvals and all required checks.
-  - [ ] Request changes blocks merge until resolved/dismissed by an authorized reviewer.
-  - [ ] Review comments are threaded, resolvable and auditable.
-  - [ ] The UI merge box explains every blocking reason.
-- **Tests/evidence:** API tests for self-approval, stale approval, duplicate approval,
-  changes-requested, merge policy; integration with Gitea review state.
-- **Docs/telemetry:** `docs/CODE-REVIEW.md`, review audit events, review latency metric.
+  - [x] A user cannot approve their own PR when policy forbids it.
+  - [x] An approval is tied to a reviewer and a commit SHA; a new push marks it stale.
+  - [x] Merge policy requires N distinct non-author approvals and all required checks.
+  - [x] Request changes blocks merge until resolved/dismissed by an authorized reviewer.
+  - [x] Review comments are threaded, resolvable and auditable.
+  - [x] The UI merge box explains every blocking reason.
+- **Tests/evidence:** `api/internal/workspace/handler_reviews_test.go` covers self-approval,
+  stale/mismatched commit approvals, duplicate decisions, comment-only reviews, required
+  non-author approvals, changes-requested, failing/pending/missing required checks and the
+  pure merge-box reasons. `api/internal/webhook/workspace_sync_test.go` covers Gitea review
+  state mapping and dismissal sync. `api/tests/integration/code_reviews_test.go` runs
+  against real PostgreSQL and a mock Gitea server, proving provider review identity sync,
+  `403 SELF_APPROVAL_FORBIDDEN`, `409 DUPLICATE_REVIEW`, stale approvals after a new head,
+  server-derived `review_status` ignoring client input, dismiss/resolve/reopen threads,
+  merge blocking until renewed approval and a green required check, provider merge and
+  review audit rows. UI component tests cover the merge box, review form/history and
+  threads; Playwright/axe passes with the lazy PR UI. Migration `030_pr_reviews.sql` adds
+  `pull_requests.author_id`, `pr_reviews`, `pr_review_threads` and `pr_review_comments`
+  with leading FK indexes and a rollback companion. The final code head `b8cd13e` passed
+  all 11 required contexts in run
+  [51928730468](https://github.com/Mohamed-Kilany/SPM/actions/runs/51928730468):
+  `Go: fmt, vet, test, build` in 2m0s, `UI: typecheck, test, build` in 34s,
+  `Integration: real dependencies` in 4m11s, `E2E: Playwright and axe` in 6m57s and
+  `Images: docker build` in 2m24s, with CodeQL run
+  [51928730501](https://github.com/Mohamed-Kilany/SPM/actions/runs/51928730501),
+  dependency review, Compose and pytest green. The first gate run exposed a PostgreSQL
+  parameter-type mismatch in review identity lookups, fixed by explicit `varchar` casts in
+  `b8cd13e`. Merged as PR #97.
+- **Docs/telemetry:** [`docs/CODE-REVIEW.md`](docs/CODE-REVIEW.md) is the review and
+  merge-policy contract. `pull_request.review.submitted`, `.dismissed`, `.rejected`,
+  `.review_thread.created`, `.review_comment.created`, `.review_thread.resolved` and
+  `.review_thread.reopened`, `pull_request.reviewers.assigned` and `pull_request.merge`
+  audit events carry reviewer and commit evidence. `spm_pr_reviews_total{state,result}` and
+  `spm_pr_review_latency_seconds{state}` are exported and documented in
+  [`docs/OBSERVABILITY.md`](docs/OBSERVABILITY.md).
 
 #### GOV-04 · Append-only audit log service
 - **Status:** DONE · **Priority:** P0 · **Estimate:** L · **Branch:** `feature/audit-log`
@@ -5687,7 +5713,7 @@ labels must exist in the repository.
 | Phase | Prefix | Cards | Done | In progress | Todo |
 |---|---|---|---|---|---|
 | 0 - Baseline, truth and delivery gate | `BASE` | 9 | 8 | 0 | 1 |
-| 1 - Identity, authorization, audit | `GOV` | 12 | 5 | 0 | 7 |
+| 1 - Identity, authorization, audit | `GOV` | 12 | 6 | 0 | 6 |
 | 2 — Design system and shell | `UX` | 16 | 0 | 0 | 16 |
 | 3 — Screen redesigns | `UI` | 16 | 0 | 0 | 16 |
 | 4 - Planning, board, test depth | `PLN`, `BRD`, `TST` | 13 | 11 | 0 | 2 |
@@ -5696,7 +5722,7 @@ labels must exist in the repository.
 | 7 — AI | `AI` | 9 | 0 | 0 | 9 |
 | 8 - Observability and operations | `OBS`, `OPS` | 20 | 3 | 0 | 17 |
 | 9 - Quality and certification | `QAT` | 10 | 4 | 0 | 6 |
-| **Total** | - | **128** | **37** | **0** | **91** |
+| **Total** | - | **128** | **38** | **0** | **90** |
 
 ### C.2 Card index by phase
 
@@ -5717,7 +5743,6 @@ labels must exist in the repository.
 
 | Task | Why it blocks release |
 |---|---|
-| `GOV-03` | Self-approval and client-supplied review state make reviews meaningless |
 | `AI-02` | Without a persistent index, AI results are stale and unbounded |
 | `AI-03` | Without permission-aware retrieval, AI can leak cross-project data |
 | `AI-07` | Prompt injection is an unmitigated action/exfiltration risk |
@@ -5771,6 +5796,7 @@ labels must exist in the repository.
 | 2026-12-25 | Closed COD-01: Gitea inventory sync now refreshes repositories, default-branch protection, branches, tags and commits into a bounded cache with explicit `ok`/`missing`/`renamed`/`error` state and audited manual reconciliation. Migration `028_repository_sync` plus rollback adds provider/sync columns, branch metadata and `git_tags` with a leading repository index; `reposync.Syncer` bounds provider pages (branches 10, tags 5, commits 2 at 50/page), applies under an advisory lock with idempotent upserts and a 500-commit cap, preserves cached history on failures/deletion/rename and emits `gitea-repos` reconcile metrics plus shared Gitea latency. Added paginated repository/tag/branch/commit endpoints with cache fallback and `POST .../repoId/sync`; the Code workspace shows sync state/error, protected default branch, Tags, load-more pagination and cache notices. Added provider/unit tests, mock-Gitea real-PostgreSQL integration coverage, linked-SDLC sync/tag Playwright assertions, `docs/REPOSITORY-SYNC.md` and updated observability/data-model docs. The final code head `513d36a` passed all 11 required contexts in run [51838850169](https://github.com/Mohamed-Kilany/SPM/actions/runs/51838850169): `Go: fmt, vet, test, build` in 1m58s, `UI: typecheck, test, build` in 28s, `Integration: real dependencies` in 3m24s and `E2E: Playwright and axe` in 6m47s, with CodeQL run [51838850149](https://github.com/Mohamed-Kilany/SPM/actions/runs/51838850149), dependency review, Compose, images and pytest green. The gate exposed a PostgreSQL parameter-type mismatch and test timestamp comparison; both fixed. New reachable GO-2026-7051/7052 advisories also required bumping the baseline to Go `1.27.5`, `x/net` `v0.64.0` and `x/crypto` `v0.60.0` across `go.mod` and builder images. Merged as PR #93 | Maintainer |
 | 2026-12-26 | Closed COD-02: added metadata-first >1 MB and binary guards, streamed raw/LFS downloads, provider-derived blame from bounded history and diffs, path-filtered commit history, server-paginated 10,000-file tree search, line permalinks, deep links and dependency-free offline syntax highlighting. Added fixture, performance, real-PostgreSQL integration and Playwright tree/file/blame/permalink/history/download coverage plus `docs/CODE-BROWSER.md`; bumped `postcss-selector-parser` to 6.1.6 for Dependabot alert #24. The final code head `a14f37c` passed all 11 required contexts in run [51848401814](https://github.com/Mohamed-Kilany/SPM/actions/runs/51848401814): `Go: fmt, vet, test, build` in 2m1s, `UI: typecheck, test, build` in 29s, `Integration: real dependencies` in 4m13s and `E2E: Playwright and axe` in 6m3s, with CodeQL run [51848401808](https://github.com/Mohamed-Kilany/SPM/actions/runs/51848401808), dependency review, Compose, images and pytest green. The gate exposed and fixed an integration test router that used concrete IDs instead of route params. Merged as PR #95 | Maintainer |
 | 2026-12-26 | Closed COD-03: added provider-first filtered/paginated pull request listings with cache fallback, detail timeline, commits, required/optional checks with durations/failure reasons and synthesized missing contexts, a 1 MiB authenticated job-log proxy, paginated changed files with 2 MiB bounded diff patches, lazy-loaded PR UI with unified/split/collapse/viewed state and `modulePreload: false`, migration `029_pull_request_projection` plus rollback, webhook projection enrichment, and `docs/PR-CHECKS.md`. Added provider/unit/performance-style bound tests, mock-Gitea real-PostgreSQL integration coverage and Playwright PR/checks/files/axe coverage. The final code head `114aa5f` passed all 11 required contexts in run [51857144281](https://github.com/Mohamed-Kilany/SPM/actions/runs/51857144281): `Go: fmt, vet, test, build` in 2m29s, `UI: typecheck, test, build` in 35s, `Integration: real dependencies` in 4m13s and `E2E: Playwright and axe` in 5m50s, with CodeQL run [51857144297](https://github.com/Mohamed-Kilany/SPM/actions/runs/51857144297), dependency review, Compose, images and pytest green. The gate exposed and fixed an unquoted OpenAPI description and a null `merged_by` projection insert. Merged as PR #96 | Maintainer |
+| 2026-12-26 | Closed GOV-03: added first-class `pr_reviews`, review threads/comments and `pull_requests.author_id`, server-side reviewer identity, anti-self-approval, head-bound approvals with stale marking on new pushes, duplicate-approval rejection, request-changes dismissal rules and centralized merge-box evaluation for both merge paths. Five `pr.review` routes, OpenAPI schemas, Gitea detail/webhook review sync, reviewer assignment audit events, review audit/activity events, `spm_pr_reviews_total`/`spm_pr_review_latency_seconds` metrics and `docs/CODE-REVIEW.md` were added; the lazy PR UI now shows the merge box with all blocking reasons, review form/history and threaded comments. Migration `030_pr_reviews` plus rollback, unit/webhook/UI tests, mock-Gitea real-PostgreSQL integration coverage and Playwright/axe assertions were added; the JS gzip budget was raised to 233,000 B and documented. The final code head `b8cd13e` passed all 11 required contexts in run [51928730468](https://github.com/Mohamed-Kilany/SPM/actions/runs/51928730468): `Go: fmt, vet, test, build` in 2m0s, `UI: typecheck, test, build` in 34s, `Integration: real dependencies` in 4m11s, `E2E: Playwright and axe` in 6m57s and `Images: docker build` in 2m24s, with CodeQL run [51928730501](https://github.com/Mohamed-Kilany/SPM/actions/runs/51928730501), dependency review, Compose and pytest green. The first gate run exposed a PostgreSQL parameter-type mismatch in review identity lookups, fixed by explicit `varchar` casts in `b8cd13e`. Merged as PR #97 | Maintainer |
 
 > **Maintenance rule:** when a task moves to `DONE`, update its card status, the totals in
 > C.1, and (if a P0) mark it closed in C.3 in the same PR. `TASKS.md` is reviewed at every

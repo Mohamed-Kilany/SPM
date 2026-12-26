@@ -134,8 +134,16 @@ stream tickets. Password changes record `password_changed: true` instead.
 | `work_item.move` | `internal/workspace` | Before/after status for every successful board or drawer status change |
 | `repository.create` | `internal/workspace` | Webhook token is never recorded |
 | `branch.create` | `internal/workspace` | - |
-| `pull_request.create` | `internal/workspace` | - |
-| `pull_request.merge` | `internal/workspace` | Merge commit SHA |
+| `pull_request.create` | `internal/workspace` | Number, author, source branch, head SHA and requested reviewers |
+| `pull_request.merge` | `internal/workspace` | Merge commit SHA and server-evaluated approval evidence |
+| `pull_request.reviewers.assigned` | `internal/workspace` | Updated requested reviewer list |
+| `pull_request.review.submitted` | `internal/workspace` | Reviewer, state, commit SHA and stale flag |
+| `pull_request.review.dismissed` | `internal/workspace` | Previous state, reason and dismissing actor |
+| `pull_request.review.rejected` | `internal/workspace` | Denied self-approval, duplicate approval or author dismissal |
+| `pull_request.review_thread.created` | `internal/workspace` | Path, line, commit SHA and first comment id |
+| `pull_request.review_thread.resolved` | `internal/workspace` | Thread id and resolving actor |
+| `pull_request.review_thread.reopened` | `internal/workspace` | Thread id and reopening actor |
+| `pull_request.review_comment.created` | `internal/workspace` | Thread id and author |
 | `environment.create` | `internal/workspace` | Type and name |
 | `deployment.create` | `internal/workspace` | Environment, status, version, release |
 | `deployment.status` | `internal/workspace` | Status and health status |

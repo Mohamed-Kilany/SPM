@@ -265,17 +265,18 @@ func (h *Handler) repositoryRemote(ctx context.Context, projectID, repositoryID 
 }
 
 type pullRequestRequest struct {
-	RepositoryID   uuid.UUID  `json:"repository_id"`
-	WorkItemID     *uuid.UUID `json:"work_item_id"`
-	Number         int        `json:"number"`
-	Title          string     `json:"title"`
-	Description    string     `json:"description"`
-	SourceBranchID *uuid.UUID `json:"source_branch_id"`
-	TargetBranch   string     `json:"target_branch"`
-	Author         string     `json:"author"`
-	Status         string     `json:"status"`
-	ReviewStatus   string     `json:"review_status"`
-	MergeCommitSHA string     `json:"merge_commit_sha"`
+	RepositoryID       uuid.UUID  `json:"repository_id"`
+	WorkItemID         *uuid.UUID `json:"work_item_id"`
+	Number             int        `json:"number"`
+	Title              string     `json:"title"`
+	Description        string     `json:"description"`
+	SourceBranchID     *uuid.UUID `json:"source_branch_id"`
+	TargetBranch       string     `json:"target_branch"`
+	Author             string     `json:"author"`
+	Status             string     `json:"status"`
+	ReviewStatus       string     `json:"review_status"`
+	MergeCommitSHA     string     `json:"merge_commit_sha"`
+	RequestedReviewers []string   `json:"requested_reviewers"`
 }
 
 func (h *Handler) CreatePullRequest(c *gin.Context) {
@@ -298,15 +299,13 @@ func (h *Handler) CreatePullRequest(c *gin.Context) {
 	if req.Status == "" {
 		req.Status = "open"
 	}
-	if req.ReviewStatus == "" {
-		req.ReviewStatus = "pending"
-	}
 	if !oneOf(req.Status, "open", "draft", "merged", "closed") {
 		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", "Pull request status is not valid")
 		return
 	}
-	if !oneOf(req.ReviewStatus, "pending", "approved", "changes_requested") {
-		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", "Review status is not valid")
+	reviewers, err := normalizeRequestedReviewers(req.RequestedReviewers)
+	if err != nil {
+		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
 		return
 	}
 	if err := h.ensureBelongs(c.Request.Context(), "git_repositories", projectID, req.RepositoryID); err != nil {
@@ -323,13 +322,26 @@ func (h *Handler) CreatePullRequest(c *gin.Context) {
 			return
 		}
 	}
+	actor, err := h.resolveActorProfile(c.Request.Context(), c)
+	author := strings.TrimSpace(req.Author)
+	var authorArg any
+	if err == nil {
+		author = actor.Username
+		authorArg = actor.ID
+	} else if !errors.Is(err, errNoActorIdentity) {
+		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to resolve pull request author")
+		return
+	}
+	if author == "" {
+		author = "unknown"
+	}
 
 	repoName, _, provider, err := h.repositoryRemote(c.Request.Context(), projectID, req.RepositoryID)
 	if err != nil {
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load repository")
 		return
 	}
-	sourceBranch, err := h.branchName(c.Request.Context(), projectID, req.RepositoryID, req.SourceBranchID, *req.WorkItemID)
+	sourceBranch, sourceHeadSHA, err := h.sourceBranchInfo(c.Request.Context(), projectID, req.RepositoryID, req.SourceBranchID, *req.WorkItemID)
 	if err != nil || sourceBranch == "" {
 		apiError(c, http.StatusUnprocessableEntity, "TRACEABILITY_ERROR", "Select a source branch created from the linked work item")
 		return
@@ -348,13 +360,14 @@ func (h *Handler) CreatePullRequest(c *gin.Context) {
 		apiError(c, http.StatusUnprocessableEntity, "VALIDATION_ERROR", "A pull request number could not be allocated")
 		return
 	}
+	reviewersJSON, _ := json.Marshal(reviewers)
 	var id uuid.UUID
 	err = h.store.DB().QueryRow(c.Request.Context(), `
 		INSERT INTO pull_requests (repository_id, work_item_id, number, title, description, source_branch_id,
-		target_branch, author, status, review_status, merge_commit_sha)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+		target_branch, author, author_id, status, review_status, merge_commit_sha, head_sha, requested_reviewers)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending',$11,$12,$13::jsonb) RETURNING id`,
 		req.RepositoryID, req.WorkItemID, req.Number, req.Title, req.Description, req.SourceBranchID,
-		req.TargetBranch, req.Author, req.Status, req.ReviewStatus, req.MergeCommitSHA).Scan(&id)
+		req.TargetBranch, author, authorArg, req.Status, req.MergeCommitSHA, sourceHeadSHA, reviewersJSON).Scan(&id)
 	if err != nil {
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to create pull request")
 		return
@@ -363,36 +376,37 @@ func (h *Handler) CreatePullRequest(c *gin.Context) {
 	h.recordAudit(c, projectID, audit.Entry{
 		Action: "pull_request.create", TargetType: "pull_request", TargetID: id.String(),
 		Result: "success", After: map[string]any{
-			"number": req.Number, "title": req.Title, "source_branch": sourceBranch, "target_branch": req.TargetBranch,
+			"number": req.Number, "title": req.Title, "author": author, "source_branch": sourceBranch,
+			"target_branch": req.TargetBranch, "head_sha": sourceHeadSHA, "requested_reviewers": reviewers,
 		},
 	})
 	c.JSON(http.StatusCreated, gin.H{"id": id, "number": req.Number, "html_url": htmlURL, "source_branch": sourceBranch})
 }
 
-func (h *Handler) branchName(ctx context.Context, projectID, repositoryID uuid.UUID, branchID *uuid.UUID, workItemID uuid.UUID) (string, error) {
-	var name string
+func (h *Handler) sourceBranchInfo(ctx context.Context, projectID, repositoryID uuid.UUID, branchID *uuid.UUID, workItemID uuid.UUID) (string, string, error) {
+	var name, headSHA string
 	if branchID != nil {
 		err := h.store.DB().QueryRow(ctx, `
-			SELECT b.name FROM git_branches b JOIN git_repositories r ON r.id=b.repository_id
-			WHERE b.id=$1 AND b.repository_id=$2 AND r.project_id=$3`, *branchID, repositoryID, projectID).Scan(&name)
+			SELECT b.name, COALESCE(b.head_commit_sha, '') FROM git_branches b JOIN git_repositories r ON r.id=b.repository_id
+			WHERE b.id=$1 AND b.repository_id=$2 AND r.project_id=$3`, *branchID, repositoryID, projectID).Scan(&name, &headSHA)
 		if err == nil {
-			return name, nil
+			return name, headSHA, nil
 		}
 	}
 	err := h.store.DB().QueryRow(ctx, `
-		SELECT b.name FROM git_branches b JOIN git_repositories r ON r.id=b.repository_id
+		SELECT b.name, COALESCE(b.head_commit_sha, '') FROM git_branches b JOIN git_repositories r ON r.id=b.repository_id
 		WHERE b.work_item_id=$1 AND b.repository_id=$2 AND r.project_id=$3
-		ORDER BY b.updated_at DESC LIMIT 1`, workItemID, repositoryID, projectID).Scan(&name)
-	return name, err
+		ORDER BY b.updated_at DESC LIMIT 1`, workItemID, repositoryID, projectID).Scan(&name, &headSHA)
+	return name, headSHA, err
 }
 
 type pullRequestUpdate struct {
-	Title          string `json:"title"`
-	Description    string `json:"description"`
-	Status         string `json:"status"`
-	ReviewStatus   string `json:"review_status"`
-	MergeCommitSHA string `json:"merge_commit_sha"`
-	TargetBranch   string `json:"target_branch"`
+	Title              string    `json:"title"`
+	Description        string    `json:"description"`
+	Status             string    `json:"status"`
+	MergeCommitSHA     string    `json:"merge_commit_sha"`
+	TargetBranch       string    `json:"target_branch"`
+	RequestedReviewers *[]string `json:"requested_reviewers"`
 }
 
 // MergePullRequest merges the remote Gitea pull request and records the outcome.
@@ -409,17 +423,8 @@ func (h *Handler) MergePullRequest(c *gin.Context) {
 		MergeCommitSHA string `json:"merge_commit_sha"`
 	}
 	_ = c.ShouldBindJSON(&req)
-
-	var status, reviewStatus, provider, repoName, mergeSHA, targetBranch string
-	var number int
-	var repoID uuid.UUID
-	var workItemID, branchID *uuid.UUID
-	err := h.store.DB().QueryRow(c.Request.Context(), `
-		SELECT p.status, p.review_status, p.number, p.repository_id, p.work_item_id, p.source_branch_id,
-		       COALESCE(p.merge_commit_sha,''), r.provider, r.name, COALESCE(NULLIF(p.target_branch,''),'main')
-		FROM pull_requests p JOIN git_repositories r ON r.id=p.repository_id
-		WHERE p.id=$1 AND r.project_id=$2`, prID, projectID).
-		Scan(&status, &reviewStatus, &number, &repoID, &workItemID, &branchID, &mergeSHA, &provider, &repoName, &targetBranch)
+	ctx := c.Request.Context()
+	target, err := h.loadPullRequestTarget(ctx, projectID, prID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		apiError(c, http.StatusNotFound, "NOT_FOUND", "Pull request not found")
 		return
@@ -428,37 +433,48 @@ func (h *Handler) MergePullRequest(c *gin.Context) {
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load pull request")
 		return
 	}
-	if status == "merged" {
-		c.JSON(http.StatusOK, gin.H{"id": prID, "status": "merged", "number": number})
+	pr := target.PullRequest
+	if pr.Status == "merged" {
+		c.JSON(http.StatusOK, gin.H{"id": prID, "status": "merged", "number": pr.Number})
 		return
 	}
 	if req.MergeCommitSHA == "" {
-		req.MergeCommitSHA = mergeSHA
+		req.MergeCommitSHA = pr.MergeCommitSHA
 	}
-	if req.MergeCommitSHA == "" && branchID != nil {
-		_ = h.store.DB().QueryRow(c.Request.Context(), `SELECT COALESCE(head_commit_sha,'') FROM git_branches WHERE id=$1`, *branchID).Scan(&req.MergeCommitSHA)
+	if req.MergeCommitSHA == "" && pr.SourceBranchID != nil {
+		_ = h.store.DB().QueryRow(ctx, `SELECT COALESCE(head_commit_sha,'') FROM git_branches WHERE id=$1`, *pr.SourceBranchID).Scan(&req.MergeCommitSHA)
 	}
-	if blocked := h.checkMergePolicy(c.Request.Context(), projectID, repoID, workItemID, branchID, reviewStatus, req.MergeCommitSHA); len(blocked) > 0 {
+	if req.MergeCommitSHA == "" {
+		req.MergeCommitSHA = pr.HeadSHA
+	}
+	mergeBox, err := h.buildPullRequestMergeBox(ctx, projectID, target, req.MergeCommitSHA)
+	if err != nil {
+		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to evaluate merge policy")
+		return
+	}
+	if mergeBox.Blocked {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{
-			"error":   errorBody{Code: "MERGE_POLICY_BLOCKED", Message: "Merge blocked: " + strings.Join(blocked, "; ")},
-			"details": blocked,
+			"error":     errorBody{Code: "MERGE_POLICY_BLOCKED", Message: "Merge blocked: " + strings.Join(mergeBox.Reasons, "; ")},
+			"details":   mergeBox.Reasons,
+			"merge_box": mergeBox,
 		})
 		return
 	}
-	if provider == "gitea" && h.git != nil {
-		if err := h.git.MergePullRequest(c.Request.Context(), repoName, number); err != nil {
+	if target.Provider == "gitea" && h.git != nil {
+		if err := h.git.MergePullRequest(ctx, target.RepositoryName, pr.Number); err != nil {
 			apiError(c, http.StatusUnprocessableEntity, "GIT_MERGE_FAILED", err.Error())
 			return
 		}
 		// The merge commit is created by Gitea; use the target branch head as
 		// the authoritative SHA so the queued build and traceability evidence
 		// point at the commit that is actually on the protected branch.
-		if sha, lookupErr := h.git.GetRepositoryBranch(c.Request.Context(), repoName, targetBranch); lookupErr == nil && sha != "" {
+		targetBranch := firstNonEmptyText(pr.TargetBranch, target.DefaultBranch)
+		if sha, lookupErr := h.git.GetRepositoryBranch(ctx, target.RepositoryName, targetBranch); lookupErr == nil && sha != "" {
 			req.MergeCommitSHA = sha
 		}
 	}
-	if _, err := h.store.DB().Exec(c.Request.Context(), `
-		UPDATE pull_requests SET status='merged', review_status='approved',
+	if _, err := h.store.DB().Exec(ctx, `
+		UPDATE pull_requests SET status='merged',
 			merge_commit_sha=CASE WHEN $3 <> '' THEN $3 ELSE merge_commit_sha END,
 			merged_at=COALESCE(merged_at,NOW()), updated_at=NOW()
 		WHERE id=$1 AND repository_id IN (SELECT id FROM git_repositories WHERE project_id=$2)`,
@@ -466,23 +482,26 @@ func (h *Handler) MergePullRequest(c *gin.Context) {
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to record merge")
 		return
 	}
-	if branchID != nil {
-		_, _ = h.store.DB().Exec(c.Request.Context(), `UPDATE git_branches SET status='merged', merged_at=NOW(), updated_at=NOW() WHERE id=$1`, *branchID)
+	if pr.SourceBranchID != nil {
+		_, _ = h.store.DB().Exec(ctx, `UPDATE git_branches SET status='merged', merged_at=NOW(), updated_at=NOW() WHERE id=$1`, *pr.SourceBranchID)
 	}
-	if workItemID != nil {
-		_, _ = h.store.DB().Exec(c.Request.Context(), `
+	if pr.WorkItemID != nil {
+		_, _ = h.store.DB().Exec(ctx, `
 			UPDATE work_items
 			SET status = CASE WHEN type='bug' THEN 'fixed' ELSE 'in_review' END, updated_at = NOW()
-			WHERE id=$1 AND status NOT IN ('done','closed','cancelled','verified','fixed')`, *workItemID)
+			WHERE id=$1 AND status NOT IN ('done','closed','cancelled','verified','fixed')`, *pr.WorkItemID)
 	}
 	// Builds are created only by the Gitea Actions reconciliation path.
-	h.recordActivity(c.Request.Context(), projectID, actorID(c), "pull_request", &prID, "merged",
-		"Merged PR #"+itoa(number), nil)
+	h.recordActivity(ctx, projectID, actorID(c), "pull_request", &prID, "merged",
+		"Merged PR #"+itoa(pr.Number), nil)
 	h.recordAudit(c, projectID, audit.Entry{
 		Action: "pull_request.merge", TargetType: "pull_request", TargetID: prID.String(),
-		Result: "success", After: map[string]any{"number": number, "merge_commit_sha": req.MergeCommitSHA},
+		Result: "success", After: map[string]any{
+			"number": pr.Number, "merge_commit_sha": req.MergeCommitSHA,
+			"approval_count": mergeBox.ApprovalCount, "approvals": mergeBox.Approvals,
+		},
 	})
-	c.JSON(http.StatusOK, gin.H{"id": prID, "status": "merged", "number": number})
+	c.JSON(http.StatusOK, gin.H{"id": prID, "status": "merged", "number": pr.Number})
 }
 
 func (h *Handler) UpdatePullRequest(c *gin.Context) {
@@ -499,18 +518,8 @@ func (h *Handler) UpdatePullRequest(c *gin.Context) {
 		apiError(c, http.StatusBadRequest, "INVALID_REQUEST", "Request body is not valid JSON")
 		return
 	}
-	var currentStatus, currentReview string
-	var workItemID *uuid.UUID
-	var branchID *uuid.UUID
-	var repoID uuid.UUID
-	var number int
-	var mergeSHA, provider, repoName, storedTargetBranch string
-	err := h.store.DB().QueryRow(c.Request.Context(), `
-		SELECT p.status, p.review_status, p.work_item_id, p.source_branch_id, p.repository_id, p.number,
-		       COALESCE(p.merge_commit_sha,''), r.provider, r.name, COALESCE(NULLIF(p.target_branch,''),'main')
-		FROM pull_requests p JOIN git_repositories r ON r.id=p.repository_id
-		WHERE p.id=$1 AND r.project_id=$2`, prID, projectID).
-		Scan(&currentStatus, &currentReview, &workItemID, &branchID, &repoID, &number, &mergeSHA, &provider, &repoName, &storedTargetBranch)
+	ctx := c.Request.Context()
+	target, err := h.loadPullRequestTarget(ctx, projectID, prID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		apiError(c, http.StatusNotFound, "NOT_FOUND", "Pull request not found")
 		return
@@ -519,20 +528,21 @@ func (h *Handler) UpdatePullRequest(c *gin.Context) {
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load pull request")
 		return
 	}
+	pr := target.PullRequest
 	if req.Status == "" {
-		req.Status = currentStatus
-	}
-	if req.ReviewStatus == "" {
-		req.ReviewStatus = currentReview
+		req.Status = pr.Status
 	}
 	if req.MergeCommitSHA == "" {
-		req.MergeCommitSHA = mergeSHA
+		req.MergeCommitSHA = pr.MergeCommitSHA
 	}
-	if req.MergeCommitSHA == "" && branchID != nil {
-		_ = h.store.DB().QueryRow(c.Request.Context(), `SELECT COALESCE(head_commit_sha,'') FROM git_branches WHERE id=$1`, *branchID).Scan(&req.MergeCommitSHA)
+	if req.MergeCommitSHA == "" && pr.SourceBranchID != nil {
+		_ = h.store.DB().QueryRow(ctx, `SELECT COALESCE(head_commit_sha,'') FROM git_branches WHERE id=$1`, *pr.SourceBranchID).Scan(&req.MergeCommitSHA)
+	}
+	if req.MergeCommitSHA == "" {
+		req.MergeCommitSHA = pr.HeadSHA
 	}
 	if req.TargetBranch == "" {
-		req.TargetBranch = storedTargetBranch
+		req.TargetBranch = pr.TargetBranch
 	}
 	if req.TargetBranch == "" {
 		req.TargetBranch = "main"
@@ -541,27 +551,40 @@ func (h *Handler) UpdatePullRequest(c *gin.Context) {
 		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", "Pull request status is not valid")
 		return
 	}
-	if !oneOf(req.ReviewStatus, "pending", "approved", "changes_requested") {
-		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", "Review status is not valid")
-		return
+	reviewers := pr.RequestedReviewers
+	if reviewers == nil {
+		reviewers = []string{}
 	}
-	if req.Status == "merged" {
-		req.ReviewStatus = "approved"
+	reviewersChanged := false
+	if req.RequestedReviewers != nil {
+		normalized, err := normalizeRequestedReviewers(*req.RequestedReviewers)
+		if err != nil {
+			apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
+			return
+		}
+		reviewersChanged = !sameStringSlices(pr.RequestedReviewers, normalized)
+		reviewers = normalized
 	}
-	if req.Status == "merged" && currentStatus != "merged" {
-		if blocked := h.checkMergePolicy(c.Request.Context(), projectID, repoID, workItemID, branchID, req.ReviewStatus, req.MergeCommitSHA); len(blocked) > 0 {
+	if req.Status == "merged" && pr.Status != "merged" {
+		mergeBox, err := h.buildPullRequestMergeBox(ctx, projectID, target, req.MergeCommitSHA)
+		if err != nil {
+			apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to evaluate merge policy")
+			return
+		}
+		if mergeBox.Blocked {
 			c.JSON(http.StatusUnprocessableEntity, gin.H{
-				"error":   errorBody{Code: "MERGE_POLICY_BLOCKED", Message: "Merge blocked: " + strings.Join(blocked, "; ")},
-				"details": blocked,
+				"error":     errorBody{Code: "MERGE_POLICY_BLOCKED", Message: "Merge blocked: " + strings.Join(mergeBox.Reasons, "; ")},
+				"details":   mergeBox.Reasons,
+				"merge_box": mergeBox,
 			})
 			return
 		}
-		if provider == "gitea" && h.git != nil {
-			if err := h.git.MergePullRequest(c.Request.Context(), repoName, number); err != nil {
+		if target.Provider == "gitea" && h.git != nil {
+			if err := h.git.MergePullRequest(ctx, target.RepositoryName, pr.Number); err != nil {
 				apiError(c, http.StatusUnprocessableEntity, "GIT_MERGE_FAILED", err.Error())
 				return
 			}
-			if sha, lookupErr := h.git.GetRepositoryBranch(c.Request.Context(), repoName, req.TargetBranch); lookupErr == nil && sha != "" {
+			if sha, lookupErr := h.git.GetRepositoryBranch(ctx, target.RepositoryName, req.TargetBranch); lookupErr == nil && sha != "" {
 				req.MergeCommitSHA = sha
 			}
 		}
@@ -570,35 +593,59 @@ func (h *Handler) UpdatePullRequest(c *gin.Context) {
 	if req.Status == "merged" {
 		mergedAt = time.Now().UTC()
 	}
-	tag, err := h.store.DB().Exec(c.Request.Context(), `
-		UPDATE pull_requests SET title=$3, description=$4, status=$5, review_status=$6,
-		merge_commit_sha=$7, target_branch=$8, merged_at=COALESCE($9, merged_at), updated_at=NOW()
+	reviewersJSON, _ := json.Marshal(reviewers)
+	tag, err := h.store.DB().Exec(ctx, `
+		UPDATE pull_requests SET title=$3, description=$4, status=$5,
+		merge_commit_sha=$6, target_branch=$7, merged_at=COALESCE($8, merged_at),
+		requested_reviewers=$9::jsonb, updated_at=NOW()
 		WHERE id=$1 AND repository_id=$2`,
-		prID, repoID, req.Title, req.Description, req.Status, req.ReviewStatus, req.MergeCommitSHA,
-		req.TargetBranch, mergedAt)
+		prID, pr.RepositoryID, req.Title, req.Description, req.Status, req.MergeCommitSHA,
+		req.TargetBranch, mergedAt, reviewersJSON)
 	if err != nil || tag.RowsAffected() == 0 {
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to update pull request")
 		return
 	}
 
-	if req.Status == "merged" && currentStatus != "merged" {
-		if branchID != nil {
-			_, _ = h.store.DB().Exec(c.Request.Context(), `UPDATE git_branches SET status='merged', merged_at=NOW(), updated_at=NOW() WHERE id=$1`, *branchID)
+	if req.Status == "merged" && pr.Status != "merged" {
+		if pr.SourceBranchID != nil {
+			_, _ = h.store.DB().Exec(ctx, `UPDATE git_branches SET status='merged', merged_at=NOW(), updated_at=NOW() WHERE id=$1`, *pr.SourceBranchID)
 		}
-		if workItemID != nil {
+		if pr.WorkItemID != nil {
 			// A merge moves a story/task into review, while a bug fix is ready
 			// for verification. Terminal states are left untouched.
-			_, _ = h.store.DB().Exec(c.Request.Context(), `
+			_, _ = h.store.DB().Exec(ctx, `
 				UPDATE work_items
 				SET status = CASE WHEN type='bug' THEN 'fixed' ELSE 'in_review' END,
 				    updated_at = NOW()
-				WHERE id=$1 AND status NOT IN ('done','closed','cancelled','verified','fixed')`, *workItemID)
+				WHERE id=$1 AND status NOT IN ('done','closed','cancelled','verified','fixed')`, *pr.WorkItemID)
 		}
 	}
+	if reviewersChanged {
+		h.recordAudit(c, projectID, audit.Entry{
+			Action: "pull_request.reviewers.assigned", TargetType: "pull_request", TargetID: prID.String(),
+			Result: "success", After: map[string]any{"requested_reviewers": reviewers},
+		})
+	}
+	reviewStatus := pr.ReviewStatus
+	if recomputed, statusErr := recomputePullRequestReviewStatus(ctx, h.store.DB(), prID); statusErr == nil {
+		reviewStatus = recomputed
+	}
 	// Builds are created only by the Gitea Actions reconciliation path.
-	h.recordActivity(c.Request.Context(), projectID, actorID(c), "pull_request", &prID, "updated",
-		"PR #"+itoa(number)+" is now "+req.Status, map[string]interface{}{"status": req.Status})
-	c.JSON(http.StatusOK, gin.H{"id": prID, "status": req.Status})
+	h.recordActivity(ctx, projectID, actorID(c), "pull_request", &prID, "updated",
+		"PR #"+itoa(pr.Number)+" is now "+req.Status, map[string]interface{}{"status": req.Status})
+	c.JSON(http.StatusOK, gin.H{"id": prID, "status": req.Status, "review_status": reviewStatus})
+}
+
+func sameStringSlices(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for i := range left {
+		if left[i] != right[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // ---------------------------------------------------------------------------
@@ -1160,40 +1207,6 @@ func (h *Handler) DeleteLink(c *gin.Context) {
 	}
 	h.recordActivity(c.Request.Context(), projectID, actorID(c), "link", &linkID, "deleted", "Deleted traceability link", nil)
 	c.JSON(http.StatusOK, gin.H{"id": linkID})
-}
-
-// checkMergePolicy returns human-readable reasons why a merge is blocked.
-// The checks are intentionally server-side: a direct API caller cannot bypass
-// the project's configured evidence requirements.
-func (h *Handler) checkMergePolicy(ctx context.Context, projectID, repoID uuid.UUID, workItemID, branchID *uuid.UUID, reviewStatus, mergeSHA string) []string {
-	var raw []byte
-	if err := h.store.DB().QueryRow(ctx, `SELECT COALESCE(settings,'{}'::jsonb) FROM projects WHERE id=$1`, projectID).Scan(&raw); err != nil {
-		return []string{"Project settings could not be loaded"}
-	}
-	settings := decodeSettings(raw)
-	blocked := []string{}
-	if settings.MergePolicy.RequireLinkedWorkItem && workItemID == nil {
-		blocked = append(blocked, "A linked work item is required")
-	}
-	if settings.MergePolicy.RequireApprovedReview && reviewStatus != "approved" {
-		blocked = append(blocked, "An approved review is required")
-	}
-	if settings.MergePolicy.RequirePassingChecks {
-		branch := ""
-		if branchID != nil {
-			_ = h.store.DB().QueryRow(ctx, `SELECT name FROM git_branches WHERE id=$1`, *branchID).Scan(&branch)
-		}
-		var status string
-		err := h.store.DB().QueryRow(ctx, `
-			SELECT status FROM builds
-			WHERE project_id=$1 AND repository_id=$2
-			  AND (branch=$3 OR commit_sha=$4)
-			ORDER BY created_at DESC LIMIT 1`, projectID, repoID, branch, mergeSHA).Scan(&status)
-		if err != nil || status != "success" {
-			blocked = append(blocked, "A successful CI build for the source branch or merge commit is required")
-		}
-	}
-	return blocked
 }
 
 func randomWebhookToken() string {

@@ -138,8 +138,21 @@ labels and requested reviewers (JSONB arrays), head/base SHAs, source branch,
 provider HTML URL, additions/deletions/changed-file/comment counts, draft and
 mergeable flags, closure time and merge author, plus leading indexes on
 `(repository_id, status, updated_at)`, `(repository_id, author)` and
-`(repository_id, head_sha)`. Gitea remains the source of truth and no column is
-a client-written review or check result; see [`PR-CHECKS.md`](PR-CHECKS.md).
+`(repository_id, head_sha)`. Migration `030` adds `author_id` (a nullable user
+reference) and the first-class review tables. `review_status` is derived by the
+API from those rows and can never be set by a client; Gitea remains the source
+of truth for provider projections and no column is a client-written review or
+check result. See [`PR-CHECKS.md`](PR-CHECKS.md) and
+[`CODE-REVIEW.md`](CODE-REVIEW.md).
+
+Review storage uses `pr_reviews` (reviewer identity, canonical state, body,
+commit SHA, stale flag, provider id, dismissal metadata and timestamps),
+`pr_review_threads` (path, line, commit SHA, resolution actor/time) and
+`pr_review_comments` (plain-text replies with author identity). Deleting a pull
+request cascades to reviews, threads and comments; deleting a thread cascades
+its comments; deleting a review keeps its comments with `review_id = NULL`;
+deleting a user nulls optional reviewer/author/resolution references. The
+legacy `pull_request_reviews` table from migration `012` is retained but unused.
 
 `work_items.parent_id` additionally has a `CHECK (parent_id IS NULL OR parent_id
 <> id)` constraint (`work_items_no_self_parent`) so a direct write cannot create
@@ -256,6 +269,10 @@ migration.
 - `saved_filters.swimlane` is constrained to `none`, `assignee`, `priority` or
   `type` (migration `022`); `columns` remains a JSON array of visible card
   fields for board views.
+- `pr_reviews` has a partial unique index on
+  `(pull_request_id, provider, provider_id) WHERE provider_id IS NOT NULL`, so
+  synchronizing the same provider review is idempotent while SPM-authored rows
+  remain independent.
 - `schema_migrations.version` is unique; a migration can never be applied twice.
 
 ## 7. Project settings documents
@@ -285,6 +302,25 @@ The board policy is stored at `settings.board`:
 so zero limits are removed. `wip_hard_block` is opt-in. Migration `022` adds the
 view-side counterpart, `saved_filters.swimlane`; no column is added to
 `projects` for the policy itself. See [`BOARD-VIEWS.md`](BOARD-VIEWS.md).
+
+The merge policy is stored at `settings.merge_policy`:
+
+```json
+{
+  "merge_policy": {
+    "require_linked_work_item": true,
+    "require_approved_review": true,
+    "required_approvals": 1,
+    "allow_self_approval": false,
+    "require_passing_checks": true
+  }
+}
+```
+
+`required_approvals` is validated to 0-20 and defaults to 1;
+`allow_self_approval` defaults to false. The API evaluates this policy against
+first-class review rows and check evidence; see
+[`CODE-REVIEW.md`](CODE-REVIEW.md).
 
 ## 8. Changing the model
 

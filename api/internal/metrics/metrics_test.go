@@ -294,6 +294,33 @@ func TestTestRunCompletionCounter(t *testing.T) {
 	}
 }
 
+func TestPullRequestReviewMetrics(t *testing.T) {
+	registry := newTestRegistry()
+	registry.ObservePullRequestReview("approved", "submitted", 90*time.Second)
+	registry.ObservePullRequestReview("changes_requested", "submitted", 45*time.Second)
+	registry.ObservePullRequestReview("approved", "rejected", 0)
+	registry.ObservePullRequestReview("changes_requested", "dismissed", 0)
+	registry.ObservePullRequestReview("unbounded", "unknown", time.Second)
+
+	reviews := family(t, registry, "spm_pr_reviews_total")
+	if len(reviews.GetMetric()) != 5 {
+		t.Fatalf("review series = %d, want 5 bounded combinations", len(reviews.GetMetric()))
+	}
+	values := map[string]float64{}
+	for _, metric := range reviews.GetMetric() {
+		values[labelValue(metric, "state")+":"+labelValue(metric, "result")] = metric.GetCounter().GetValue()
+	}
+	if values["approved:submitted"] != 1 || values["changes_requested:submitted"] != 1 ||
+		values["approved:rejected"] != 1 || values["changes_requested:dismissed"] != 1 ||
+		values["other:other"] != 1 {
+		t.Fatalf("review values = %v", values)
+	}
+	latency := family(t, registry, "spm_pr_review_latency_seconds")
+	if len(latency.GetMetric()) != 2 {
+		t.Fatalf("latency series = %d, want approved and changes_requested submissions only", len(latency.GetMetric()))
+	}
+}
+
 func TestAuditMetrics(t *testing.T) {
 	registry := newTestRegistry()
 	registry.ObserveAuditWrite(10*time.Millisecond, nil)

@@ -48,11 +48,16 @@ Global rules:
 | `member.write` | yes | yes | no | no | no | yes |
 | `audit.read` | yes | yes | no | no | no | yes |
 
-`pr.review` is granted to developers but has no HTTP route until `GOV-03`
-introduces first-class reviews. `audit.read` and `delivery.rollback` likewise
-wait for project-scoped audit routes and the delivery write surface. The
-global-admin audit API (`GOV-04`) is a separate, admin-only surface and does not
-use project capabilities.
+`pr.review` guards the review and review-thread mutation endpoints added by
+`GOV-03` (`POST .../pull-requests/{prId}/reviews`,
+`POST .../reviews/{reviewId}/dismiss`, `POST .../threads`,
+`POST .../threads/{threadId}/comments` and `PATCH .../threads/{threadId}`); see
+[`CODE-REVIEW.md`](CODE-REVIEW.md). The handlers additionally reject a pull
+request author approving or dismissing a review while self-approval is
+forbidden. `audit.read` and `delivery.rollback` likewise wait for
+project-scoped audit routes and the delivery write surface. The global-admin
+audit API (`GOV-04`) is a separate, admin-only surface and does not use project
+capabilities.
 
 ### Tester restriction
 
@@ -104,6 +109,7 @@ Representative mappings:
 | PRDs, epics, features, sprints, releases, links | `planning.write` |
 | Test cases, runs, results, bug-from-result | `test.write` |
 | Repositories, branches, pull requests | `code.write` |
+| Pull request reviews, dismissal and review threads | `pr.review` |
 | Pull request merge | `pr.merge` |
 | Environments | `delivery.deploy` |
 | Project update and settings | `settings.write` |

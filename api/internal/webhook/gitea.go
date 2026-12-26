@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -454,14 +455,39 @@ func (h *GiteaHandler) handlePullRequestReview(ctx context.Context, body []byte)
 		}
 		return err
 	}
-	state := strings.ToLower(getString(payload, "review", "state"))
-	review := "pending"
-	if state == "approved" {
-		review = "approved"
-	} else if state == "rejected" || state == "requested_changes" {
-		review = "changes_requested"
+	action := strings.ToLower(strings.TrimSpace(getString(payload, "action")))
+	state := getString(payload, "review", "state")
+	dismissed := action == "dismissed" || strings.EqualFold(strings.TrimSpace(state), "dismissed")
+	review := mapWebhookReviewState(state, dismissed)
+	provisional := review
+	if provisional != "approved" && provisional != "changes_requested" {
+		provisional = "pending"
 	}
-	_, err = syncPullRequest(ctx, h.db, h.events, repo, prSyncInput{
+	headSHA := getString(payload, "pull_request", "head", "sha")
+	commitID := strings.TrimSpace(getString(payload, "review", "commit_id"))
+	if commitID == "" {
+		commitID = headSHA
+	}
+	reviewer := strings.TrimSpace(getString(payload, "review", "user", "login"))
+	reviewerName := strings.TrimSpace(getString(payload, "review", "user", "full_name"))
+	if reviewerName == "" {
+		reviewerName = reviewer
+	}
+	now := time.Now().UTC()
+	submittedAt := now
+	if raw := strings.TrimSpace(getString(payload, "review", "submitted_at")); raw != "" {
+		if parsed, parseErr := time.Parse(time.RFC3339, raw); parseErr == nil {
+			submittedAt = parsed
+		}
+	}
+	updatedAt := submittedAt
+	if raw := strings.TrimSpace(getString(payload, "review", "updated_at")); raw != "" {
+		if parsed, parseErr := time.Parse(time.RFC3339, raw); parseErr == nil {
+			updatedAt = parsed
+		}
+	}
+	reviewID, _ := strconv.ParseInt(strings.TrimSpace(getString(payload, "review", "id")), 10, 64)
+	prID, err := syncPullRequest(ctx, h.db, h.events, repo, prSyncInput{
 		Number:       firstInt(payload, "pull_request", "number"),
 		Title:        getString(payload, "pull_request", "title"),
 		Description:  getString(payload, "pull_request", "body"),
@@ -469,10 +495,22 @@ func (h *GiteaHandler) handlePullRequestReview(ctx context.Context, body []byte)
 		TargetBranch: getString(payload, "pull_request", "base", "ref"),
 		Author:       getString(payload, "pull_request", "user", "login"),
 		State:        getString(payload, "pull_request", "state"),
-		HeadSHA:      getString(payload, "pull_request", "head", "sha"),
-		ReviewStatus: review, UpdatedAt: time.Now().UTC(),
+		HeadSHA:      headSHA,
+		ReviewStatus: provisional, UpdatedAt: updatedAt,
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	if prID != uuid.Nil && reviewID > 0 {
+		if err := upsertProviderReview(ctx, h.db, prID, providerReviewInput{
+			ProviderID: reviewID, Reviewer: reviewer, ReviewerName: reviewerName,
+			State: state, Body: getString(payload, "review", "body"), CommitSHA: commitID,
+			SubmittedAt: submittedAt, UpdatedAt: updatedAt, Dismissed: dismissed,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------
