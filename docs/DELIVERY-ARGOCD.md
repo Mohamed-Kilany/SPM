@@ -94,7 +94,9 @@ the environment approval policy columns. None of them is a deployment writer:
    disabled (`403 SELF_APPROVAL_FORBIDDEN`), and a second decision by the same
    user is rejected (`409 DUPLICATE_APPROVAL`). A `rejected` decision moves the
    promotion to `rejected` immediately; approvals count distinct real approver
-   IDs until `required_approvals` is met. An approval attempt while blocked by a
+   IDs until `required_approvals` is met. Identity, role and self-approval
+   denials are evaluated before state conflicts, so a forbidden approver always
+   receives `403`. An otherwise allowed approval attempt while blocked by a
    freeze window returns `409 FREEZE_WINDOW_ACTIVE`.
 4. **Freeze exceptions.** `POST
    /projects/:id/promotions/:promotionId/freeze-exception` requires a
