@@ -58,6 +58,9 @@ type Registry struct {
 
 	testRunCompletions *prometheus.CounterVec
 
+	prReviews       *prometheus.CounterVec
+	prReviewLatency *prometheus.HistogramVec
+
 	webhookDeliveries      *prometheus.CounterVec
 	webhookDeliveryLatency *prometheus.HistogramVec
 
@@ -168,6 +171,15 @@ func New(info BuildInfo) *Registry {
 			Name: "spm_test_runs_completed_total",
 			Help: "Completed test runs by outcome: passed, failed or incomplete.",
 		}, []string{"outcome"}),
+		prReviews: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "spm_pr_reviews_total",
+			Help: "Pull request review actions by bounded state and result.",
+		}, []string{"state", "result"}),
+		prReviewLatency: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "spm_pr_review_latency_seconds",
+			Help:    "Time from pull request creation to a submitted review by bounded state.",
+			Buckets: []float64{60, 300, 900, 3600, 14400, 43200, 86400, 259200, 604800},
+		}, []string{"state"}),
 		webhookDeliveries: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "spm_webhook_deliveries_total",
 			Help: "Inbound webhook deliveries by source and bounded outcome.",
@@ -246,6 +258,8 @@ func New(info BuildInfo) *Registry {
 		metrics.planningConflicts,
 		metrics.boardMoveFailures,
 		metrics.testRunCompletions,
+		metrics.prReviews,
+		metrics.prReviewLatency,
 		metrics.webhookDeliveries,
 		metrics.webhookDeliveryLatency,
 		metrics.auditWrites,
@@ -417,6 +431,28 @@ func (r *Registry) ObserveTestRunCompleted(outcome string) {
 		outcome = "incomplete"
 	}
 	r.testRunCompletions.WithLabelValues(outcome).Inc()
+}
+
+// ObservePullRequestReview records a review action and, for submitted reviews,
+// the latency from pull request creation. Labels are bounded enumerations.
+func (r *Registry) ObservePullRequestReview(state, result string, elapsed time.Duration) {
+	if r == nil {
+		return
+	}
+	switch state {
+	case "approved", "changes_requested", "commented":
+	default:
+		state = "other"
+	}
+	switch result {
+	case "submitted", "dismissed", "rejected":
+	default:
+		result = "other"
+	}
+	r.prReviews.WithLabelValues(state, result).Inc()
+	if result == "submitted" && elapsed >= 0 {
+		r.prReviewLatency.WithLabelValues(state).Observe(elapsed.Seconds())
+	}
 }
 
 // ObserveWebhookDelivery records one inbound webhook outcome. The source and

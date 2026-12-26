@@ -42,7 +42,7 @@ state is created or changed.
 | Board scrolling | 60 fps on a mid-range laptop | 1.5 s `requestAnimationFrame` loop; the headless floor is 50 fps to absorb CI scheduler noise. |
 | Layout shift while cards load | CLS < 0.1 | `layout-shift` entries after the board shell mounts. |
 | Memory after 10 minutes of SSE updates | bounded; no per-event growth | Accelerated soak of 60 full snapshot replacements; heap growth < 48 MB after forced GC. |
-| JavaScript bundle | 230,000 bytes gzip | `npm run bundle:check`. |
+| JavaScript bundle | 233,000 bytes gzip | `npm run bundle:check`. |
 | CSS bundle | 16,000 bytes gzip | `npm run bundle:check`. |
 | Largest chunk | 125,000 bytes gzip | `npm run bundle:check`. |
 
@@ -196,18 +196,20 @@ Current measured values on the reference branch:
 
 | Asset | Measured | Budget | Headroom |
 |---|---|---|---|
-| JavaScript, all chunks | 224.2 KiB (229,631 B) | 224.6 KiB (230,000 B) | 0.4 KiB |
-| CSS, all chunks | 11.6 KiB (11,910 B) | 15.6 KiB (16,000 B) | 4.0 KiB |
-| Largest chunk (`ProjectWorkspaceView`) | 112.3 KiB (115,024 B) | 122.1 KiB (125,000 B) | 9.7 KiB |
+| JavaScript, all chunks | 226.3 KiB (231,719 B) | 227.5 KiB (233,000 B) | 1.3 KiB |
+| CSS, all chunks | 12.4 KiB (12,748 B) | 15.6 KiB (16,000 B) | 3.2 KiB |
+| Largest chunk (`ProjectWorkspaceView`) | 112.3 KiB (115,011 B) | 122.1 KiB (125,000 B) | 9.8 KiB |
 
 The largest chunk is the workspace view, which contains the board, planning,
 test lab, delivery and reports tabs in one lazy route chunk. The pull request
-list/detail/checks/files view is a separate lazy chunk
-(`WorkspacePullRequests`, ~11.1 KiB gzip) loaded only when the Pull requests tab
+list/detail/checks/files and review view is a separate lazy chunk
+(`WorkspacePullRequests`, ~13.1 KiB gzip) loaded only when the Pull requests tab
 opens, and `ui/vite.config.ts` disables Vite's legacy modulepreload polyfill so
-the total JavaScript budget stays within 230,000 bytes. Splitting the remaining
-workspace tabs is a future option if the budget tightens; the board itself is
-not a separate route.
+the total JavaScript budget stays within the documented limit. `GOV-03` raised
+the JavaScript budget from 230,000 to 233,000 bytes to accommodate the review
+merge box, review actions and threaded comments in the already lazy PR chunk.
+Splitting the remaining workspace tabs is a future option if the budget
+tightens; the board itself is not a separate route.
 
 Run the analysis locally with:
 

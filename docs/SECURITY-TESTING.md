@@ -38,6 +38,7 @@ satisfy this document. Every entry below runs in one of the required contexts:
 | Upload abuse | Size, MIME, magic-byte, filename-traversal and active-content checks | `api/internal/attachments/attachments_test.go` | Go |
 | Revoked session keeps working | Persistent session validation on every JWT request | `api/internal/auth/session_test.go`, `session_middleware_test.go`, `api/tests/integration/session_test.go` | Go, Integration |
 | SSRF through a repository or provider URL | No user-controlled outbound URL; Git calls use the configured Gitea base | `TestOutboundPathsStayOnConfiguredHost`, `TestValidRepositoryName` | Go |
+| Self-approval or forged review status | Server-resolved reviewer identity, commit-bound reviews, ignored client `review_status`, N non-author approval merge evaluation | `TestEvaluateMergeBoxRequiresDistinctNonAuthorApprovals`, `TestEvaluateMergeBoxStaleApprovalsDoNotCount`, `TestEvaluateMergeBoxChangesRequestedBlocksUntilDismissed`, `TestCodeReviews_IdentityStaleDismissThreadsAndMergePolicy` | Go, Integration |
 
 ## Route authorization
 
@@ -107,12 +108,6 @@ fires identical deliveries in parallel and asserts every response is `200`; the 
 
 ## Not covered here
 
-- **Self-approval prevention.** The review model required to test this does not exist yet:
-  `GOV-03` (reviewer identity and anti-self-approval) depends on `COD-03`. Today
-  `pull_requests.review_status` is a client-supplied string, so a test would assert the wrong
-  control. `GOV-03` must add the `pr_reviews` model, reviewer identity, commit-SHA binding and
-  merge-policy evaluation, then extend this suite with self-approval, stale-approval and
-  changes-requested tests. Until then, no self-approval guarantee is claimed.
 - **Backup, restore and RPO/RTO.** These require a real restore drill and measured recovery
   objectives. They are tracked by `OPS-01` and are not simulated by unit tests.
 - **Multi-replica rate limiting.** The in-process limiter is not a distributed control; the edge

@@ -51,6 +51,7 @@ const route = useRoute()
 
 const canWriteCode = computed(() => auth.can(store.projectId, 'code.write'))
 const canMerge = computed(() => auth.can(store.projectId, 'pr.merge'))
+const canReview = computed(() => auth.can(store.projectId, 'pr.review'))
 
 type CodeView = 'source' | 'commits' | 'branches' | 'tags' | 'pull-requests'
 const activeView = ref<CodeView>('source')
@@ -1730,6 +1731,7 @@ watch(
           :repository-id="selectedRepository?.id ?? ''"
           :refresh-key="prRefreshKey"
           :can-merge="canMerge"
+          :can-review="canReview"
           @merge="openMerge"
           @open-work-item="openWorkItem"
           @open-commit="openCommitFromPr"

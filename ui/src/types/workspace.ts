@@ -799,6 +799,7 @@ export interface PullRequest {
   source_branch_id: string | null
   target_branch: string
   author: string
+  author_id?: string | null
   status: string
   review_status: string
   merge_commit_sha: string
@@ -869,12 +870,79 @@ export interface PullRequestTimelineEvent {
   html_url?: string
 }
 
+export interface PullRequestReview {
+  id: string
+  pull_request_id: string
+  reviewer_id?: string | null
+  reviewer: string
+  reviewer_name: string
+  provider: 'spm' | 'gitea' | string
+  provider_id?: number | null
+  state: 'approved' | 'changes_requested' | 'commented' | 'dismissed' | string
+  body: string
+  commit_sha: string
+  stale: boolean
+  dismissed_by?: string | null
+  dismissed_at?: string | null
+  dismissal_reason: string
+  submitted_at: string
+  created_at: string
+  updated_at: string
+}
+
+export interface PullRequestReviewComment {
+  id: string
+  thread_id: string
+  pull_request_id: string
+  review_id?: string | null
+  author_id?: string | null
+  author: string
+  author_name: string
+  body: string
+  created_at: string
+  updated_at: string
+}
+
+export interface PullRequestReviewThread {
+  id: string
+  pull_request_id: string
+  path: string
+  line: number
+  commit_sha: string
+  resolved: boolean
+  resolved_by?: string | null
+  resolved_at?: string | null
+  created_by?: string | null
+  created_at: string
+  updated_at: string
+  comments: PullRequestReviewComment[]
+}
+
+export interface PullRequestMergeBox {
+  blocked: boolean
+  reasons: string[]
+  required_approvals: number
+  allow_self_approval: boolean
+  approval_count: number
+  approvals: string[]
+  stale_approvals: string[]
+  changes_requested_by: string[]
+  linked_work_item: boolean
+  required_checks_known: boolean
+  required_checks: string[]
+  failing_checks: string[]
+  pending_checks: string[]
+}
+
 export interface PullRequestDetailResponse {
   pull_request: PullRequest
   timeline: PullRequestTimelineEvent[]
   available_labels: PullRequestLabel[]
   warnings: string[]
   source: 'provider' | 'cache' | string
+  reviews?: PullRequestReview[]
+  review_threads?: PullRequestReviewThread[]
+  merge_box?: PullRequestMergeBox
 }
 
 export interface PullRequestCommit {

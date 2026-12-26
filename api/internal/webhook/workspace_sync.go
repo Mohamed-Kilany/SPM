@@ -262,11 +262,13 @@ func syncPullRequest(ctx context.Context, db *pgxpool.Pool, eventsClient *events
 	}
 	err := db.QueryRow(ctx, `
 		INSERT INTO pull_requests (repository_id, work_item_id, number, title, description, source_branch_id,
-			target_branch, author, status, review_status, merge_commit_sha, merged_at,
+			target_branch, author, author_id, status, review_status, merge_commit_sha, merged_at,
 			labels, requested_reviewers, head_sha, base_sha, source_branch, html_url,
 			additions, deletions, changed_files, comments_count, draft, mergeable,
 			closed_at, merged_by, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,
+			(SELECT id FROM users WHERE lower(username)=lower($8) LIMIT 1),
+			$9,$10,$11,$12,
 			COALESCE($13::jsonb, '[]'::jsonb), COALESCE($14::jsonb, '[]'::jsonb),
 			$15,$16,$17,$18,
 			COALESCE($19::int, 0), COALESCE($20::int, 0), COALESCE($21::int, 0), COALESCE($22::int, 0),
@@ -279,6 +281,7 @@ func syncPullRequest(ctx context.Context, db *pgxpool.Pool, eventsClient *events
 			source_branch_id=COALESCE(EXCLUDED.source_branch_id, pull_requests.source_branch_id),
 			target_branch=CASE WHEN EXCLUDED.target_branch<>'' THEN EXCLUDED.target_branch ELSE pull_requests.target_branch END,
 			author=CASE WHEN EXCLUDED.author<>'' THEN EXCLUDED.author ELSE pull_requests.author END,
+			author_id=COALESCE(pull_requests.author_id, EXCLUDED.author_id),
 			status=CASE WHEN EXCLUDED.status<>'' THEN EXCLUDED.status ELSE pull_requests.status END,
 			review_status=CASE WHEN EXCLUDED.review_status<>'pending' THEN EXCLUDED.review_status ELSE pull_requests.review_status END,
 			merge_commit_sha=CASE WHEN EXCLUDED.merge_commit_sha<>'' THEN EXCLUDED.merge_commit_sha ELSE pull_requests.merge_commit_sha END,
@@ -307,6 +310,15 @@ func syncPullRequest(ctx context.Context, db *pgxpool.Pool, eventsClient *events
 	if err != nil {
 		return uuid.Nil, err
 	}
+	_, _ = db.Exec(ctx, `
+		UPDATE pr_reviews r SET stale=TRUE, updated_at=NOW()
+		FROM pull_requests p
+		WHERE r.pull_request_id=p.id AND p.id=$1 AND r.state='approved'
+		  AND r.dismissed_at IS NULL AND r.stale=FALSE
+		  AND p.head_sha<>'' AND r.commit_sha<>p.head_sha`, prID)
+	if refreshed, refreshErr := refreshPullRequestReviewStatus(ctx, db, prID); refreshErr == nil {
+		review = refreshed
+	}
 	if in.Merged {
 		if branchID != uuid.Nil {
 			_, _ = db.Exec(ctx, `UPDATE git_branches SET status='merged', merged_at=COALESCE(merged_at,NOW()), updated_at=NOW() WHERE id=$1`, branchID)
@@ -324,6 +336,184 @@ func syncPullRequest(ctx context.Context, db *pgxpool.Pool, eventsClient *events
 			"work_item_id": linked, "merge_commit_sha": in.MergeSHA,
 		})
 	return prID, nil
+}
+
+type providerReviewInput struct {
+	ProviderID   int64
+	Reviewer     string
+	ReviewerName string
+	State        string
+	Body         string
+	CommitSHA    string
+	SubmittedAt  time.Time
+	UpdatedAt    time.Time
+	Dismissed    bool
+}
+
+func mapWebhookReviewState(state string, dismissed bool) string {
+	if dismissed {
+		return "dismissed"
+	}
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "approved":
+		return "approved"
+	case "rejected", "request_changes", "requested_changes", "changes_requested":
+		return "changes_requested"
+	case "commented", "comment", "comments":
+		return "commented"
+	case "dismissed":
+		return "dismissed"
+	default:
+		return ""
+	}
+}
+
+// upsertProviderReview writes a Gitea review into the first-class review table
+// and recomputes the pull request review status from server-side identities.
+func upsertProviderReview(ctx context.Context, db *pgxpool.Pool, prID uuid.UUID, in providerReviewInput) error {
+	if in.ProviderID <= 0 {
+		return nil
+	}
+	state := mapWebhookReviewState(in.State, in.Dismissed)
+	if state == "" {
+		return nil
+	}
+	submittedAt := in.SubmittedAt
+	if submittedAt.IsZero() {
+		submittedAt = in.UpdatedAt
+	}
+	if submittedAt.IsZero() {
+		submittedAt = time.Now().UTC()
+	}
+	updatedAt := in.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = submittedAt
+	}
+	var headSHA string
+	err := db.QueryRow(ctx, `SELECT COALESCE(head_sha, '') FROM pull_requests WHERE id=$1`, prID).Scan(&headSHA)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	stale := state == "approved" && strings.TrimSpace(headSHA) != "" &&
+		strings.TrimSpace(in.CommitSHA) != strings.TrimSpace(headSHA)
+	var dismissedAt any
+	if state == "dismissed" {
+		dismissedAt = updatedAt.UTC()
+	}
+	if _, err := db.Exec(ctx, `
+		INSERT INTO pr_reviews (
+			pull_request_id, reviewer_id, reviewer, reviewer_name, provider, provider_id,
+			state, body, commit_sha, stale, dismissed_at, submitted_at, created_at, updated_at
+		)
+		VALUES ($1, (SELECT id FROM users WHERE lower(username)=lower($2) LIMIT 1), $2, $3,
+			'gitea', $4, $5, $6, $7, $8, $9, $10, NOW(), $11)
+		ON CONFLICT (pull_request_id, provider, provider_id) WHERE provider_id IS NOT NULL
+		DO UPDATE SET
+			reviewer_id = COALESCE(pr_reviews.reviewer_id, EXCLUDED.reviewer_id),
+			reviewer = EXCLUDED.reviewer,
+			reviewer_name = EXCLUDED.reviewer_name,
+			state = EXCLUDED.state,
+			body = EXCLUDED.body,
+			commit_sha = EXCLUDED.commit_sha,
+			stale = EXCLUDED.stale,
+			dismissed_at = COALESCE(pr_reviews.dismissed_at, EXCLUDED.dismissed_at),
+			updated_at = EXCLUDED.updated_at`,
+		prID, in.Reviewer, in.ReviewerName, in.ProviderID, state, in.Body,
+		in.CommitSHA, stale, dismissedAt, submittedAt.UTC(), updatedAt.UTC()); err != nil {
+		return err
+	}
+	_, _ = db.Exec(ctx, `
+		UPDATE pr_reviews r SET stale=TRUE, updated_at=NOW()
+		FROM pull_requests p
+		WHERE r.pull_request_id=p.id AND p.id=$1 AND r.state='approved'
+		  AND r.dismissed_at IS NULL AND r.stale=FALSE
+		  AND p.head_sha<>'' AND r.commit_sha<>p.head_sha`, prID)
+	_, err = refreshPullRequestReviewStatus(ctx, db, prID)
+	return err
+}
+
+// refreshPullRequestReviewStatus derives pull_requests.review_status from the
+// latest decisive review per reviewer, excluding stale and self approvals.
+func refreshPullRequestReviewStatus(ctx context.Context, db *pgxpool.Pool, prID uuid.UUID) (string, error) {
+	var author, authorID, headSHA string
+	var rawSettings []byte
+	err := db.QueryRow(ctx, `
+		SELECT COALESCE(p.author, ''), COALESCE(p.author_id::text, ''), COALESCE(p.head_sha, ''),
+		       COALESCE(pr.settings, '{}'::jsonb)
+		FROM pull_requests p
+		JOIN git_repositories r ON r.id=p.repository_id
+		JOIN projects pr ON pr.id=r.project_id
+		WHERE p.id=$1`, prID).Scan(&author, &authorID, &headSHA, &rawSettings)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "pending", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var settings struct {
+		MergePolicy struct {
+			AllowSelfApproval bool `json:"allow_self_approval"`
+		} `json:"merge_policy"`
+	}
+	_ = json.Unmarshal(rawSettings, &settings)
+	rows, err := db.Query(ctx, `
+		SELECT COALESCE(reviewer_id::text, ''), reviewer, reviewer_name, state, commit_sha, stale
+		FROM pr_reviews
+		WHERE pull_request_id=$1 AND state <> 'commented'
+		ORDER BY submitted_at ASC, created_at ASC, id ASC`, prID)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	type decision struct {
+		reviewerID, reviewer, reviewerName, state, commitSHA string
+		stale                                                bool
+	}
+	latest := map[string]decision{}
+	for rows.Next() {
+		var d decision
+		if err := rows.Scan(&d.reviewerID, &d.reviewer, &d.reviewerName, &d.state, &d.commitSHA, &d.stale); err != nil {
+			return "", err
+		}
+		key := strings.ToLower(strings.TrimSpace(d.reviewer))
+		if d.reviewerID != "" {
+			key = "id:" + d.reviewerID
+		}
+		latest[key] = d
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	changesRequested, approved := false, false
+	for _, d := range latest {
+		switch strings.ToLower(strings.TrimSpace(d.state)) {
+		case "changes_requested":
+			changesRequested = true
+		case "approved":
+			if d.stale {
+				continue
+			}
+			if strings.TrimSpace(headSHA) != "" && strings.TrimSpace(d.commitSHA) != strings.TrimSpace(headSHA) {
+				continue
+			}
+			self := (authorID != "" && d.reviewerID == authorID) ||
+				(strings.TrimSpace(author) != "" && (strings.EqualFold(author, d.reviewer) || strings.EqualFold(author, d.reviewerName)))
+			if self && !settings.MergePolicy.AllowSelfApproval {
+				continue
+			}
+			approved = true
+		}
+	}
+	status := "pending"
+	if changesRequested {
+		status = "changes_requested"
+	} else if approved {
+		status = "approved"
+	}
+	if _, err := db.Exec(ctx, `UPDATE pull_requests SET review_status=$2 WHERE id=$1 AND review_status<>$2`, prID, status); err != nil {
+		return "", err
+	}
+	return status, nil
 }
 
 func syncBuild(ctx context.Context, db *pgxpool.Pool, eventsClient *events.Client, repo workspaceRepo, in ciSyncInput) (uuid.UUID, error) {

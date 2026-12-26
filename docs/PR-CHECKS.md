@@ -11,7 +11,7 @@ merges remain the existing audited mutation flows.
 | Route | Behaviour |
 |---|---|
 | `GET /api/v1/projects/{id}/pull-requests` | Lists pull requests with `repository_id`, `state` (`all,open,closed,merged,draft`), `author`, `reviewer`, `label`, `page` and `limit` (maximum 100). Returns `{pull_requests,page,limit,has_more,source,warnings,available_labels,filters}`. |
-| `GET /api/v1/projects/{id}/pull-requests/{prId}` | Returns the normalized pull request, `available_labels`, `warnings`, `source` and the complete `timeline` of attributable conversation events. |
+| `GET /api/v1/projects/{id}/pull-requests/{prId}` | Returns the normalized pull request, `available_labels`, `warnings`, `source`, the complete `timeline` of attributable conversation events, plus `reviews`, `review_threads` and the server-evaluated `merge_box` (see [`CODE-REVIEW.md`](CODE-REVIEW.md)). |
 | `GET /api/v1/projects/{id}/pull-requests/{prId}/commits` | Provider commit page (`page`, `limit`, maximum 100): SHA, message, author identity, time, files count, additions and deletions. |
 | `GET /api/v1/projects/{id}/pull-requests/{prId}/checks` | Required/optional checks from local build jobs and provider commit statuses, with steps, duration, failure reason, commit SHA and proxy log URL. |
 | `GET /api/v1/projects/{id}/pull-requests/{prId}/checks/{jobId}/logs` | Streams the provider job log for the build job identified by its external provider job ID, bounded to 1 MiB. |
@@ -20,7 +20,10 @@ merges remain the existing audited mutation flows.
 `docs/openapi.yaml` is generated from these routes and checked by the Go
 contract tests. Unknown providers return `422 GIT_PROVIDER_UNSUPPORTED` for
 provider-only reads; the list/detail endpoints fall back to the synchronized
-projection cache with `source: "cache"` and a warning.
+projection cache with `source: "cache"` and a warning. Provider reviews are
+synchronized into first-class `pr_reviews` rows on detail reads and webhooks;
+review submission, dismissal, threads and merge-policy truth are documented in
+[`CODE-REVIEW.md`](CODE-REVIEW.md).
 
 ## Pull request list and cache fallback
 

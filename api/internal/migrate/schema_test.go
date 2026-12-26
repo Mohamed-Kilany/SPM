@@ -51,8 +51,8 @@ func TestEmbeddedMigrationsAreUniqueAndOrdered(t *testing.T) {
 	if len(names) == 0 {
 		t.Fatal("no embedded migrations found")
 	}
-	if names[len(names)-1] != "029_pull_request_projection.sql" {
-		t.Fatalf("latest migration = %q, want 029_pull_request_projection.sql", names[len(names)-1])
+	if names[len(names)-1] != "030_pr_reviews.sql" {
+		t.Fatalf("latest migration = %q, want 030_pr_reviews.sql", names[len(names)-1])
 	}
 
 	seenVersions := map[string]string{}
@@ -171,6 +171,50 @@ func TestPullRequestProjectionMigrationAddsProviderColumns(t *testing.T) {
 	} {
 		if !strings.Contains(string(rollback), fragment) {
 			t.Errorf("029 rollback is missing %q", fragment)
+		}
+	}
+}
+
+func TestPullRequestReviewsMigrationAddsIdentityAndThreadTables(t *testing.T) {
+	body := readMigration(t, "030_pr_reviews.sql")
+	for _, fragment := range []string{
+		"ADD COLUMN IF NOT EXISTS author_id UUID REFERENCES users(id) ON DELETE SET NULL",
+		"CREATE INDEX IF NOT EXISTS pull_requests_author_id_idx",
+		"CREATE TABLE IF NOT EXISTS pr_reviews",
+		"reviewer_id      UUID REFERENCES users(id) ON DELETE SET NULL",
+		"commit_sha       VARCHAR(64) NOT NULL DEFAULT ''",
+		"dismissed_by     UUID REFERENCES users(id) ON DELETE SET NULL",
+		"CREATE INDEX IF NOT EXISTS pr_reviews_pull_request_idx",
+		"CREATE INDEX IF NOT EXISTS pr_reviews_reviewer_idx",
+		"CREATE INDEX IF NOT EXISTS pr_reviews_dismissed_by_idx",
+		"CREATE UNIQUE INDEX IF NOT EXISTS pr_reviews_provider_unique",
+		"CREATE TABLE IF NOT EXISTS pr_review_threads",
+		"CREATE INDEX IF NOT EXISTS pr_review_threads_pull_request_idx",
+		"CREATE INDEX IF NOT EXISTS pr_review_threads_resolved_by_idx",
+		"CREATE INDEX IF NOT EXISTS pr_review_threads_created_by_idx",
+		"CREATE TABLE IF NOT EXISTS pr_review_comments",
+		"CREATE INDEX IF NOT EXISTS pr_review_comments_thread_idx",
+		"CREATE INDEX IF NOT EXISTS pr_review_comments_pull_request_idx",
+		"CREATE INDEX IF NOT EXISTS pr_review_comments_review_idx",
+		"CREATE INDEX IF NOT EXISTS pr_review_comments_author_idx",
+	} {
+		if !strings.Contains(body, fragment) {
+			t.Errorf("030 is missing %q", fragment)
+		}
+	}
+	rollback, err := os.ReadFile("rollback/030_pr_reviews.sql")
+	if err != nil {
+		t.Fatalf("read rollback companion: %v", err)
+	}
+	for _, fragment := range []string{
+		"DROP TABLE IF EXISTS pr_review_comments",
+		"DROP TABLE IF EXISTS pr_review_threads",
+		"DROP TABLE IF EXISTS pr_reviews",
+		"DROP INDEX IF EXISTS pull_requests_author_id_idx",
+		"DROP COLUMN IF EXISTS author_id",
+	} {
+		if !strings.Contains(string(rollback), fragment) {
+			t.Errorf("030 rollback is missing %q", fragment)
 		}
 	}
 }

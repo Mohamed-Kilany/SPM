@@ -146,6 +146,11 @@ func Routes() []Route {
 		p(http.MethodPost, "/api/v1/projects/:id/pull-requests", auth.CapCodeWrite),
 		p(http.MethodPut, "/api/v1/projects/:id/pull-requests/:prId", auth.CapCodeWrite),
 		p(http.MethodPost, "/api/v1/projects/:id/pull-requests/:prId/merge", auth.CapPRMerge),
+		p(http.MethodPost, "/api/v1/projects/:id/pull-requests/:prId/reviews", auth.CapPRReview),
+		p(http.MethodPost, "/api/v1/projects/:id/pull-requests/:prId/reviews/:reviewId/dismiss", auth.CapPRReview),
+		p(http.MethodPost, "/api/v1/projects/:id/pull-requests/:prId/threads", auth.CapPRReview),
+		p(http.MethodPost, "/api/v1/projects/:id/pull-requests/:prId/threads/:threadId/comments", auth.CapPRReview),
+		p(http.MethodPatch, "/api/v1/projects/:id/pull-requests/:prId/threads/:threadId", auth.CapPRReview),
 
 		// Tickets.
 		p(http.MethodPost, "/api/v1/projects/:id/tickets", auth.CapWorkItemWrite),

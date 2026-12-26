@@ -193,6 +193,29 @@ Alert on a sustained drop in the `passed` share, or on any increase in
 and the outcome mapping are in
 [`docs/TEST-MANAGEMENT.md`](TEST-MANAGEMENT.md#finishing-and-pass-rate).
 
+### Code review
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `spm_pr_reviews_total` | counter | `state` (`approved`, `changes_requested`, `commented`, `other`), `result` (`submitted`, `dismissed`, `rejected`, `other`) | Review actions and server-side rejections |
+| `spm_pr_review_latency_seconds` | histogram | `state` (`approved`, `changes_requested`, `commented`, `other`) | Time from pull request creation to a submitted review |
+
+`result="rejected"` covers self-approval denials, duplicate approvals and
+unauthorized dismissals; the API still records the audit event. Latency buckets
+span one minute to seven days. Review labels are bounded enumerations; reviewer,
+project and PR identifiers are never used as labels. See
+[`CODE-REVIEW.md`](CODE-REVIEW.md).
+
+```promql
+# Review rejection rate
+sum(rate(spm_pr_reviews_total{result="rejected"}[1h]))
+/ clamp_min(sum(rate(spm_pr_reviews_total[1h])), 1)
+
+# p90 time from PR creation to approval
+histogram_quantile(0.90,
+  sum by (le) (rate(spm_pr_review_latency_seconds{state="approved"}[7d])))
+```
+
 ### Webhook delivery
 
 | Metric | Type | Labels | Meaning |
@@ -348,6 +371,9 @@ histogram_quantile(0.95,
 spm_delivery_argocd_applications_drifted > 0
 spm_delivery_argocd_applications_degraded > 0
 
+# Code review rejections (self-approval, duplicate approval, author dismissal)
+sum(rate(spm_pr_reviews_total{result="rejected"}[5m])) > 0
+
 # Audit writes failing, or a broken audit chain
 sum(rate(spm_audit_writes_total{outcome="failure"}[5m])) > 0
 spm_audit_chain_valid == 0
@@ -380,7 +406,9 @@ The required gate proves:
 - The route label is the registered template, not a raw identifier.
 - 404 requests use `unmatched`.
 - A configured token returns 401 without credentials and 200 with them.
-- SSE, AI, dependency and reconciliation collectors record bounded labels.
+- SSE, AI, dependency, code-review and reconciliation collectors record bounded
+  labels; `TestPullRequestReviewMetrics` covers the review counter and latency
+  histogram.
 - The backup collector reports a missing status file as
   `spm_backup_status_present 0` and a valid file as `1` with the expected
   timestamps and counters.

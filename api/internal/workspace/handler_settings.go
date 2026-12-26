@@ -39,6 +39,13 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 	if strings.TrimSpace(req.AutoDeployEnv) == "" {
 		req.AutoDeployEnv = "staging"
 	}
+	if req.MergePolicy.RequiredApprovals < 0 || req.MergePolicy.RequiredApprovals > 20 {
+		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", "Required approvals must be between 0 and 20")
+		return
+	}
+	if req.MergePolicy.RequireApprovedReview && req.MergePolicy.RequiredApprovals < 1 {
+		req.MergePolicy.RequiredApprovals = 1
+	}
 	if err := validateBoardSettings(&req.Board); err != nil {
 		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
 		return
@@ -65,6 +72,8 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 			"require_linked_work_item": req.MergePolicy.RequireLinkedWorkItem,
 			"require_approved_review":  req.MergePolicy.RequireApprovedReview,
 			"require_passing_checks":   req.MergePolicy.RequirePassingChecks,
+			"required_approvals":       req.MergePolicy.RequiredApprovals,
+			"allow_self_approval":      req.MergePolicy.AllowSelfApproval,
 			"wip_limits":               len(req.Board.WIPLimits),
 			"wip_hard_block":           req.Board.WIPHardBlock,
 		})

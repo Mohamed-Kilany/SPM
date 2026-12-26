@@ -382,6 +382,8 @@ properties:
       require_linked_work_item: { type: boolean }
       require_approved_review: { type: boolean }
       require_passing_checks: { type: boolean }
+      required_approvals: { type: integer, minimum: 0, maximum: 20, default: 1 }
+      allow_self_approval: { type: boolean, default: false }
   board: { $ref: '#/components/schemas/BoardSettings' }
   auto_rollback: { type: boolean }
   auto_deploy_on_build: { type: boolean }
@@ -931,6 +933,22 @@ properties:
   name: { type: string }
   color: { type: string }
   description: { type: string }`,
+	"PullRequestInput": `type: object
+required: [repository_id, work_item_id, number, title]
+properties:
+  repository_id: { type: string, format: uuid }
+  work_item_id: { type: string, format: uuid }
+  source_branch_id: { type: string, format: uuid }
+  number: { type: integer }
+  title: { type: string }
+  description: { type: string }
+  target_branch: { type: string }
+  status: { type: string, enum: [open, draft, merged, closed] }
+  merge_commit_sha: { type: string }
+  requested_reviewers:
+    type: array
+    maxItems: 20
+    items: { type: string }`,
 	"PullRequest": `type: object
 required: [id, repository_id, number, title, author, status, review_status, target_branch, created_at, updated_at]
 properties:
@@ -944,6 +962,7 @@ properties:
   source_branch: { type: string }
   target_branch: { type: string }
   author: { type: string }
+  author_id: { type: [string, "null"], format: uuid }
   status: { type: string, enum: [open, draft, closed, merged] }
   review_status: { type: string, enum: [pending, approved, changes_requested] }
   merge_commit_sha: { type: string }
@@ -1024,7 +1043,7 @@ properties:
   ref_action: { type: string }
   html_url: { type: string }`,
 	"PullRequestDetail": `type: object
-required: [pull_request, timeline, available_labels, warnings, source]
+required: [pull_request, timeline, available_labels, warnings, source, reviews, review_threads, merge_box]
 properties:
   pull_request:
     $ref: '#/components/schemas/PullRequest'
@@ -1036,10 +1055,124 @@ properties:
     type: array
     items:
       $ref: '#/components/schemas/PullRequestLabel'
+  reviews:
+    type: array
+    items:
+      $ref: '#/components/schemas/PullRequestReview'
+  review_threads:
+    type: array
+    items:
+      $ref: '#/components/schemas/PullRequestReviewThread'
+  merge_box:
+    $ref: '#/components/schemas/PullRequestMergeBox'
   warnings:
     type: array
     items: { type: string }
   source: { type: string, enum: [provider, cache] }`,
+	"PullRequestReview": `type: object
+required: [id, pull_request_id, reviewer, reviewer_name, provider, state, body, commit_sha, stale, dismissal_reason, submitted_at, created_at, updated_at]
+properties:
+  id: { type: string, format: uuid }
+  pull_request_id: { type: string, format: uuid }
+  reviewer_id: { type: [string, "null"], format: uuid }
+  reviewer: { type: string }
+  reviewer_name: { type: string }
+  provider: { type: string, enum: [spm, gitea] }
+  provider_id: { type: [integer, "null"], format: int64 }
+  state: { type: string, enum: [approved, changes_requested, commented, dismissed] }
+  body: { type: string }
+  commit_sha: { type: string }
+  stale: { type: boolean }
+  dismissed_by: { type: [string, "null"], format: uuid }
+  dismissed_at: { type: [string, "null"], format: date-time }
+  dismissal_reason: { type: string }
+  submitted_at: { type: string, format: date-time }
+  created_at: { type: string, format: date-time }
+  updated_at: { type: string, format: date-time }`,
+	"PullRequestReviewComment": `type: object
+required: [id, thread_id, pull_request_id, author, author_name, body, created_at, updated_at]
+properties:
+  id: { type: string, format: uuid }
+  thread_id: { type: string, format: uuid }
+  pull_request_id: { type: string, format: uuid }
+  review_id: { type: [string, "null"], format: uuid }
+  author_id: { type: [string, "null"], format: uuid }
+  author: { type: string }
+  author_name: { type: string }
+  body: { type: string }
+  created_at: { type: string, format: date-time }
+  updated_at: { type: string, format: date-time }`,
+	"PullRequestReviewThread": `type: object
+required: [id, pull_request_id, path, line, commit_sha, resolved, created_at, updated_at, comments]
+properties:
+  id: { type: string, format: uuid }
+  pull_request_id: { type: string, format: uuid }
+  path: { type: string }
+  line: { type: integer, minimum: 0 }
+  commit_sha: { type: string }
+  resolved: { type: boolean }
+  resolved_by: { type: [string, "null"], format: uuid }
+  resolved_at: { type: [string, "null"], format: date-time }
+  created_by: { type: [string, "null"], format: uuid }
+  created_at: { type: string, format: date-time }
+  updated_at: { type: string, format: date-time }
+  comments:
+    type: array
+    items:
+      $ref: '#/components/schemas/PullRequestReviewComment'`,
+	"PullRequestMergeBox": `type: object
+required: [blocked, reasons, required_approvals, allow_self_approval, approval_count, approvals, stale_approvals, changes_requested_by, linked_work_item, required_checks_known, required_checks, failing_checks, pending_checks]
+properties:
+  blocked: { type: boolean }
+  reasons:
+    type: array
+    items: { type: string }
+  required_approvals: { type: integer, minimum: 1 }
+  allow_self_approval: { type: boolean }
+  approval_count: { type: integer, minimum: 0 }
+  approvals:
+    type: array
+    items: { type: string }
+  stale_approvals:
+    type: array
+    items: { type: string }
+  changes_requested_by:
+    type: array
+    items: { type: string }
+  linked_work_item: { type: boolean }
+  required_checks_known: { type: boolean }
+  required_checks:
+    type: array
+    items: { type: string }
+  failing_checks:
+    type: array
+    items: { type: string }
+  pending_checks:
+    type: array
+    items: { type: string }`,
+	"PullRequestReviewInput": `type: object
+required: [state]
+properties:
+  state: { type: string, enum: [approved, changes_requested, commented] }
+  body: { type: string, maxLength: 10000 }`,
+	"PullRequestReviewDismissInput": `type: object
+properties:
+  reason: { type: string, maxLength: 10000 }`,
+	"PullRequestReviewThreadInput": `type: object
+required: [path, body]
+properties:
+  path: { type: string, maxLength: 1024 }
+  line: { type: integer, minimum: 0, default: 0 }
+  commit_sha: { type: string }
+  body: { type: string, maxLength: 10000 }`,
+	"PullRequestReviewCommentInput": `type: object
+required: [body]
+properties:
+  body: { type: string, maxLength: 10000 }`,
+	"PullRequestReviewThreadUpdateInput": `type: object
+required: [resolved]
+properties:
+  resolved: { type: boolean }`,
 	"PullRequestCommit": `type: object
 required: [sha, message]
 properties:
@@ -2192,6 +2325,7 @@ func successCode(method, path string) string {
 			strings.HasSuffix(path, "/webhook-token/rotate"),
 			strings.HasSuffix(path, "/requeue"),
 			strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/merge"),
+			strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/reviews/{reviewId}/dismiss"),
 			strings.Contains(path, "/test-plans/") && strings.HasSuffix(path, "/cases"),
 			strings.HasSuffix(path, "/test-runs/{runId}/bugs"):
 			return "200"
@@ -2398,6 +2532,16 @@ func requestSchema(method, path string) string {
 		return "PullRequestInput"
 	case strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/merge"):
 		return "MergeInput"
+	case strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/reviews/{reviewId}/dismiss"):
+		return "PullRequestReviewDismissInput"
+	case strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/reviews"):
+		return "PullRequestReviewInput"
+	case strings.HasSuffix(path, "/threads/{threadId}/comments"):
+		return "PullRequestReviewCommentInput"
+	case strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/threads/{threadId}"):
+		return "PullRequestReviewThreadUpdateInput"
+	case strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/threads"):
+		return "PullRequestReviewThreadInput"
 	case strings.Contains(path, "/pull-requests/"):
 		return "PullRequestInput"
 	case strings.HasSuffix(path, "/environments"):
@@ -2434,6 +2578,16 @@ func successSchema(method, path string) string {
 		return "RepositoryList"
 	case strings.HasSuffix(path, "/checks/{jobId}/logs"):
 		return ""
+	case strings.HasSuffix(path, "/reviews/{reviewId}/dismiss"):
+		return "PullRequestReview"
+	case strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/reviews"):
+		return "PullRequestReview"
+	case strings.HasSuffix(path, "/threads/{threadId}/comments"):
+		return "PullRequestReviewComment"
+	case strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/threads/{threadId}"):
+		return "PullRequestReviewThread"
+	case strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/threads"):
+		return "PullRequestReviewThread"
 	case strings.HasSuffix(path, "/pull-requests/{prId}/files"):
 		return "PullRequestFileList"
 	case strings.HasSuffix(path, "/pull-requests/{prId}/commits"):
@@ -2661,6 +2815,11 @@ var summaryOverrides = map[string]string{
 	"GET /api/v1/projects/{id}/pull-requests/{prId}/checks/{jobId}/logs":                            "Get check job logs",
 	"GET /api/v1/projects/{id}/pull-requests/{prId}/files":                                          "List pull request files",
 	"POST /api/v1/projects/{id}/pull-requests/{prId}/merge":                                         "Merge a pull request",
+	"POST /api/v1/projects/{id}/pull-requests/{prId}/reviews":                                       "Submit a pull request review",
+	"POST /api/v1/projects/{id}/pull-requests/{prId}/reviews/{reviewId}/dismiss":                    "Dismiss a pull request review",
+	"POST /api/v1/projects/{id}/pull-requests/{prId}/threads":                                       "Create a pull request review thread",
+	"POST /api/v1/projects/{id}/pull-requests/{prId}/threads/{threadId}/comments":                   "Add a pull request review comment",
+	"PATCH /api/v1/projects/{id}/pull-requests/{prId}/threads/{threadId}":                           "Resolve or reopen a pull request review thread",
 	"POST /api/v1/projects/{id}/repositories/{repoId}/provision":                                    "Provision a repository",
 	"POST /api/v1/projects/{id}/repositories/{repoId}/sync":                                         "Synchronize a repository from Gitea",
 	"POST /api/v1/projects/{id}/repositories/{repoId}/webhook-token/rotate":                         "Rotate a repository webhook token",

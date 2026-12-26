@@ -14,6 +14,11 @@ vi.mock('../../api/client', () => ({
     getPullRequestChecks: vi.fn(),
     getPullRequestFiles: vi.fn(),
     getPullRequestJobLogs: vi.fn(),
+    submitPullRequestReview: vi.fn(),
+    dismissPullRequestReview: vi.fn(),
+    createPullRequestReviewThread: vi.fn(),
+    addPullRequestReviewComment: vi.fn(),
+    updatePullRequestReviewThread: vi.fn(),
   },
 }))
 
@@ -23,6 +28,11 @@ const getPullRequestCommits = vi.mocked(api.getPullRequestCommits)
 const getPullRequestChecks = vi.mocked(api.getPullRequestChecks)
 const getPullRequestFiles = vi.mocked(api.getPullRequestFiles)
 const getPullRequestJobLogs = vi.mocked(api.getPullRequestJobLogs)
+const submitPullRequestReview = vi.mocked(api.submitPullRequestReview)
+const dismissPullRequestReview = vi.mocked(api.dismissPullRequestReview)
+const createPullRequestReviewThread = vi.mocked(api.createPullRequestReviewThread)
+const addPullRequestReviewComment = vi.mocked(api.addPullRequestReviewComment)
+const updatePullRequestReviewThread = vi.mocked(api.updatePullRequestReviewThread)
 
 const label = { id: 1, name: 'bug', color: 'dc2626', description: 'Defect' }
 
@@ -109,7 +119,7 @@ function emptyList(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function mountComponent() {
+function mountComponent(overrides: Record<string, unknown> = {}) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const store = useWorkspaceStore()
@@ -120,6 +130,7 @@ function mountComponent() {
       projectId: 'project-1',
       repositoryId: 'repo-1',
       canMerge: true,
+      ...overrides,
     },
     global: {
       plugins: [pinia],
@@ -541,5 +552,141 @@ describe('WorkspacePullRequests', () => {
     expect((remounted.get('[data-testid="pr-file-viewed-0"]').element as HTMLInputElement).checked).toBe(true)
     expect(remounted.get('[data-testid="pr-file-row-0"]').text()).not.toContain('const y = 2')
     remounted.unmount()
+  })
+
+  it('explains merge blockers and submits, dismisses and resolves reviews and threads', async () => {
+    const review = {
+      id: 'review-1',
+      pull_request_id: 'pr-1',
+      reviewer: 'grace',
+      reviewer_name: 'Grace Hopper',
+      provider: 'gitea',
+      state: 'changes_requested',
+      body: 'Fix docs',
+      commit_sha: 'headsha1234567890abcdef',
+      stale: false,
+      dismissal_reason: '',
+      submitted_at: '2026-12-25T10:30:00Z',
+      created_at: '2026-12-25T10:30:00Z',
+      updated_at: '2026-12-25T10:30:00Z',
+    }
+    const thread = {
+      id: 'thread-1',
+      pull_request_id: 'pr-1',
+      path: 'src/app.ts',
+      line: 12,
+      commit_sha: 'headsha1234567890abcdef',
+      resolved: false,
+      created_at: '2026-12-25T10:20:00Z',
+      updated_at: '2026-12-25T10:20:00Z',
+      comments: [
+        {
+          id: 'comment-1',
+          thread_id: 'thread-1',
+          pull_request_id: 'pr-1',
+          author: 'grace',
+          author_name: 'Grace Hopper',
+          body: 'Rename this.',
+          created_at: '2026-12-25T10:20:00Z',
+          updated_at: '2026-12-25T10:20:00Z',
+        },
+      ],
+    }
+    getPullRequest.mockResolvedValue({
+      pull_request: makePr(),
+      timeline: [],
+      available_labels: [label],
+      warnings: [],
+      source: 'provider',
+      reviews: [review],
+      review_threads: [thread],
+      merge_box: {
+        blocked: true,
+        reasons: [
+          'Changes requested by Grace Hopper must be resolved or dismissed before merge',
+          'Required check "docs" has not reported for this commit',
+        ],
+        required_approvals: 1,
+        allow_self_approval: false,
+        approval_count: 0,
+        approvals: [],
+        stale_approvals: ['Linus Torvalds'],
+        changes_requested_by: ['Grace Hopper'],
+        linked_work_item: true,
+        required_checks_known: true,
+        required_checks: ['docs'],
+        failing_checks: ['docs'],
+        pending_checks: [],
+      },
+    })
+    submitPullRequestReview.mockResolvedValue({ ...review, state: 'changes_requested' })
+    dismissPullRequestReview.mockResolvedValue({ ...review, state: 'dismissed' })
+    createPullRequestReviewThread.mockResolvedValue({ ...thread, id: 'thread-new' })
+    addPullRequestReviewComment.mockResolvedValue(thread.comments[0])
+    updatePullRequestReviewThread.mockResolvedValue({ ...thread, resolved: true })
+    listPullRequests.mockResolvedValue(emptyList({ pull_requests: [makePr()] }))
+
+    const wrapper = mountComponent({ canReview: true })
+    await flushPromises()
+    await wrapper.get('[data-testid="pr-row-7"]').findAll('button').find((button) => button.text() === 'View details')!.trigger('click')
+    await flushPromises()
+
+    const mergeBox = wrapper.get('[data-testid="pr-merge-box"]')
+    expect(mergeBox.text()).toContain('Merge blocked')
+    expect(mergeBox.text()).toContain('0 / 1 approvals')
+    expect(mergeBox.text()).toContain('1 stale')
+    expect(mergeBox.text()).toContain('Changes requested by Grace Hopper must be resolved or dismissed before merge')
+    expect(mergeBox.text()).toContain('Required check "docs" has not reported for this commit')
+
+    const reviewRow = wrapper.get('[data-testid="pr-review-row"]')
+    expect(reviewRow.text()).toContain('Grace Hopper')
+    expect(reviewRow.text()).toContain('changes requested')
+    expect(reviewRow.text()).toContain('Fix docs')
+    await wrapper.get('[data-testid="pr-review-dismiss"]').trigger('click')
+    await flushPromises()
+    expect(dismissPullRequestReview).toHaveBeenCalledWith('project-1', 'pr-1', 'review-1')
+
+    await wrapper.get('[data-testid="pr-review-state"]').setValue('changes_requested')
+    await wrapper.get('[data-testid="pr-review-body"]').setValue('Please add docs')
+    await wrapper.get('[data-testid="pr-review-submit"]').trigger('click')
+    await flushPromises()
+    expect(submitPullRequestReview).toHaveBeenCalledWith('project-1', 'pr-1', {
+      state: 'changes_requested',
+      body: 'Please add docs',
+    })
+
+    await wrapper.get('[data-testid="pr-thread-new"]').trigger('click')
+    await wrapper.get('[data-testid="pr-thread-path"]').setValue('src/reviews.ts')
+    await wrapper.get('[data-testid="pr-thread-line"]').setValue('9')
+    await wrapper.get('[data-testid="pr-thread-body"]').setValue('Cover this branch')
+    await wrapper.get('[data-testid="pr-thread-submit"]').trigger('click')
+    await flushPromises()
+    expect(createPullRequestReviewThread).toHaveBeenCalledWith('project-1', 'pr-1', {
+      path: 'src/reviews.ts',
+      line: 9,
+      body: 'Cover this branch',
+    })
+
+    const threadCard = wrapper.get('[data-testid="pr-thread-thread-1"]')
+    expect(threadCard.text()).toContain('src/app.ts:12')
+    expect(threadCard.text()).toContain('Rename this.')
+    await wrapper.get('[data-testid="pr-thread-reply-input-thread-1"]').setValue('Will fix')
+    await wrapper.get('[data-testid="pr-thread-reply-thread-1"]').trigger('click')
+    await flushPromises()
+    expect(addPullRequestReviewComment).toHaveBeenCalledWith('project-1', 'pr-1', 'thread-1', 'Will fix')
+
+    await wrapper.get('[data-testid="pr-thread-toggle"]').trigger('click')
+    await flushPromises()
+    expect(updatePullRequestReviewThread).toHaveBeenCalledWith('project-1', 'pr-1', 'thread-1', true)
+    wrapper.unmount()
+
+    const readOnly = mountComponent()
+    await flushPromises()
+    await readOnly.get('[data-testid="pr-row-7"]').findAll('button').find((button) => button.text() === 'View details')!.trigger('click')
+    await flushPromises()
+    expect(readOnly.find('[data-testid="pr-review-form"]').exists()).toBe(false)
+    expect(readOnly.find('[data-testid="pr-thread-new"]').exists()).toBe(false)
+    expect(readOnly.find('[data-testid="pr-review-dismiss"]').exists()).toBe(false)
+    readOnly.unmount()
   })
 })

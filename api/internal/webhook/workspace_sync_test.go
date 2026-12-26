@@ -216,6 +216,32 @@ func TestPullRequestSyncInputCarriesProjection(t *testing.T) {
 	}
 }
 
+func TestMapWebhookReviewState(t *testing.T) {
+	tests := []struct {
+		state     string
+		dismissed bool
+		want      string
+	}{
+		{"approved", false, "approved"},
+		{"APPROVED", false, "approved"},
+		{"rejected", false, "changes_requested"},
+		{"REQUEST_CHANGES", false, "changes_requested"},
+		{"requested_changes", false, "changes_requested"},
+		{"commented", false, "commented"},
+		{"COMMENT", false, "commented"},
+		{"dismissed", false, "dismissed"},
+		{"approved", true, "dismissed"},
+		{"pending", false, ""},
+		{"unknown", false, ""},
+	}
+	for _, test := range tests {
+		if got := mapWebhookReviewState(test.state, test.dismissed); got != test.want {
+			t.Errorf("mapWebhookReviewState(%q, %v) = %q, want %q",
+				test.state, test.dismissed, got, test.want)
+		}
+	}
+}
+
 func TestPullRequestProjectionStatus(t *testing.T) {
 	draft := true
 	notDraft := false

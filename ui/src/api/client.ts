@@ -39,6 +39,9 @@ import type {
   PullRequestDetailResponse,
   PullRequestFileListResponse,
   PullRequestListResponse,
+  PullRequestReview,
+  PullRequestReviewComment,
+  PullRequestReviewThread,
   ReleaseReadiness,
   ReleaseScopeException,
   RepositoryBlameResponse,
@@ -1713,6 +1716,64 @@ export const api = {
       `${pullRequestPath(projectId, prId)}/checks/${encodeURIComponent(jobId)}/logs`,
     )
     return response.text()
+  },
+
+  async submitPullRequestReview(
+    projectId: string,
+    prId: string,
+    payload: { state: string; body?: string },
+  ): Promise<PullRequestReview> {
+    return request<PullRequestReview>(`${pullRequestPath(projectId, prId)}/reviews`, {
+      method: 'POST',
+      body: payload,
+    })
+  },
+
+  async dismissPullRequestReview(
+    projectId: string,
+    prId: string,
+    reviewId: string,
+    reason = '',
+  ): Promise<PullRequestReview> {
+    return request<PullRequestReview>(
+      `${pullRequestPath(projectId, prId)}/reviews/${encodeURIComponent(reviewId)}/dismiss`,
+      { method: 'POST', body: { reason } },
+    )
+  },
+
+  async createPullRequestReviewThread(
+    projectId: string,
+    prId: string,
+    payload: { path: string; line?: number; commit_sha?: string; body: string },
+  ): Promise<PullRequestReviewThread> {
+    return request<PullRequestReviewThread>(`${pullRequestPath(projectId, prId)}/threads`, {
+      method: 'POST',
+      body: payload,
+    })
+  },
+
+  async addPullRequestReviewComment(
+    projectId: string,
+    prId: string,
+    threadId: string,
+    body: string,
+  ): Promise<PullRequestReviewComment> {
+    return request<PullRequestReviewComment>(
+      `${pullRequestPath(projectId, prId)}/threads/${encodeURIComponent(threadId)}/comments`,
+      { method: 'POST', body: { body } },
+    )
+  },
+
+  async updatePullRequestReviewThread(
+    projectId: string,
+    prId: string,
+    threadId: string,
+    resolved: boolean,
+  ): Promise<PullRequestReviewThread> {
+    return request<PullRequestReviewThread>(
+      `${pullRequestPath(projectId, prId)}/threads/${encodeURIComponent(threadId)}`,
+      { method: 'PATCH', body: { resolved } },
+    )
   },
 
   async provisionRepository(
