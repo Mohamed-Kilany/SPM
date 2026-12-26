@@ -1046,24 +1046,24 @@ func argoOperationTerminalStatus(status, health string) string {
 	return ""
 }
 
-func settlementOutcome(kind, target string, envName, status, health, message string, observedAt time.Time) string {
+func settlementOutcome(kind, target, envName, terminal, status, health, message string, observedAt time.Time) string {
 	when := observedAt.UTC().Format(time.RFC3339)
 	switch kind {
 	case "promotion":
-		if status == "completed" {
+		if terminal == "completed" {
 			return fmt.Sprintf("Promotion completed: Argo CD observed %s healthy/synced in %s at %s", target, envName, when)
 		}
-		if status == "failed" {
+		if terminal == "failed" {
 			detail := firstNonEmpty(message, status+"/"+health)
 			return fmt.Sprintf("Promotion failed: Argo CD observed %s as %s/%s in %s at %s: %s",
 				target, status, health, envName, when, truncateText(detail, 300))
 		}
 		return fmt.Sprintf("Promotion executing: Argo CD observed %s as %s/%s in %s", target, status, health, envName)
 	default:
-		if status == "completed" {
+		if terminal == "completed" {
 			return fmt.Sprintf("Rollback completed: Argo CD observed %s healthy/synced in %s at %s", target, envName, when)
 		}
-		if status == "failed" {
+		if terminal == "failed" {
 			detail := firstNonEmpty(message, status+"/"+health)
 			return fmt.Sprintf("Rollback failed: Argo CD observed %s as %s/%s in %s at %s: %s; environment projection records the observed provider state",
 				target, status, health, envName, when, truncateText(detail, 300))
@@ -1119,7 +1119,7 @@ func settleDeliveryOperations(ctx context.Context, tx pgx.Tx, projectID, envID, 
 		terminal := argoOperationTerminalStatus(status, health)
 		target := firstNonEmpty(item.version, truncateText(item.revision, 12), "candidate")
 		if terminal == "" {
-			outcome := settlementOutcome("promotion", target, item.envName, status, health, message, observedAt)
+			outcome := settlementOutcome("promotion", target, item.envName, terminal, status, health, message, observedAt)
 			if _, err := tx.Exec(ctx, `
 				UPDATE delivery_promotions
 				SET observed_deployment_id=$2,
@@ -1130,7 +1130,7 @@ func settleDeliveryOperations(ctx context.Context, tx pgx.Tx, projectID, envID, 
 			}
 			continue
 		}
-		outcome := settlementOutcome("promotion", target, item.envName, status, health, message, observedAt)
+		outcome := settlementOutcome("promotion", target, item.envName, terminal, status, health, message, observedAt)
 		tag, err := tx.Exec(ctx, `
 			UPDATE delivery_promotions
 			SET status=$2, outcome=$3, observed_deployment_id=$4,
@@ -1187,7 +1187,7 @@ func settleDeliveryOperations(ctx context.Context, tx pgx.Tx, projectID, envID, 
 		terminal := argoOperationTerminalStatus(status, health)
 		target := firstNonEmpty(item.targetVersion, truncateText(item.targetRevision, 12), "target revision")
 		if terminal == "" {
-			outcome := settlementOutcome("rollback", target, item.envName, status, health, message, observedAt)
+			outcome := settlementOutcome("rollback", target, item.envName, terminal, status, health, message, observedAt)
 			if _, err := tx.Exec(ctx, `
 				UPDATE deployment_rollbacks
 				SET observed_deployment_id=$2,
@@ -1198,7 +1198,7 @@ func settleDeliveryOperations(ctx context.Context, tx pgx.Tx, projectID, envID, 
 			}
 			continue
 		}
-		outcome := settlementOutcome("rollback", target, item.envName, status, health, message, observedAt)
+		outcome := settlementOutcome("rollback", target, item.envName, terminal, status, health, message, observedAt)
 		tag, err := tx.Exec(ctx, `
 			UPDATE deployment_rollbacks
 			SET status=$2, outcome=$3, observed_deployment_id=$4,

@@ -913,36 +913,6 @@ func (h *Handler) ApprovePromotion(c *gin.Context) {
 			return
 		}
 	}
-	if nextStatus == "blocked" {
-		h.recordAudit(c, projectID, audit.Entry{
-			Action: "delivery.promotion.approval", TargetType: "promotion", TargetID: promotionID.String(),
-			Result: "denied", Reason: "promotion is blocked by an active freeze window",
-			After: map[string]any{"status": nextStatus, "freeze_window_ids": ids},
-		})
-		metrics.Default().ObserveDeliveryPromotion("denied")
-		c.JSON(http.StatusConflict, gin.H{
-			"error":     errorBody{Code: "FREEZE_WINDOW_ACTIVE", Message: "Promotion is blocked by an active freeze window"},
-			"promotion": promotion,
-		})
-		return
-	}
-	if nextStatus != "pending_approval" {
-		code := "INVALID_PROMOTION_STATE"
-		message := "Promotion is not awaiting approvals"
-		if nextStatus == "approved" {
-			code = "PROMOTION_ALREADY_APPROVED"
-			message = "Promotion already has the required approvals"
-		}
-		h.recordAudit(c, projectID, audit.Entry{
-			Action: "delivery.promotion.approval", TargetType: "promotion", TargetID: promotionID.String(),
-			Result: "denied", Reason: message, After: map[string]any{"status": nextStatus, "decision": req.Decision},
-		})
-		metrics.Default().ObserveDeliveryPromotion("denied")
-		c.JSON(http.StatusConflict, gin.H{
-			"error": errorBody{Code: code, Message: message}, "promotion": promotion,
-		})
-		return
-	}
 	actor, err := h.resolveActorProfile(ctx, c)
 	if errors.Is(err, errNoActorIdentity) {
 		apiError(c, http.StatusUnauthorized, "UNAUTHORIZED", "Approver identity could not be resolved")
@@ -979,6 +949,36 @@ func (h *Handler) ApprovePromotion(c *gin.Context) {
 		})
 		metrics.Default().ObserveDeliveryPromotion("denied")
 		apiError(c, http.StatusForbidden, "SELF_APPROVAL_FORBIDDEN", "Promotion requesters cannot approve their own promotion when self-approval is disabled")
+		return
+	}
+	if nextStatus == "blocked" {
+		h.recordAudit(c, projectID, audit.Entry{
+			Action: "delivery.promotion.approval", TargetType: "promotion", TargetID: promotionID.String(),
+			Result: "denied", Reason: "promotion is blocked by an active freeze window",
+			After: map[string]any{"status": nextStatus, "freeze_window_ids": ids},
+		})
+		metrics.Default().ObserveDeliveryPromotion("denied")
+		c.JSON(http.StatusConflict, gin.H{
+			"error":     errorBody{Code: "FREEZE_WINDOW_ACTIVE", Message: "Promotion is blocked by an active freeze window"},
+			"promotion": promotion,
+		})
+		return
+	}
+	if nextStatus != "pending_approval" {
+		code := "INVALID_PROMOTION_STATE"
+		message := "Promotion is not awaiting approvals"
+		if nextStatus == "approved" {
+			code = "PROMOTION_ALREADY_APPROVED"
+			message = "Promotion already has the required approvals"
+		}
+		h.recordAudit(c, projectID, audit.Entry{
+			Action: "delivery.promotion.approval", TargetType: "promotion", TargetID: promotionID.String(),
+			Result: "denied", Reason: message, After: map[string]any{"status": nextStatus, "decision": req.Decision},
+		})
+		metrics.Default().ObserveDeliveryPromotion("denied")
+		c.JSON(http.StatusConflict, gin.H{
+			"error": errorBody{Code: code, Message: message}, "promotion": promotion,
+		})
 		return
 	}
 	var duplicate bool
