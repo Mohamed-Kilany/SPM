@@ -210,7 +210,7 @@ func (h *Handler) upsertProviderPullRequest(ctx context.Context, projectID uuid.
 			comments_count, draft, mergeable, closed_at, merged_by, created_at, updated_at
 		)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,
-			(SELECT id FROM users WHERE lower(username)=lower($8) LIMIT 1),
+			(SELECT id FROM users WHERE lower(username)=lower($8::varchar) LIMIT 1),
 			$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)
 		ON CONFLICT (repository_id, number) DO UPDATE SET
 			work_item_id=COALESCE(pull_requests.work_item_id, EXCLUDED.work_item_id),

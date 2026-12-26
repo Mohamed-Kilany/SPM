@@ -267,7 +267,7 @@ func syncPullRequest(ctx context.Context, db *pgxpool.Pool, eventsClient *events
 			additions, deletions, changed_files, comments_count, draft, mergeable,
 			closed_at, merged_by, created_at, updated_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,
-			(SELECT id FROM users WHERE lower(username)=lower($8) LIMIT 1),
+			(SELECT id FROM users WHERE lower(username)=lower($8::varchar) LIMIT 1),
 			$9,$10,$11,$12,
 			COALESCE($13::jsonb, '[]'::jsonb), COALESCE($14::jsonb, '[]'::jsonb),
 			$15,$16,$17,$18,
@@ -405,7 +405,7 @@ func upsertProviderReview(ctx context.Context, db *pgxpool.Pool, prID uuid.UUID,
 			pull_request_id, reviewer_id, reviewer, reviewer_name, provider, provider_id,
 			state, body, commit_sha, stale, dismissed_at, submitted_at, created_at, updated_at
 		)
-		VALUES ($1, (SELECT id FROM users WHERE lower(username)=lower($2) LIMIT 1), $2, $3,
+		VALUES ($1, (SELECT id FROM users WHERE lower(username)=lower($2::varchar) LIMIT 1), $2, $3,
 			'gitea', $4, $5, $6, $7, $8, $9, $10, NOW(), $11)
 		ON CONFLICT (pull_request_id, provider, provider_id) WHERE provider_id IS NOT NULL
 		DO UPDATE SET

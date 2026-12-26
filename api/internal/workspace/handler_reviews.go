@@ -546,7 +546,7 @@ func syncProviderReviews(ctx context.Context, db *pgxpool.Pool, prID uuid.UUID, 
 				pull_request_id, reviewer_id, reviewer, reviewer_name, provider, provider_id,
 				state, body, commit_sha, stale, dismissed_at, submitted_at, created_at, updated_at
 			)
-			VALUES ($1, (SELECT id FROM users WHERE lower(username)=lower($2) LIMIT 1), $2, $3,
+			VALUES ($1, (SELECT id FROM users WHERE lower(username)=lower($2::varchar) LIMIT 1), $2, $3,
 				'gitea', $4, $5, $6, $7, $8, $9, $10, NOW(), $11)
 			ON CONFLICT (pull_request_id, provider, provider_id) WHERE provider_id IS NOT NULL
 			DO UPDATE SET
