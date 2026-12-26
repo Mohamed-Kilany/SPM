@@ -1358,7 +1358,7 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   const featureRow = page.getByRole('row').filter({ hasText: FEATURE_TITLE })
   await expect(featureRow).toBeVisible()
   await expect(featureRow).toContainText('1 story')
-  await expect(featureRow).toContainText('1 PR')
+  await expect(featureRow).toContainText('2 PRs')
   await expect(featureRow).toContainText('Chain complete')
   await expect(page.getByText('Every feature has a complete requirement-to-health chain.')).toBeVisible()
   await expect(page.getByText('0 gaps', { exact: true })).toBeVisible()
