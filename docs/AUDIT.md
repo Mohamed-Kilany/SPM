@@ -149,9 +149,20 @@ stream tickets. Password changes record `password_changed: true` instead.
 | `pull_request.review_thread.reopened` | `internal/workspace` | Thread id, actor and resolution state |
 | `pull_request.review_comment.created` | `internal/workspace` | Thread id, author and whether it has a suggestion |
 | `environment.create` | `internal/workspace` | Type and name |
-| `deployment.create` | `internal/workspace` | Environment, status, version, release |
-| `deployment.status` | `internal/workspace` | Status and health status |
-| `deployment.rollback` | `internal/workspace` | Reason, failed deployment and previous deployment |
+| `environment.approval_policy.updated` | `internal/workspace` | Before/after required approvals, approver roles and self-approval flag; `denied` for non-moderators |
+| `delivery.freeze_window.created` | `internal/workspace` | Project-wide or environment-scoped window, reason and schedule; `denied` for non-moderators |
+| `delivery.freeze_window.deleted` | `internal/workspace` | Removed window before-state; `denied` for non-moderators |
+| `delivery.promotion.requested` | `internal/workspace` | Target/source environment, build/release, candidate/current versions and revisions, version diff, policy checks, freeze windows, requester identity and role; `denied` for failed policy checks or developer production attempts |
+| `delivery.promotion.approval` | `internal/workspace` | `denied` approval attempts: freeze-blocked, invalid state, role not allowed, self-approval forbidden or duplicate identity |
+| `delivery.promotion.approved` | `internal/workspace` | Real approver identity/name/role, decision, comment, quorum count and resulting status |
+| `delivery.promotion.rejected` | `internal/workspace` | Real approver identity/name/role, decision `rejected` and comment; promotion moves to `rejected` |
+| `delivery.promotion.freeze_exception` | `internal/workspace` | Reason, covered active window IDs, grantor identity and resulting status; `denied` when non-moderator or no active freeze window |
+| `delivery.promotion.executed` | `internal/workspace` | Execution request with policy checks, environment state, executor and `before`/`after` status; `denied` when state, freeze, approvals, concurrency or production role check fails |
+| `delivery.promotion.failed` | `internal/workspace`, `internal/webhook` | `failure`: blocking policy check at execution, or system settlement when Argo CD observes the candidate as failed/degraded |
+| `delivery.promotion.completed` | `internal/webhook` | System settlement when Argo CD observes the candidate `healthy/healthy`; includes observed deployment and revision |
+| `deployment.rollback.requested` | `internal/workspace` | Accepted request with reason, current/target deployments, stored impact, requester and environment state; `denied` for invalid/same-revision target or concurrent rollback |
+| `deployment.rollback.completed` | `internal/webhook` | System settlement when Argo CD observes the target revision `healthy/healthy` |
+| `deployment.rollback.failed` | `internal/webhook` | `failure`: system settlement when Argo CD observes the target as failed/degraded; outcome states the reported environment projection |
 | `deployment.observed` | `internal/webhook` | Argo CD observation; `failure` when health is Degraded |
 | `audit.retention.partition_dropped` | database | Rows, window and last hash of the dropped partition |
 | `audit.exported` | `internal/audit` | Admin export with the active filter summary |

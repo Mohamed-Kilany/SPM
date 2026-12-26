@@ -135,8 +135,12 @@ token.
 UI and API: project creation, PRD → epic → feature → story → task → subtask,
 branch, commit, pull request, merge, a real Gitea Actions build, test plan,
 suite, case, run, linked bug, release, sign-off and release, and finally an Argo
-CD Application projected as a healthy deployment. It also asserts that no
-browser console error occurs and that the page makes no non-local requests.
+CD Application projected as a healthy deployment. It also exercises the DEL-03
+governance path: approval policy, a freeze window that blocks a production
+promotion, a reasoned freeze exception, real-identity approval, execution
+settled by the Argo double, and a governed rollback with a reported outcome. It
+asserts that no browser console error occurs and that the page makes no
+non-local requests.
 
 `ui/e2e/critical-flows.spec.ts` covers the critical paths outside that chain:
 

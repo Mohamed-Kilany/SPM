@@ -266,19 +266,170 @@ type Release struct {
 	Revision        int64      `json:"revision"`
 }
 
-// Environment is a deployment target.
+// Environment is a deployment target with its approval policy.
 type Environment struct {
-	ID               uuid.UUID `json:"id"`
-	ProjectID        uuid.UUID `json:"project_id"`
-	Name             string    `json:"name"`
-	Type             string    `json:"type"`
-	URL              string    `json:"url"`
-	HealthCheckURL   string    `json:"health_check_url"`
-	DeployStrategy   string    `json:"deploy_strategy"`
-	RequiresApproval bool      `json:"requires_approval"`
-	Position         int       `json:"position"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	ID                uuid.UUID `json:"id"`
+	ProjectID         uuid.UUID `json:"project_id"`
+	Name              string    `json:"name"`
+	Type              string    `json:"type"`
+	URL               string    `json:"url"`
+	HealthCheckURL    string    `json:"health_check_url"`
+	DeployStrategy    string    `json:"deploy_strategy"`
+	RequiresApproval  bool      `json:"requires_approval"`
+	RequiredApprovals int       `json:"required_approvals"`
+	ApproverRoles     []string  `json:"approver_roles"`
+	AllowSelfApproval bool      `json:"allow_self_approval"`
+	Position          int       `json:"position"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+}
+
+// FreezeWindow blocks promotions into one environment (or every environment
+// when EnvironmentID is nil) until EndsAt, unless an audited exception exists.
+type FreezeWindow struct {
+	ID            uuid.UUID  `json:"id"`
+	ProjectID     uuid.UUID  `json:"project_id"`
+	EnvironmentID *uuid.UUID `json:"environment_id"`
+	Name          string     `json:"name"`
+	Reason        string     `json:"reason"`
+	StartsAt      time.Time  `json:"starts_at"`
+	EndsAt        time.Time  `json:"ends_at"`
+	CreatedBy     *uuid.UUID `json:"created_by"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+// PromotionPolicyCheck is one evaluated promotion gate stored with the
+// promotion so the decision can be reviewed after the fact.
+type PromotionPolicyCheck struct {
+	Key      string `json:"key"`
+	Label    string `json:"label"`
+	Passed   bool   `json:"passed"`
+	Blocking bool   `json:"blocking"`
+	Detail   string `json:"detail"`
+}
+
+// PromotionVersionDiff compares the current target deployment with the
+// candidate build before promotion.
+type PromotionVersionDiff struct {
+	FromVersion    string   `json:"from_version"`
+	ToVersion      string   `json:"to_version"`
+	FromRevision   string   `json:"from_revision"`
+	ToRevision     string   `json:"to_revision"`
+	Changed        bool     `json:"changed"`
+	ReleaseChanged bool     `json:"release_changed"`
+	ImagesAdded    []string `json:"images_added"`
+	ImagesRemoved  []string `json:"images_removed"`
+	Summary        string   `json:"summary"`
+}
+
+// PromotionApproval is one real-identity approval decision on a promotion.
+type PromotionApproval struct {
+	ID           uuid.UUID  `json:"id"`
+	ProjectID    uuid.UUID  `json:"project_id"`
+	PromotionID  uuid.UUID  `json:"promotion_id"`
+	ApproverID   *uuid.UUID `json:"approver_id"`
+	ApproverName string     `json:"approver_name"`
+	ApproverRole string     `json:"approver_role"`
+	Decision     string     `json:"decision"`
+	Comment      string     `json:"comment"`
+	CreatedAt    time.Time  `json:"created_at"`
+}
+
+// PromotionFreezeException is the audited waiver for active freeze windows
+// that were blocking a promotion when it was granted.
+type PromotionFreezeException struct {
+	ID            uuid.UUID  `json:"id"`
+	ProjectID     uuid.UUID  `json:"project_id"`
+	PromotionID   uuid.UUID  `json:"promotion_id"`
+	WindowIDs     []string   `json:"window_ids"`
+	Reason        string     `json:"reason"`
+	GrantedBy     *uuid.UUID `json:"granted_by"`
+	GrantedByName string     `json:"granted_by_name"`
+	CreatedAt     time.Time  `json:"created_at"`
+}
+
+// Promotion is a governed request to move a build/revision into an
+// environment. Argo CD remains the only deployment writer; SPM records the
+// decision, checks and observed outcome.
+type Promotion struct {
+	ID                   uuid.UUID                 `json:"id"`
+	ProjectID            uuid.UUID                 `json:"project_id"`
+	TargetEnvironmentID  uuid.UUID                 `json:"target_environment_id"`
+	SourceEnvironmentID  *uuid.UUID                `json:"source_environment_id"`
+	SourceDeploymentID   *uuid.UUID                `json:"source_deployment_id"`
+	CurrentDeploymentID  *uuid.UUID                `json:"current_deployment_id"`
+	ReleaseID            *uuid.UUID                `json:"release_id"`
+	BuildID              *uuid.UUID                `json:"build_id"`
+	RequestedBy          *uuid.UUID                `json:"requested_by"`
+	RequestedByName      string                    `json:"requested_by_name"`
+	RequestedByRole      string                    `json:"requested_by_role"`
+	Reason               string                    `json:"reason"`
+	CandidateVersion     string                    `json:"candidate_version"`
+	CandidateRevision    string                    `json:"candidate_revision"`
+	CurrentVersion       string                    `json:"current_version"`
+	CurrentRevision      string                    `json:"current_revision"`
+	VersionDiff          PromotionVersionDiff      `json:"version_diff"`
+	PolicyChecks         []PromotionPolicyCheck    `json:"policy_checks"`
+	Status               string                    `json:"status"`
+	RequiredApprovals    int                       `json:"required_approvals"`
+	ApproverRoles        []string                  `json:"approver_roles"`
+	AllowSelfApproval    bool                      `json:"allow_self_approval"`
+	FreezeBlocked        bool                      `json:"freeze_blocked"`
+	FreezeWindowIDs      []string                  `json:"freeze_window_ids"`
+	Outcome              string                    `json:"outcome"`
+	ObservedDeploymentID *uuid.UUID                `json:"observed_deployment_id"`
+	ExecutedBy           *uuid.UUID                `json:"executed_by"`
+	ExecutedAt           *time.Time                `json:"executed_at"`
+	CompletedAt          *time.Time                `json:"completed_at"`
+	CreatedAt            time.Time                 `json:"created_at"`
+	UpdatedAt            time.Time                 `json:"updated_at"`
+	Approvals            []PromotionApproval       `json:"approvals"`
+	FreezeException      *PromotionFreezeException `json:"freeze_exception"`
+}
+
+// RollbackImpact is the stored explanation of what a rollback changes.
+type RollbackImpact struct {
+	EnvironmentID       uuid.UUID  `json:"environment_id"`
+	EnvironmentName     string     `json:"environment_name"`
+	EnvironmentType     string     `json:"environment_type"`
+	CurrentDeploymentID uuid.UUID  `json:"current_deployment_id"`
+	CurrentVersion      string     `json:"current_version"`
+	CurrentRevision     string     `json:"current_revision"`
+	CurrentStatus       string     `json:"current_status"`
+	CurrentHealth       string     `json:"current_health"`
+	TargetDeploymentID  uuid.UUID  `json:"target_deployment_id"`
+	TargetVersion       string     `json:"target_version"`
+	TargetRevision      string     `json:"target_revision"`
+	VersionChange       string     `json:"version_change"`
+	ReleaseChanged      bool       `json:"release_changed"`
+	CurrentReleaseID    *uuid.UUID `json:"current_release_id"`
+	TargetReleaseID     *uuid.UUID `json:"target_release_id"`
+	ImagesAdded         []string   `json:"images_added"`
+	ImagesRemoved       []string   `json:"images_removed"`
+	Summary             string     `json:"summary"`
+}
+
+// DeploymentRollback is one governed rollback request whose outcome is
+// settled from Argo CD observations. It never creates a synthetic deployment.
+type DeploymentRollback struct {
+	ID                   uuid.UUID      `json:"id"`
+	ProjectID            uuid.UUID      `json:"project_id"`
+	EnvironmentID        uuid.UUID      `json:"environment_id"`
+	DeploymentID         uuid.UUID      `json:"deployment_id"`
+	TargetDeploymentID   uuid.UUID      `json:"target_deployment_id"`
+	RequestedBy          *uuid.UUID     `json:"requested_by"`
+	RequestedByName      string         `json:"requested_by_name"`
+	Reason               string         `json:"reason"`
+	Impact               RollbackImpact `json:"impact"`
+	Status               string         `json:"status"`
+	Outcome              string         `json:"outcome"`
+	ObservedDeploymentID *uuid.UUID     `json:"observed_deployment_id"`
+	ExecutedBy           *uuid.UUID     `json:"executed_by"`
+	ExecutedAt           time.Time      `json:"executed_at"`
+	CompletedAt          *time.Time     `json:"completed_at"`
+	CreatedAt            time.Time      `json:"created_at"`
+	UpdatedAt            time.Time      `json:"updated_at"`
 }
 
 // TestCase is a reusable test definition.
@@ -1043,37 +1194,40 @@ type SavedFilter struct {
 
 // Workspace is the aggregated read model for the new UI.
 type Workspace struct {
-	Project      Project            `json:"project"`
-	Members      []Member           `json:"members"`
-	PRDs         []PRD              `json:"prds"`
-	Epics        []Epic             `json:"epics"`
-	Features     []Feature          `json:"features"`
-	WorkItems    []WorkItem         `json:"work_items"`
-	Labels       []ProjectLabel     `json:"labels"`
-	CustomFields []CustomField      `json:"custom_fields"`
-	FieldValues  []CustomFieldValue `json:"custom_field_values"`
-	SavedFilters []SavedFilter      `json:"saved_filters"`
-	Sprints      []Sprint           `json:"sprints"`
-	Releases     []Release          `json:"releases"`
-	Environments []Environment      `json:"environments"`
-	TestCases    []TestCase         `json:"test_cases"`
-	TestPlans    []TestPlan         `json:"test_plans"`
-	TestSuites   []TestSuite        `json:"test_suites"`
-	SuiteCases   []TestSuiteCase    `json:"test_suite_cases"`
-	SharedSteps  []TestSharedStep   `json:"test_shared_steps"`
-	TestRuns     []TestRun          `json:"test_runs"`
-	TestResults  []TestResult       `json:"test_results"`
-	StepResults  []TestStepResult   `json:"test_step_results"`
-	Repositories []GitRepository    `json:"repositories"`
-	Branches     []GitBranch        `json:"branches"`
-	Commits      []GitCommit        `json:"commits"`
-	Tags         []GitTag           `json:"tags"`
-	PullRequests []PullRequest      `json:"pull_requests"`
-	Builds       []Build            `json:"builds"`
-	Deployments  []Deployment       `json:"deployments"`
-	HealthChecks []HealthCheck      `json:"health_checks"`
-	Links        []ArtifactLink     `json:"links"`
-	Activity     []ActivityEvent    `json:"activity"`
-	Metrics      Metrics            `json:"metrics"`
-	Revision     int64              `json:"revision"`
+	Project             Project              `json:"project"`
+	Members             []Member             `json:"members"`
+	PRDs                []PRD                `json:"prds"`
+	Epics               []Epic               `json:"epics"`
+	Features            []Feature            `json:"features"`
+	WorkItems           []WorkItem           `json:"work_items"`
+	Labels              []ProjectLabel       `json:"labels"`
+	CustomFields        []CustomField        `json:"custom_fields"`
+	FieldValues         []CustomFieldValue   `json:"custom_field_values"`
+	SavedFilters        []SavedFilter        `json:"saved_filters"`
+	Sprints             []Sprint             `json:"sprints"`
+	Releases            []Release            `json:"releases"`
+	Environments        []Environment        `json:"environments"`
+	FreezeWindows       []FreezeWindow       `json:"freeze_windows"`
+	Promotions          []Promotion          `json:"promotions"`
+	DeploymentRollbacks []DeploymentRollback `json:"deployment_rollbacks"`
+	TestCases           []TestCase           `json:"test_cases"`
+	TestPlans           []TestPlan           `json:"test_plans"`
+	TestSuites          []TestSuite          `json:"test_suites"`
+	SuiteCases          []TestSuiteCase      `json:"test_suite_cases"`
+	SharedSteps         []TestSharedStep     `json:"test_shared_steps"`
+	TestRuns            []TestRun            `json:"test_runs"`
+	TestResults         []TestResult         `json:"test_results"`
+	StepResults         []TestStepResult     `json:"test_step_results"`
+	Repositories        []GitRepository      `json:"repositories"`
+	Branches            []GitBranch          `json:"branches"`
+	Commits             []GitCommit          `json:"commits"`
+	Tags                []GitTag             `json:"tags"`
+	PullRequests        []PullRequest        `json:"pull_requests"`
+	Builds              []Build              `json:"builds"`
+	Deployments         []Deployment         `json:"deployments"`
+	HealthChecks        []HealthCheck        `json:"health_checks"`
+	Links               []ArtifactLink       `json:"links"`
+	Activity            []ActivityEvent      `json:"activity"`
+	Metrics             Metrics              `json:"metrics"`
+	Revision            int64                `json:"revision"`
 }

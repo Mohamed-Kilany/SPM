@@ -271,3 +271,31 @@ func TestPullRequestProjectionStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestSettlementOutcomeReportsTerminalState(t *testing.T) {
+	observedAt := time.Date(2026, 12, 26, 20, 0, 0, 0, time.UTC)
+	if got := argoOperationTerminalStatus("healthy", "healthy"); got != "completed" {
+		t.Fatalf("argoOperationTerminalStatus(healthy, healthy) = %q, want completed", got)
+	}
+	if got := argoOperationTerminalStatus("degraded", "degraded"); got != "failed" {
+		t.Fatalf("argoOperationTerminalStatus(degraded, degraded) = %q, want failed", got)
+	}
+	if got := argoOperationTerminalStatus("deploying", "unknown"); got != "" {
+		t.Fatalf("argoOperationTerminalStatus(deploying, unknown) = %q, want empty", got)
+	}
+	cases := []struct {
+		kind, terminal, status, health, message, want string
+	}{
+		{"promotion", "completed", "healthy", "healthy", "", "Promotion completed: Argo CD observed v1 healthy/synced in Staging"},
+		{"promotion", "", "deploying", "unknown", "", "Promotion executing: Argo CD observed v1 as deploying/unknown in Staging"},
+		{"promotion", "failed", "degraded", "degraded", "crash", "Promotion failed: Argo CD observed v1 as degraded/degraded in Staging"},
+		{"deployment_rollback", "completed", "healthy", "healthy", "", "Rollback completed: Argo CD observed v1 healthy/synced in Staging"},
+		{"deployment_rollback", "failed", "degraded", "degraded", "crash", "Rollback failed: Argo CD observed v1 as degraded/degraded in Staging"},
+	}
+	for _, tc := range cases {
+		got := settlementOutcome(tc.kind, "v1", "Staging", tc.terminal, tc.status, tc.health, tc.message, observedAt)
+		if len(got) < len(tc.want) || got[:len(tc.want)] != tc.want {
+			t.Errorf("settlementOutcome(%q, %q) = %q, want prefix %q", tc.kind, tc.terminal, got, tc.want)
+		}
+	}
+}

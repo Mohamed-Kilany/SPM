@@ -1951,6 +1951,66 @@ export const api = {
     )
   },
 
+  async updateEnvironmentApprovalPolicy(
+    projectId: string,
+    envId: string,
+    payload: { requires_approval: boolean; required_approvals: number; approver_roles: string[]; allow_self_approval: boolean },
+  ): Promise<unknown> {
+    return request(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/environments/${encodeURIComponent(envId)}/approval-policy`,
+      { method: 'PUT', body: payload },
+    )
+  },
+
+  async createFreezeWindow(projectId: string, payload: unknown): Promise<unknown> {
+    return request(`/api/v1/projects/${encodeURIComponent(projectId)}/freeze-windows`, {
+      method: 'POST',
+      body: payload,
+    })
+  },
+
+  async deleteFreezeWindow(projectId: string, windowId: string): Promise<{ id: string }> {
+    return request(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/freeze-windows/${encodeURIComponent(windowId)}`,
+      { method: 'DELETE' },
+    )
+  },
+
+  async createPromotion(projectId: string, payload: unknown): Promise<unknown> {
+    return request(`/api/v1/projects/${encodeURIComponent(projectId)}/promotions`, {
+      method: 'POST',
+      body: payload,
+    })
+  },
+
+  async approvePromotion(projectId: string, promotionId: string, payload: { decision: string; comment?: string }): Promise<unknown> {
+    return request(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/promotions/${encodeURIComponent(promotionId)}/approvals`,
+      { method: 'POST', body: payload },
+    )
+  },
+
+  async createPromotionFreezeException(projectId: string, promotionId: string, payload: { reason: string }): Promise<unknown> {
+    return request(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/promotions/${encodeURIComponent(promotionId)}/freeze-exception`,
+      { method: 'POST', body: payload },
+    )
+  },
+
+  async executePromotion(projectId: string, promotionId: string): Promise<unknown> {
+    return request(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/promotions/${encodeURIComponent(promotionId)}/execute`,
+      { method: 'POST', body: {} },
+    )
+  },
+
+  async rollbackDeployment(projectId: string, deploymentId: string, payload: { reason: string; target_deployment_id?: string | null }): Promise<unknown> {
+    return request(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/deployments/${encodeURIComponent(deploymentId)}/rollback`,
+      { method: 'POST', body: payload },
+    )
+  },
+
   async createLink(projectId: string, payload: unknown): Promise<{ id: string }> {
     return request<{ id: string }>(`/api/v1/projects/${encodeURIComponent(projectId)}/links`, {
       method: 'POST',

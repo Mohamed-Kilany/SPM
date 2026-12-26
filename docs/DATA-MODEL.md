@@ -102,6 +102,9 @@ only an explicit purge deletes rows.
 | `git_repositories` → branches, commits, tags, pull requests | `CASCADE` | Repository history is removed with the repository. |
 | `pull_requests` → reviews | `CASCADE` | Reviews are owned by their pull request. |
 | `deployments` → approvals, health checks | `CASCADE` | Evidence is owned by its deployment. |
+| `environments` -> `deployment_freeze_windows`, `delivery_promotions`, `deployment_rollbacks` | `CASCADE` | Environment-scoped governance records disappear with the environment; optional source/observed references use `SET NULL`. |
+| `delivery_promotions` -> `delivery_promotion_approvals`, `delivery_promotion_freeze_exceptions` | `CASCADE` | Approvals and freeze exceptions are owned by their promotion. |
+| `deployments` -> `deployment_rollbacks` | `CASCADE` | Rollback control records disappear with the deployment they reference. |
 | `prds` → `epics` | `SET NULL` | The epic remains in the project but loses its PRD link. |
 | `features` → work items, test cases | `SET NULL` | Delivery and test artifacts survive feature removal and become explicitly unlinked. |
 | `work_items` → child work items | `SET NULL` | A child is promoted to a root item instead of being deleted. |
@@ -153,6 +156,41 @@ request cascades to reviews, threads and comments; deleting a thread cascades
 its comments; deleting a review keeps its comments with `review_id = NULL`;
 deleting a user nulls optional reviewer/author/resolution references. The
 legacy `pull_request_reviews` table from migration `012` is retained but unused.
+
+Migration `033_delivery_promotion_rollback` adds the delivery governance
+control-record model. It extends `environments` with `required_approvals`
+(integer 0-20, default 0), `approver_roles` (JSON array, default
+`["owner","maintainer"]`) and `allow_self_approval` (boolean, default false),
+and backfills existing `requires_approval = TRUE` environments to
+`required_approvals = 1`. It creates:
+
+- `deployment_freeze_windows`: project-scoped or environment-scoped
+  `[starts_at, ends_at)` windows with name, reason, creator and timestamps.
+- `delivery_promotions`: snapshot of a promotion request (target/source
+  environment, source/current deployment, release, build, requester identity
+  and role, reason, candidate/current versions and revisions, `version_diff`
+  JSON, `policy_checks` JSON, status, required approvals, approver roles,
+  self-approval flag, freeze-blocked flag and covered window IDs, outcome,
+  observed deployment, executor/timestamps). Status is constrained to
+  `blocked`, `pending_approval`, `approved`, `executing`, `completed`,
+  `failed`, `rejected` or `cancelled`.
+- `delivery_promotion_approvals`: one real-identity approval or rejection per
+  promotion, approver, name, project role, comment and timestamp. A partial
+  unique index on `(promotion_id, approver_id) WHERE approver_id IS NOT NULL`
+  makes one decision per approver idempotent/rejected at the database boundary.
+- `delivery_promotion_freeze_exceptions`: one audited waiver tied to a
+  promotion, with the exact covered `window_ids`, reason, grantor identity and
+  timestamp.
+- `deployment_rollbacks`: one governed rollback request tied to the current and
+  target deployments with reason, stored `impact` JSON, status
+  (`executing`/`completed`/`failed`), outcome, observed deployment, requester
+  and executor/timestamps.
+
+All foreign keys in these tables have leading indexes and the rollback
+companion drops every index, table and environment column. None of these tables
+writes deployment state: `syncArgo` remains the only writer of `deployments`
+and settles control records from observed provider state. See
+[`DELIVERY-ARGOCD.md`](DELIVERY-ARGOCD.md).
 
 Migration `032_review_workflow` adds `pull_requests.requested_reviewer_teams`
 (JSONB array, default `[]`), `pr_review_comments.suggestion` (plain text,
@@ -296,6 +334,9 @@ migration.
   `(pull_request_id, provider, provider_id) WHERE provider_id IS NOT NULL`, so
   synchronizing the same provider review is idempotent while SPM-authored rows
   remain independent.
+- `delivery_promotion_approvals` has a partial unique index on
+  `(promotion_id, approver_id) WHERE approver_id IS NOT NULL`, so the same real
+  identity can record only one decision per promotion.
 - `schema_migrations.version` is unique; a migration can never be applied twice.
 
 ## 7. Project settings documents

@@ -125,6 +125,13 @@ same way.
 Artifacts are promoted by tag, not rebuilt. Local and production builds of the same tag must
 produce functionally identical images.
 
+When the release is promoted through the SPM delivery room, the promotion is a
+governed control record: it shows the version diff and policy checks, collects
+real-identity approvals according to the target environment's policy, respects
+active freeze windows unless an audited exception is granted, and settles from
+the Argo CD observation of the candidate revision. See the approval, freeze and
+rollback runbook in [`DELIVERY-ARGOCD.md`](DELIVERY-ARGOCD.md).
+
 ## 6. Migration and deploy order
 
 Migrations are embedded in the API binary and applied at startup, in lexical order, inside a
@@ -180,6 +187,11 @@ Rules:
   eligible to ship.
 - If a destructive migration has already run, roll forward with a fix. Restoring the pre-release
   backup is a last resort and requires accepting data loss for the interval since the backup.
+- For a governed application rollback recorded in SPM, use the delivery room rollback action
+  (`delivery.rollback` capability) with a reason; review the stored impact and wait for Argo CD to
+  observe the earlier revision. The request settles to completed or failed with the reported
+  environment state; it does not create a synthetic deployment. See
+  [`DELIVERY-ARGOCD.md`](DELIVERY-ARGOCD.md) for the runbook and failure handling.
 
 ### 7.2 Rollback rehearsal
 

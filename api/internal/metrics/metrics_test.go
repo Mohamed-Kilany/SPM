@@ -294,6 +294,44 @@ func TestTestRunCompletionCounter(t *testing.T) {
 	}
 }
 
+func TestDeliveryGovernanceMetrics(t *testing.T) {
+	registry := newTestRegistry()
+	registry.ObserveDeliveryPromotion("requested")
+	registry.ObserveDeliveryPromotion("approved")
+	registry.ObserveDeliveryPromotion("completed")
+	registry.ObserveDeliveryPromotion("failed")
+	registry.ObserveDeliveryPromotion("unbounded-user-value")
+	registry.ObserveDeliveryRollback("requested")
+	registry.ObserveDeliveryRollback("failed")
+	registry.ObserveDeliveryRollback("made-up")
+
+	promotions := family(t, registry, "spm_delivery_promotions_total")
+	if len(promotions.GetMetric()) != 5 {
+		t.Fatalf("promotion series = %d, want 5 bounded events", len(promotions.GetMetric()))
+	}
+	promotionValues := map[string]float64{}
+	for _, metric := range promotions.GetMetric() {
+		promotionValues[labelValue(metric, "event")] = metric.GetCounter().GetValue()
+	}
+	if promotionValues["requested"] != 1 || promotionValues["approved"] != 1 ||
+		promotionValues["completed"] != 1 || promotionValues["failed"] != 1 ||
+		promotionValues["other"] != 1 {
+		t.Fatalf("promotion values = %v", promotionValues)
+	}
+	rollbacks := family(t, registry, "spm_delivery_rollbacks_total")
+	if len(rollbacks.GetMetric()) != 3 {
+		t.Fatalf("rollback series = %d, want 3 bounded events", len(rollbacks.GetMetric()))
+	}
+	rollbackValues := map[string]float64{}
+	for _, metric := range rollbacks.GetMetric() {
+		rollbackValues[labelValue(metric, "event")] = metric.GetCounter().GetValue()
+	}
+	if rollbackValues["requested"] != 1 || rollbackValues["failed"] != 1 ||
+		rollbackValues["other"] != 1 {
+		t.Fatalf("rollback values = %v", rollbackValues)
+	}
+}
+
 func TestPullRequestReviewMetrics(t *testing.T) {
 	registry := newTestRegistry()
 	registry.ObservePullRequestReview("approved", "submitted", 90*time.Second)

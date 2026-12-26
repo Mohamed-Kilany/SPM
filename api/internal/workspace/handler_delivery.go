@@ -843,13 +843,16 @@ func (h *Handler) UpdateBuild(c *gin.Context) {
 // ---------------------------------------------------------------------------
 
 type environmentRequest struct {
-	Name             string `json:"name"`
-	Type             string `json:"type"`
-	URL              string `json:"url"`
-	HealthCheckURL   string `json:"health_check_url"`
-	DeployStrategy   string `json:"deploy_strategy"`
-	RequiresApproval bool   `json:"requires_approval"`
-	Position         int    `json:"position"`
+	Name              string   `json:"name"`
+	Type              string   `json:"type"`
+	URL               string   `json:"url"`
+	HealthCheckURL    string   `json:"health_check_url"`
+	DeployStrategy    string   `json:"deploy_strategy"`
+	RequiresApproval  bool     `json:"requires_approval"`
+	RequiredApprovals *int     `json:"required_approvals"`
+	ApproverRoles     []string `json:"approver_roles"`
+	AllowSelfApproval bool     `json:"allow_self_approval"`
+	Position          int      `json:"position"`
 }
 
 func (h *Handler) CreateEnvironment(c *gin.Context) {
@@ -870,20 +873,38 @@ func (h *Handler) CreateEnvironment(c *gin.Context) {
 		return
 	}
 	// Developers hold delivery.deploy for non-production environments only.
-	// There is no deployment or rollback write route yet, so environment
-	// creation is where production must be refused.
 	if req.Type == "production" && auth.ProjectRoleFrom(c) == auth.ProjectRoleDeveloper {
 		apiError(c, http.StatusForbidden, "FORBIDDEN", "Developers can manage non-production environments only")
 		return
 	}
+	required := 0
+	if req.RequiredApprovals != nil {
+		required = *req.RequiredApprovals
+	}
+	if req.RequiresApproval && required == 0 {
+		required = 1
+	}
+	if required < 0 || required > 20 {
+		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", "Required approvals must be between 0 and 20")
+		return
+	}
+	roles, err := normalizeApproverRoles(req.ApproverRoles)
+	if err != nil {
+		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
+		return
+	}
+	rolesJSON, _ := json.Marshal(roles)
+	requiresApproval := required > 0
 	if req.DeployStrategy == "" {
 		req.DeployStrategy = "rolling"
 	}
 	var id uuid.UUID
-	err := h.store.DB().QueryRow(c.Request.Context(), `
-		INSERT INTO environments (project_id, name, type, url, health_check_url, deploy_strategy, requires_approval, position)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-		projectID, req.Name, req.Type, req.URL, req.HealthCheckURL, req.DeployStrategy, req.RequiresApproval, req.Position).Scan(&id)
+	err = h.store.DB().QueryRow(c.Request.Context(), `
+		INSERT INTO environments (project_id, name, type, url, health_check_url, deploy_strategy,
+			requires_approval, required_approvals, approver_roles, allow_self_approval, position)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11) RETURNING id`,
+		projectID, req.Name, req.Type, req.URL, req.HealthCheckURL, req.DeployStrategy,
+		requiresApproval, required, rolesJSON, req.AllowSelfApproval, req.Position).Scan(&id)
 	if err != nil {
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to create environment")
 		return
@@ -891,7 +912,10 @@ func (h *Handler) CreateEnvironment(c *gin.Context) {
 	h.recordActivity(c.Request.Context(), projectID, actorID(c), "environment", &id, "created", "Created environment "+req.Name, nil)
 	h.recordAudit(c, projectID, audit.Entry{
 		Action: "environment.create", TargetType: "environment", TargetID: id.String(),
-		Result: "success", After: map[string]any{"name": req.Name, "type": req.Type},
+		Result: "success", After: map[string]any{
+			"name": req.Name, "type": req.Type, "required_approvals": required,
+			"approver_roles": roles, "allow_self_approval": req.AllowSelfApproval,
+		},
 	})
 	c.JSON(http.StatusCreated, gin.H{"id": id})
 }
@@ -1155,69 +1179,6 @@ func (h *Handler) CreateHealthCheck(c *gin.Context) {
 	h.recordActivity(c.Request.Context(), projectID, actorID(c), "health_check", &id, "recorded",
 		"Health check is "+req.Status, map[string]interface{}{"deployment_id": deploymentID, "status": req.Status})
 	c.JSON(http.StatusCreated, gin.H{"id": id, "deployment_status": deployStatus})
-}
-
-type rollbackRequest struct {
-	Reason string `json:"reason"`
-}
-
-func (h *Handler) RollbackDeployment(c *gin.Context) {
-	projectID, ok := parseProjectID(c)
-	if !ok {
-		return
-	}
-	deploymentID, ok := parseParamID(c, "deploymentId")
-	if !ok {
-		return
-	}
-	var req rollbackRequest
-	_ = c.ShouldBindJSON(&req)
-
-	var envID uuid.UUID
-	var previousID *uuid.UUID
-	var failedStatus string
-	err := h.store.DB().QueryRow(c.Request.Context(), `
-		SELECT environment_id, previous_deployment_id, status FROM deployments WHERE id=$1 AND project_id=$2`,
-		deploymentID, projectID).Scan(&envID, &previousID, &failedStatus)
-	if errors.Is(err, pgx.ErrNoRows) {
-		apiError(c, http.StatusNotFound, "NOT_FOUND", "Deployment not found")
-		return
-	}
-	if err != nil {
-		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load deployment")
-		return
-	}
-	if previousID == nil {
-		apiError(c, http.StatusUnprocessableEntity, "NO_ROLLBACK_TARGET", "No previous deployment is available")
-		return
-	}
-	var buildID, releaseID *uuid.UUID
-	var version string
-	err = h.store.DB().QueryRow(c.Request.Context(), `
-		SELECT build_id, release_id, COALESCE(version,'') FROM deployments WHERE id=$1`, *previousID).Scan(&buildID, &releaseID, &version)
-	if err != nil {
-		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load previous deployment")
-		return
-	}
-	var newID uuid.UUID
-	err = h.store.DB().QueryRow(c.Request.Context(), `
-		INSERT INTO deployments (project_id, environment_id, build_id, release_id, status, health_status,
-		version, previous_deployment_id, rollback_of_id, started_at)
-		VALUES ($1,$2,$3,$4,'deploying','unknown',$5,$6,$7,NOW()) RETURNING id`,
-		projectID, envID, buildID, releaseID, version, *previousID, deploymentID).Scan(&newID)
-	if err != nil {
-		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to create rollback deployment")
-		return
-	}
-	_, _ = h.store.DB().Exec(c.Request.Context(), `UPDATE deployments SET status='rolled_back', updated_at=NOW() WHERE id=$1`, deploymentID)
-	h.recordActivity(c.Request.Context(), projectID, actorID(c), "deployment", &newID, "rollback_started",
-		"Rolled back deployment to "+version+": "+req.Reason, map[string]interface{}{"rollback_of": deploymentID, "previous": *previousID})
-	h.recordAudit(c, projectID, audit.Entry{
-		Action: "deployment.rollback", TargetType: "deployment", TargetID: newID.String(),
-		Result: "success", Reason: req.Reason, Before: map[string]any{"deployment_id": deploymentID.String(), "status": failedStatus},
-		After: map[string]any{"rollback_of": deploymentID.String(), "previous": previousID.String(), "version": version},
-	})
-	c.JSON(http.StatusCreated, gin.H{"id": newID, "rollback_of": deploymentID})
 }
 
 // ---------------------------------------------------------------------------

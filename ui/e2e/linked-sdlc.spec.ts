@@ -82,10 +82,27 @@ type WorkspaceDeployment = {
   source_path: string
 }
 
+type WorkspacePromotion = {
+  id: string
+  status: string
+  candidate_revision: string
+  candidate_version: string
+  outcome: string
+}
+
+type WorkspaceRollback = {
+  id: string
+  status: string
+  outcome: string
+  impact: { version_change: string; summary: string }
+}
+
 type WorkspaceSummary = {
   pull_requests: WorkspacePullRequest[]
   builds: WorkspaceBuild[]
   deployments: WorkspaceDeployment[]
+  promotions?: WorkspacePromotion[]
+  deployment_rollbacks?: WorkspaceRollback[]
 }
 
 function envValue(key: string, fallback = ''): string {
@@ -145,6 +162,34 @@ async function adminToken(request: APIRequestContext): Promise<string> {
   expect(login.ok(), await login.text()).toBeTruthy()
   cachedAdminToken = ((await login.json()) as { token: string }).token
   return cachedAdminToken
+}
+
+async function addProjectMaintainer(
+  request: APIRequestContext,
+  projectId: string,
+  username: string,
+  displayName: string,
+  password: string,
+): Promise<string> {
+  const token = await adminToken(request)
+  const headers = { Authorization: `Bearer ${token}` }
+  const created = await request.post('/api/v1/admin/users', {
+    headers,
+    data: { username, email: `${username}@example.com`, display_name: displayName, password, role: 'member' },
+  })
+  expect(created.status(), await created.text()).toBe(201)
+  const userId = ((await created.json()) as { id: string }).id
+  const member = await request.post(`/api/v1/projects/${encodeURIComponent(projectId)}/members`, {
+    headers,
+    data: { user_id: userId, role: 'maintainer' },
+  })
+  expect(member.ok(), await member.text()).toBeTruthy()
+  // Membership changes invalidate tokens up to the next whole second, so log
+  // in after that boundary instead of reusing a same-second token.
+  await new Promise((resolve) => setTimeout(resolve, 1500))
+  const login = await request.post('/api/v1/auth/login', { data: { username, password } })
+  expect(login.ok(), await login.text()).toBeTruthy()
+  return ((await login.json()) as { token: string }).token
 }
 
 async function projectDetails(
@@ -938,6 +983,199 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   await expect(page.getByTestId('workspace-tab-delivery')).toBeVisible({ timeout: 120_000 })
   await openTab(page, 'delivery')
   await expect(page.getByTestId('deployment-row').filter({ hasText: appName }).first()).toContainText('Synced')
+  await expectAccessible(page, 'delivery')
+
+  // -----------------------------------------------------------------------
+  // DEL-03: governed promotion, approvals, freeze exception and rollback.
+  // Argo CD remains the writer; SPM records control decisions and settles the
+  // outcome from the deterministic Argo API double's observed revision.
+  // -----------------------------------------------------------------------
+  const workspaceBeforeGovernance = await getWorkspace(request, project.id)
+  const candidateBuild = workspaceBeforeGovernance.builds.find((build) => build.branch === BRANCH_NAME)
+  expect(candidateBuild, 'branch build for the promotion candidate').toBeDefined()
+  expect(candidateBuild!.status).toBe('success')
+  const candidateSHA = candidateBuild!.commit_sha
+  expect(candidateSHA).not.toBe(mergeSHA)
+
+  const policyRow = page.getByTestId('approval-policy-row').filter({ hasText: 'Production' }).first()
+  await policyRow.getByRole('button', { name: 'Policy', exact: true }).click()
+  const approvalPolicyDialog = page.getByRole('dialog', { name: 'Environment approval policy' })
+  await expect(approvalPolicyDialog).toBeVisible()
+  await approvalPolicyDialog.locator('#policy-required').fill('1')
+  await approvalPolicyDialog.getByLabel('admin', { exact: true }).check()
+  await approvalPolicyDialog.getByRole('button', { name: 'Save policy', exact: true }).click()
+  await expect(approvalPolicyDialog).toBeHidden()
+  await expect(policyRow).toContainText('1 approval(s) from owner, maintainer, admin; self-approval blocked')
+
+  const freezeName = `Holiday freeze ${RUN}`
+  await page.getByTestId('open-freeze-window').click()
+  const freezeWindowDialog = page.getByRole('dialog', { name: 'Create freeze window' })
+  await freezeWindowDialog.locator('#freeze-name').fill(freezeName)
+  await freezeWindowDialog.locator('#freeze-window-reason').fill('Release window closed')
+  await freezeWindowDialog.getByRole('button', { name: 'Create freeze window', exact: true }).click()
+  await expect(freezeWindowDialog).toBeHidden()
+  await expect(page.getByTestId('freeze-window-row').filter({ hasText: freezeName }).first()).toContainText(
+    'Release window closed',
+  )
+
+  await page.getByTestId('open-promotion').click()
+  const promotionDialog = page.getByRole('dialog', { name: 'Request promotion' })
+  await expect(promotionDialog).toBeVisible()
+  await expect(promotionDialog.locator('#promotion-target option:checked')).toHaveText('Production')
+  await selectByText(promotionDialog.locator('#promotion-build'), candidateSHA.slice(0, 12))
+  await selectByText(promotionDialog.locator('#promotion-release'), RELEASE_NAME)
+  await promotionDialog.locator('#promotion-reason').fill('Promote verified branch build')
+  await promotionDialog.getByRole('button', { name: 'Request promotion', exact: true }).click()
+  await expect(promotionDialog).toBeHidden()
+  const promotionRow = page.getByTestId('promotion-row').filter({ hasText: 'Production' }).first()
+  await expect(promotionRow).toContainText('Blocked')
+  await expect(promotionRow).toContainText('Blocked by freeze window')
+  await expect(promotionRow).toContainText(candidateSHA.slice(0, 12))
+  await expect(promotionRow).toContainText(mergeSHA.slice(0, 12))
+  await expect(promotionRow).toContainText('0 of 1 required approvals')
+
+  let promotionID = ''
+  await expect
+    .poll(
+      async () => {
+        const workspace = await getWorkspace(request, project.id)
+        const promotion = (workspace.promotions ?? []).find(
+          (entry) => entry.candidate_revision === candidateSHA,
+        )
+        promotionID = promotion?.id ?? ''
+        return promotion?.status ?? ''
+      },
+      { timeout: 30_000, intervals: [1000, 2000] },
+    )
+    .toBe('blocked')
+
+  const selfApproval = await request.post(
+    `/api/v1/projects/${encodeURIComponent(project.id)}/promotions/${promotionID}/approvals`,
+    { headers: { Authorization: `Bearer ${await adminToken(request)}` }, data: { decision: 'approved' } },
+  )
+  const selfApprovalBody = await selfApproval.text()
+  expect(selfApproval.status(), selfApprovalBody).toBe(403)
+  expect(selfApprovalBody).toContain('SELF_APPROVAL_FORBIDDEN')
+
+  await promotionRow.getByRole('button', { name: 'Grant exception', exact: true }).click()
+  const exceptionDialog = page.getByRole('dialog', { name: 'Grant freeze exception' })
+  await expect(exceptionDialog).toBeVisible()
+  await exceptionDialog.locator('#promotion-exception-reason').fill('Critical checkout regression fix')
+  await exceptionDialog.getByRole('button', { name: 'Grant exception', exact: true }).click()
+  await expect(exceptionDialog).toBeHidden()
+  await expect(promotionRow).toContainText(/pending approval/i)
+  await expect(promotionRow).toContainText('Audited freeze exception granted by')
+  await expect(promotionRow).toContainText('Freeze exception granted; awaiting required approvals')
+
+  const reviewerToken = await addProjectMaintainer(
+    request,
+    project.id,
+    `mina-${RUN}`,
+    'Mina Maintainer',
+    'Reviewer@1234',
+  )
+  const approval = await request.post(
+    `/api/v1/projects/${encodeURIComponent(project.id)}/promotions/${promotionID}/approvals`,
+    { headers: { Authorization: `Bearer ${reviewerToken}` }, data: { decision: 'approved' } },
+  )
+  expect(approval.status(), await approval.text()).toBe(201)
+  await expect
+    .poll(
+      async () => {
+        const workspace = await getWorkspace(request, project.id)
+        return workspace.promotions?.find((entry) => entry.id === promotionID)?.status ?? ''
+      },
+      { timeout: 30_000, intervals: [1000, 2000] },
+    )
+    .toBe('approved')
+
+  await page.reload()
+  await expect(page.getByTestId('workspace-tab-delivery')).toBeVisible({ timeout: 120_000 })
+  await openTab(page, 'delivery')
+  const approvedPromotionRow = page.getByTestId('promotion-row').filter({ hasText: 'Production' }).first()
+  await expect(approvedPromotionRow).toContainText('Approved')
+  await expect(approvedPromotionRow).toContainText('Mina Maintainer')
+  await expect(approvedPromotionRow).toContainText('maintainer')
+  await expect(approvedPromotionRow).toContainText('Approval quorum satisfied')
+
+  await approvedPromotionRow.getByRole('button', { name: 'Execute promotion', exact: true }).click()
+  await expect(approvedPromotionRow).toContainText(/executing/i, { timeout: 30_000 })
+  await expect(approvedPromotionRow).toContainText('Waiting for Argo CD')
+  await setArgoStatus(request, appName, {
+    sync: { status: 'Synced', revision: candidateSHA },
+    health: { status: 'Healthy', message: 'candidate revision healthy' },
+    operationState: { phase: 'Succeeded', message: 'candidate synced' },
+    summary: { images: [`spm/${repoName}:${candidateSHA.slice(0, 7)}`] },
+    resources: [],
+  })
+  await expect
+    .poll(
+      async () => {
+        const workspace = await getWorkspace(request, project.id)
+        return workspace.promotions?.find((entry) => entry.id === promotionID)?.status ?? ''
+      },
+      { timeout: 150_000, intervals: [2000, 3000, 5000] },
+    )
+    .toBe('completed')
+
+  await page.reload()
+  await expect(page.getByTestId('workspace-tab-delivery')).toBeVisible({ timeout: 120_000 })
+  await openTab(page, 'delivery')
+  const completedPromotionRow = page.getByTestId('promotion-row').filter({ hasText: 'Production' }).first()
+  await expect(completedPromotionRow).toContainText('Completed')
+  await expect(completedPromotionRow).toContainText('Promotion completed')
+  const candidateRow = page
+    .getByTestId('deployment-row')
+    .filter({ hasText: appName })
+    .filter({ hasText: candidateSHA.slice(0, 12) })
+    .first()
+  await expect(candidateRow).toBeVisible({ timeout: 30_000 })
+  await expect(candidateRow).toContainText('Healthy')
+  await expect(candidateRow).toContainText('Synced')
+
+  await candidateRow.getByTestId('deployment-rollback').click()
+  const rollbackDialog = page.getByRole('dialog', { name: 'Request rollback' })
+  await expect(rollbackDialog).toBeVisible()
+  await expect(rollbackDialog).toContainText(candidateSHA.slice(0, 12))
+  await rollbackDialog.locator('#rollback-reason').fill('Return to verified main revision')
+  await rollbackDialog.getByRole('button', { name: 'Request rollback', exact: true }).click()
+  await expect(rollbackDialog).toBeHidden()
+  const rollbackRow = page.getByTestId('rollback-row').first()
+  await expect(rollbackRow).toContainText(/executing/i)
+  await expect(rollbackRow).toContainText(`${candidateSHA.slice(0, 12)} -> ${mergeSHA.slice(0, 12)}`)
+
+  await setArgoStatus(request, appName, {
+    sync: { status: 'Synced', revision: mergeSHA },
+    health: { status: 'Healthy', message: 'rollback healthy' },
+    operationState: { phase: 'Succeeded', message: 'rollback synced' },
+    summary: { images: [`spm/${repoName}:${mergeSHA.slice(0, 7)}`] },
+    resources: [],
+  })
+  await expect
+    .poll(
+      async () => {
+        const workspace = await getWorkspace(request, project.id)
+        return workspace.deployment_rollbacks?.[0]?.status ?? ''
+      },
+      { timeout: 150_000, intervals: [2000, 3000, 5000] },
+    )
+    .toBe('completed')
+
+  await page.reload()
+  await expect(page.getByTestId('workspace-tab-delivery')).toBeVisible({ timeout: 120_000 })
+  await openTab(page, 'delivery')
+  const completedRollbackRow = page.getByTestId('rollback-row').first()
+  await expect(completedRollbackRow).toContainText('Completed')
+  await expect(completedRollbackRow).toContainText('Rollback completed')
+  await expect(completedRollbackRow).toContainText(
+    `${candidateSHA.slice(0, 12)} -> ${mergeSHA.slice(0, 12)}`,
+  )
+  const restoredRow = page
+    .getByTestId('deployment-row')
+    .filter({ hasText: appName })
+    .filter({ hasText: mergeSHA.slice(0, 12) })
+    .first()
+  await expect(restoredRow).toContainText('Healthy')
   await expectAccessible(page, 'delivery')
 
   // -----------------------------------------------------------------------

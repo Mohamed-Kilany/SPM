@@ -13,7 +13,7 @@ inventory, not hand-maintained.
 | Generator and drift check | `api/cmd/openapi` |
 
 `TestRoutesMatchRegistration` proves the metadata table and the real Gin engine serve the same
-178 method/path pairs. `TestOpenAPIContractMatchesRouter` proves the document and the metadata
+186 method/path pairs. `TestOpenAPIContractMatchesRouter` proves the document and the metadata
 describe the same operations in both directions. `TestUIClientPathsExist` proves every API path
 used by `ui/src/api/client.ts` is documented.
 
@@ -155,6 +155,13 @@ Code search endpoints (`GET /api/v1/projects/{id}/code-search`,
 `POST .../code-search/index` index build) are described in
 [`CODE-SEARCH.md`](CODE-SEARCH.md). Read searches require `code.read`, indexing
 requires `code.write`, and both read routes apply the search rate limit.
+
+Delivery governance endpoints added by `DEL-03` (environment approval policy,
+freeze windows, promotions, approvals, freeze exceptions, promotion execution
+and deployment rollback requests) are described in
+[`DELIVERY-ARGOCD.md`](DELIVERY-ARGOCD.md). They record governed control
+decisions and settle from Argo CD observations; they never write deployment or
+health state directly.
 
 ## Not yet covered
 

@@ -122,7 +122,10 @@ The AI service is a stateless Python FastAPI application:
 - No artificial memory limits are applied to the enterprise stack.
 - Images can be mirrored to a private registry for air-gapped installation.
 - Builds and deployments are read-only projections of Gitea Actions and Argo CD.
-  Deployment identity, drift evidence, sync history and failure behaviour are in
+  Promotion requests, approvals, freeze exceptions and rollback requests are
+  governed control records that settle from Argo CD observations; they never
+  write deployment state directly. Deployment identity, drift evidence, sync
+  history, governance and failure behaviour are in
   [`DELIVERY-ARGOCD.md`](DELIVERY-ARGOCD.md); CI ingestion is in
   [`DELIVERY-INGESTION.md`](DELIVERY-INGESTION.md).
 

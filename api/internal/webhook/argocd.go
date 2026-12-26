@@ -183,7 +183,7 @@ func (h *ArgoCDHandler) process(ctx context.Context, body []byte) error {
 		h.watchdog.Confirm(notification.CommitSHA)
 	}
 
-	if _, _, syncErr := syncArgo(ctx, h.db, h.events, argoSyncInput{
+	if _, _, syncErr := syncArgo(ctx, h.db, h.events, h.audit, argoSyncInput{
 		ProjectID: project.ID, AppName: appName, Environment: environment,
 		SyncStatus: syncStatus, HealthStatus: healthStatus, Revision: revision,
 		TargetRevision:   notification.App.Spec.Source.TargetRevision,

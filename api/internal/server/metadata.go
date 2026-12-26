@@ -248,8 +248,16 @@ func Routes() []Route {
 		p(http.MethodPost, "/api/v1/projects/:id/test-runs/:runId/results/:resultId/bug", auth.CapTestWrite),
 		p(http.MethodPost, "/api/v1/projects/:id/test-runs/:runId/bugs", auth.CapTestWrite),
 
-		// Delivery configuration and links.
+		// Delivery configuration, governance and links.
 		p(http.MethodPost, "/api/v1/projects/:id/environments", auth.CapDeliveryDeploy),
+		p(http.MethodPut, "/api/v1/projects/:id/environments/:envId/approval-policy", auth.CapDeliveryDeploy),
+		p(http.MethodPost, "/api/v1/projects/:id/freeze-windows", auth.CapDeliveryDeploy),
+		p(http.MethodDelete, "/api/v1/projects/:id/freeze-windows/:windowId", auth.CapDeliveryDeploy),
+		p(http.MethodPost, "/api/v1/projects/:id/promotions", auth.CapDeliveryDeploy),
+		p(http.MethodPost, "/api/v1/projects/:id/promotions/:promotionId/approvals", auth.CapDeliveryDeploy),
+		p(http.MethodPost, "/api/v1/projects/:id/promotions/:promotionId/freeze-exception", auth.CapDeliveryDeploy),
+		p(http.MethodPost, "/api/v1/projects/:id/promotions/:promotionId/execute", auth.CapDeliveryDeploy),
+		p(http.MethodPost, "/api/v1/projects/:id/deployments/:deploymentId/rollback", auth.CapDeliveryRollback),
 		p(http.MethodPost, "/api/v1/projects/:id/links", auth.CapPlanningWrite),
 		p(http.MethodDelete, "/api/v1/projects/:id/links/:linkId", auth.CapPlanningWrite),
 

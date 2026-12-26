@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"spm-platform/api/internal/audit"
 	"spm-platform/api/internal/cdengine"
 	"spm-platform/api/internal/events"
 	"spm-platform/api/internal/gitengine"
@@ -28,6 +29,7 @@ type DeliverySyncer struct {
 	events     *events.Client
 	git        *gitengine.Client
 	argo       *cdengine.ArgoClient
+	audit      *audit.Logger
 	interval   time.Duration
 	staleAfter time.Duration
 	mu         sync.Mutex
@@ -52,6 +54,12 @@ func NewDeliverySyncer(db *pgxpool.Pool, eventsClient *events.Client, git *giten
 		db: db, events: eventsClient, git: git, argo: argo,
 		interval: interval, staleAfter: staleAfter,
 	}
+}
+
+// SetAuditLogger attaches the audit log used when executing promotions and
+// rollbacks are settled from observed Argo CD state.
+func (s *DeliverySyncer) SetAuditLogger(logger *audit.Logger) {
+	s.audit = logger
 }
 
 // SetStaleAfter overrides the in-flight build timeout. It exists for tests and
@@ -543,7 +551,7 @@ func (s *DeliverySyncer) reconcileArgo(ctx context.Context) {
 			"project":     app.Spec.Project,
 			"destination": app.Spec.Destination.Name,
 		}
-		if _, _, err := syncArgo(ctx, s.db, s.events, argoSyncInput{
+		if _, _, err := syncArgo(ctx, s.db, s.events, s.audit, argoSyncInput{
 			ProjectID: projectUUID, AppName: app.Metadata.Name, Environment: environment,
 			SyncStatus: app.Status.Sync.Status, HealthStatus: app.Status.Health.Status,
 			Revision: revision, TargetRevision: app.Spec.Source.TargetRevision,

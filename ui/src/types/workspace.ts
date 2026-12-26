@@ -322,7 +322,143 @@ export interface Environment {
   health_check_url: string
   deploy_strategy: string
   requires_approval: boolean
+  required_approvals: number
+  approver_roles: string[]
+  allow_self_approval: boolean
   position: number
+  created_at: string
+  updated_at: string
+}
+
+export interface FreezeWindow {
+  id: string
+  project_id: string
+  environment_id: string | null
+  name: string
+  reason: string
+  starts_at: string
+  ends_at: string
+  created_by: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface PromotionPolicyCheck {
+  key: string
+  label: string
+  passed: boolean
+  blocking: boolean
+  detail: string
+}
+
+export interface PromotionVersionDiff {
+  from_version: string
+  to_version: string
+  from_revision: string
+  to_revision: string
+  changed: boolean
+  release_changed: boolean
+  images_added: string[]
+  images_removed: string[]
+  summary: string
+}
+
+export interface PromotionApproval {
+  id: string
+  project_id: string
+  promotion_id: string
+  approver_id: string | null
+  approver_name: string
+  approver_role: string
+  decision: string
+  comment: string
+  created_at: string
+}
+
+export interface PromotionFreezeException {
+  id: string
+  project_id: string
+  promotion_id: string
+  window_ids: string[]
+  reason: string
+  granted_by: string | null
+  granted_by_name: string
+  created_at: string
+}
+
+export interface Promotion {
+  id: string
+  project_id: string
+  target_environment_id: string
+  source_environment_id: string | null
+  source_deployment_id: string | null
+  current_deployment_id: string | null
+  release_id: string | null
+  build_id: string | null
+  requested_by: string | null
+  requested_by_name: string
+  requested_by_role: string
+  reason: string
+  candidate_version: string
+  candidate_revision: string
+  current_version: string
+  current_revision: string
+  version_diff: PromotionVersionDiff
+  policy_checks: PromotionPolicyCheck[]
+  status: string
+  required_approvals: number
+  approver_roles: string[]
+  allow_self_approval: boolean
+  freeze_blocked: boolean
+  freeze_window_ids: string[]
+  outcome: string
+  observed_deployment_id: string | null
+  executed_by: string | null
+  executed_at: string | null
+  completed_at: string | null
+  created_at: string
+  updated_at: string
+  approvals: PromotionApproval[]
+  freeze_exception: PromotionFreezeException | null
+}
+
+export interface RollbackImpact {
+  environment_id: string
+  environment_name: string
+  environment_type: string
+  current_deployment_id: string
+  current_version: string
+  current_revision: string
+  current_status: string
+  current_health: string
+  target_deployment_id: string
+  target_version: string
+  target_revision: string
+  version_change: string
+  release_changed: boolean
+  current_release_id: string | null
+  target_release_id: string | null
+  images_added: string[]
+  images_removed: string[]
+  summary: string
+}
+
+export interface DeploymentRollback {
+  id: string
+  project_id: string
+  environment_id: string
+  deployment_id: string
+  target_deployment_id: string
+  requested_by: string | null
+  requested_by_name: string
+  reason: string
+  impact: RollbackImpact
+  status: string
+  outcome: string
+  observed_deployment_id: string | null
+  executed_by: string | null
+  executed_at: string
+  completed_at: string | null
   created_at: string
   updated_at: string
 }
@@ -1449,6 +1585,9 @@ export interface Workspace {
   sprints: Sprint[]
   releases: Release[]
   environments: Environment[]
+  freeze_windows: FreezeWindow[]
+  promotions: Promotion[]
+  deployment_rollbacks: DeploymentRollback[]
   test_cases: TestCase[]
   test_plans: TestPlan[]
   test_suites: TestSuite[]
