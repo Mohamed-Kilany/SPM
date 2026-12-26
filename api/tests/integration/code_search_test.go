@@ -314,7 +314,7 @@ func TestCodeSearch_IndexFiltersPermissionsLifecycleAndAudit(t *testing.T) {
 	assert.Contains(t, goResult.Snippet, "DeployManifest")
 
 	// Filename/path-only search yields a line-1 snippet and path match kind.
-	pathResp := codeSearchRequest(t, router, http.MethodGet, repoPrefixA+"/code-search?q=configmap&branch=main", testerID, nil)
+	pathResp := codeSearchRequest(t, router, http.MethodGet, repoPrefixA+"/code-search?q=configmap.yaml&branch=main", testerID, nil)
 	require.Equal(t, http.StatusOK, pathResp.Code, pathResp.Body.String())
 	var pathPayload codesearch.SearchResponse
 	require.NoError(t, json.Unmarshal(pathResp.Body.Bytes(), &pathPayload))
@@ -322,6 +322,16 @@ func TestCodeSearch_IndexFiltersPermissionsLifecycleAndAudit(t *testing.T) {
 	assert.Equal(t, "path", pathPayload.Results[0].MatchKind)
 	assert.Equal(t, 1, pathPayload.Results[0].Line)
 	assert.Equal(t, "apiVersion: v1", pathPayload.Results[0].Snippet)
+
+	// A query present in both the path and the content reports both matches.
+	bothResp := codeSearchRequest(t, router, http.MethodGet, repoPrefixA+"/code-search?q=configmap&branch=main", testerID, nil)
+	require.Equal(t, http.StatusOK, bothResp.Code, bothResp.Body.String())
+	var bothPayload codesearch.SearchResponse
+	require.NoError(t, json.Unmarshal(bothResp.Body.Bytes(), &bothPayload))
+	require.Len(t, bothPayload.Results, 1)
+	assert.Equal(t, "both", bothPayload.Results[0].MatchKind)
+	assert.Equal(t, 2, bothPayload.Results[0].Line)
+	assert.Equal(t, "kind: ConfigMap", bothPayload.Results[0].Snippet)
 
 	// Branch, path prefix and language filters compose.
 	branchResp := codeSearchRequest(t, router, http.MethodGet, repoPrefixA+"/code-search?q=DeployManifest&branch=feature/secret", testerID, nil)
@@ -388,9 +398,16 @@ func TestCodeSearch_IndexFiltersPermissionsLifecycleAndAudit(t *testing.T) {
 		fmt.Sprintf("%s/code-search?q=DeployManifest&repository_id=%s", projectPrefixA, repoB), testerID, nil)
 	require.Equal(t, http.StatusNotFound, crossProject.Code, crossProject.Body.String())
 	assert.NotContains(t, crossProject.Body.String(), "forbidden-repo-secret")
-	crossRepo := codeSearchRequest(t, router, http.MethodGet,
-		fmt.Sprintf("%s/code-search?q=DeployManifest", repoPrefixB), memberID, nil)
-	require.Equal(t, http.StatusNotFound, crossRepo.Code, crossRepo.Body.String())
+	// A project A member is forbidden from project B's route before any
+	// repository lookup, and a project B member cannot address repo A through
+	// their own project path.
+	crossRepo := codeSearchRequest(t, router, http.MethodGet, repoPrefixB+"/code-search?q=DeployManifest", memberID, nil)
+	require.Equal(t, http.StatusForbidden, crossRepo.Code, crossRepo.Body.String())
+	assert.NotContains(t, crossRepo.Body.String(), "forbidden-repo-secret")
+	crossRepoRoute := codeSearchRequest(t, router, http.MethodGet,
+		fmt.Sprintf("/api/v1/projects/%s/repositories/%s/code-search?q=DeployManifest", projectB, repoA), outsiderID, nil)
+	require.Equal(t, http.StatusNotFound, crossRepoRoute.Code, crossRepoRoute.Body.String())
+	assert.NotContains(t, crossRepoRoute.Body.String(), "src/deploy.go")
 
 	// The other project's developer can index and search only its own repo.
 	indexB := codeSearchRequest(t, router, http.MethodPost, repoPrefixB+"/code-search/index", outsiderID, nil)

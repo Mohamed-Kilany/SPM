@@ -942,8 +942,8 @@ properties:
   file_count: { type: integer, minimum: 0 }
   line_count: { type: integer, minimum: 0 }
   byte_count: { type: integer, format: int64, minimum: 0 }
-  skipped_count: { type: integer, minimum: 0, description: Binary, oversized, symlink or unreadable files skipped during indexing. }
-  truncated: { type: boolean, description: True when a crawl bound (files, tree pages, bytes or duration) stopped indexing early. }
+  skipped_count: { type: integer, minimum: 0, description: 'Binary, oversized, symlink or unreadable files skipped during indexing.' }
+  truncated: { type: boolean, description: 'True when a crawl bound (files, tree pages, bytes or duration) stopped indexing early.' }
   stale: { type: boolean }
   indexed_at: { type: [string, "null"], format: date-time }
   last_attempt_at: { type: [string, "null"], format: date-time }
@@ -957,7 +957,7 @@ properties:
   path: { type: string }
   line: { type: integer, minimum: 1 }
   language: { type: string }
-  snippet: { type: string, description: Plain-text single-line snippet; control and bidi characters are stripped and clients must render it as text, never HTML. }
+  snippet: { type: string, description: 'Plain-text single-line snippet; control and bidi characters are stripped and clients must render it as text, never HTML.' }
   commit_sha: { type: string }
   match_kind: { type: string, enum: [path, content, both] }`,
 	"CodeSearchResponse": `type: object

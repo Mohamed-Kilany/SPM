@@ -613,6 +613,7 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse
 	patternArg := addArg("%" + escapeLike(req.Query) + "%")
 	where = append(where, fmt.Sprintf("(d.path ILIKE %s ESCAPE '\\' OR d.content ILIKE %s ESCAPE '\\')", patternArg, patternArg))
 	limitArg := addArg(req.Limit + 1)
+	offsetArg := addArg((req.Page - 1) * req.Limit)
 
 	sql := fmt.Sprintf(`
 		WITH matched AS (
@@ -625,7 +626,7 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse
 			WHERE %[2]s
 			ORDER BY (d.path ILIKE %[1]s ESCAPE '\') DESC,
 			         r.name ASC, d.path ASC, i.branch ASC, i.repository_id ASC
-			LIMIT %[3]s
+			LIMIT %[3]s OFFSET %[4]s
 		)
 		SELECT m.repository_id, m.repository_name, m.branch, m.path, m.language, m.commit_sha,
 		       d.content, m.path_match,
@@ -634,7 +635,7 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse
 		JOIN code_search_documents d ON d.id = m.id
 		ORDER BY m.path_match DESC, m.repository_name ASC, m.path ASC,
 		         m.branch ASC, m.repository_id ASC`,
-		patternArg, strings.Join(where, " AND "), limitArg)
+		patternArg, strings.Join(where, " AND "), limitArg, offsetArg)
 
 	rows, err := tx.Query(searchCtx, sql, args...)
 	if err != nil {
