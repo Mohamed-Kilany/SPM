@@ -61,6 +61,11 @@ type Registry struct {
 	prReviews       *prometheus.CounterVec
 	prReviewLatency *prometheus.HistogramVec
 
+	codeSearchQueries       *prometheus.CounterVec
+	codeSearchQueryDuration *prometheus.HistogramVec
+	codeSearchIndexRuns     *prometheus.CounterVec
+	codeSearchIndexDuration *prometheus.HistogramVec
+
 	webhookDeliveries      *prometheus.CounterVec
 	webhookDeliveryLatency *prometheus.HistogramVec
 
@@ -180,6 +185,24 @@ func New(info BuildInfo) *Registry {
 			Help:    "Time from pull request creation to a submitted review by bounded state.",
 			Buckets: []float64{60, 300, 900, 3600, 14400, 43200, 86400, 259200, 604800},
 		}, []string{"state"}),
+		codeSearchQueries: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "spm_code_search_queries_total",
+			Help: "Code search queries by bounded outcome.",
+		}, []string{"result"}),
+		codeSearchQueryDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "spm_code_search_query_duration_seconds",
+			Help:    "Code search query latency including snippet extraction.",
+			Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2},
+		}, []string{"result"}),
+		codeSearchIndexRuns: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "spm_code_search_index_runs_total",
+			Help: "Code search index runs by trigger and bounded result.",
+		}, []string{"trigger", "result"}),
+		codeSearchIndexDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "spm_code_search_index_duration_seconds",
+			Help:    "Code search index run latency by trigger.",
+			Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120},
+		}, []string{"trigger"}),
 		webhookDeliveries: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "spm_webhook_deliveries_total",
 			Help: "Inbound webhook deliveries by source and bounded outcome.",
@@ -260,6 +283,10 @@ func New(info BuildInfo) *Registry {
 		metrics.testRunCompletions,
 		metrics.prReviews,
 		metrics.prReviewLatency,
+		metrics.codeSearchQueries,
+		metrics.codeSearchQueryDuration,
+		metrics.codeSearchIndexRuns,
+		metrics.codeSearchIndexDuration,
 		metrics.webhookDeliveries,
 		metrics.webhookDeliveryLatency,
 		metrics.auditWrites,
@@ -453,6 +480,47 @@ func (r *Registry) ObservePullRequestReview(state, result string, elapsed time.D
 	if result == "submitted" && elapsed >= 0 {
 		r.prReviewLatency.WithLabelValues(state).Observe(elapsed.Seconds())
 	}
+}
+
+// ObserveCodeSearchQuery records one code search request outcome and latency.
+// Labels are bounded enumerations; unknown values collapse to "error".
+func (r *Registry) ObserveCodeSearchQuery(result string, elapsed time.Duration) {
+	if r == nil {
+		return
+	}
+	switch result {
+	case "ok", "empty", "validation", "timeout", "forbidden", "not_found":
+	default:
+		result = "error"
+	}
+	r.codeSearchQueries.WithLabelValues(result).Inc()
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	r.codeSearchQueryDuration.WithLabelValues(result).Observe(elapsed.Seconds())
+}
+
+// ObserveCodeSearchIndex records one local code search index run. Trigger is
+// scheduled or manual; result is success, skipped or error.
+func (r *Registry) ObserveCodeSearchIndex(trigger, result string, elapsed time.Duration) {
+	if r == nil {
+		return
+	}
+	switch trigger {
+	case "scheduled":
+	default:
+		trigger = "manual"
+	}
+	switch result {
+	case "success", "skipped", "error":
+	default:
+		result = "error"
+	}
+	r.codeSearchIndexRuns.WithLabelValues(trigger, result).Inc()
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	r.codeSearchIndexDuration.WithLabelValues(trigger).Observe(elapsed.Seconds())
 }
 
 // ObserveWebhookDelivery records one inbound webhook outcome. The source and

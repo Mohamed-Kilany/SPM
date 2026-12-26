@@ -752,6 +752,54 @@ export interface RepositoryTagPage {
   source: 'cache' | string
 }
 
+export interface CodeSearchIndexStatus {
+  repository_id: string
+  branch: string
+  commit_sha: string
+  status: 'ready' | 'empty' | 'error' | 'not_indexed' | string
+  file_count: number
+  line_count: number
+  byte_count: number
+  skipped_count: number
+  truncated: boolean
+  stale: boolean
+  indexed_at?: string | null
+  last_attempt_at?: string | null
+  last_error: string
+}
+
+export interface CodeSearchResult {
+  repository_id: string
+  repository_name: string
+  branch: string
+  path: string
+  line: number
+  language: string
+  snippet: string
+  commit_sha: string
+  match_kind: 'path' | 'content' | 'both' | string
+}
+
+export interface CodeSearchResponse {
+  query: string
+  results: CodeSearchResult[]
+  page: number
+  limit: number
+  has_more: boolean
+  repository_id?: string
+  status?: CodeSearchIndexStatus
+}
+
+export interface CodeSearchQuery {
+  q?: string
+  repository_id?: string
+  branch?: string
+  path?: string
+  language?: string
+  page?: number
+  limit?: number
+}
+
 export interface RepositorySyncResult {
   repository_id: string
   project_id: string

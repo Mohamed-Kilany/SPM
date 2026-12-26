@@ -196,6 +196,14 @@ func Register(r *gin.Engine, h Handlers) {
 		project(http.MethodGet, "/repositories/:repoId/commits", auth.CapCodeRead, h.Workspace.GetRepositoryCommits)
 		project(http.MethodGet, "/repositories/:repoId/branches", auth.CapCodeRead, h.Workspace.GetRepositoryBranches)
 		project(http.MethodGet, "/repositories/:repoId/tags", auth.CapCodeRead, h.Workspace.GetRepositoryTags)
+		v1.GET("/projects/:id/code-search",
+			auth.RequireProjectCapability(h.Pool, auth.CapCodeRead),
+			observability.RateLimit(searchRateLimit, time.Minute),
+			h.Workspace.SearchProjectCode)
+		v1.GET("/projects/:id/repositories/:repoId/code-search",
+			auth.RequireProjectCapability(h.Pool, auth.CapCodeRead),
+			observability.RateLimit(searchRateLimit, time.Minute),
+			h.Workspace.SearchRepositoryCode)
 		project(http.MethodGet, "/pull-requests", auth.CapCodeRead, h.Workspace.ListPullRequests)
 		project(http.MethodGet, "/pull-requests/:prId", auth.CapCodeRead, h.Workspace.GetPullRequest)
 		project(http.MethodGet, "/pull-requests/:prId/commits", auth.CapCodeRead, h.Workspace.GetPullRequestCommits)
@@ -314,6 +322,7 @@ func Register(r *gin.Engine, h Handlers) {
 		project(http.MethodPost, "/repositories", auth.CapCodeWrite, h.Workspace.CreateRepository)
 		project(http.MethodPost, "/repositories/:repoId/provision", auth.CapCodeWrite, h.Workspace.ProvisionRepository)
 		project(http.MethodPost, "/repositories/:repoId/sync", auth.CapCodeWrite, h.Workspace.SyncRepository)
+		project(http.MethodPost, "/repositories/:repoId/code-search/index", auth.CapCodeWrite, h.Workspace.IndexRepositoryCodeSearch)
 		project(http.MethodPost, "/repositories/:repoId/webhook-token/rotate", auth.CapCodeWrite, h.Workspace.RotateRepositoryWebhookToken)
 		project(http.MethodPost, "/branches", auth.CapCodeWrite, h.Workspace.CreateBranch)
 		project(http.MethodPost, "/pull-requests", auth.CapCodeWrite, h.Workspace.CreatePullRequest)

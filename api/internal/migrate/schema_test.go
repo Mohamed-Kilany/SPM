@@ -51,8 +51,8 @@ func TestEmbeddedMigrationsAreUniqueAndOrdered(t *testing.T) {
 	if len(names) == 0 {
 		t.Fatal("no embedded migrations found")
 	}
-	if names[len(names)-1] != "030_pr_reviews.sql" {
-		t.Fatalf("latest migration = %q, want 030_pr_reviews.sql", names[len(names)-1])
+	if names[len(names)-1] != "031_code_search.sql" {
+		t.Fatalf("latest migration = %q, want 031_code_search.sql", names[len(names)-1])
 	}
 
 	seenVersions := map[string]string{}
@@ -215,6 +215,49 @@ func TestPullRequestReviewsMigrationAddsIdentityAndThreadTables(t *testing.T) {
 	} {
 		if !strings.Contains(string(rollback), fragment) {
 			t.Errorf("030 rollback is missing %q", fragment)
+		}
+	}
+}
+
+func TestCodeSearchMigrationAddsBoundedIndexTables(t *testing.T) {
+	body := readMigration(t, "031_code_search.sql")
+	for _, fragment := range []string{
+		"CREATE EXTENSION IF NOT EXISTS pg_trgm",
+		"CREATE TABLE IF NOT EXISTS code_search_indexes",
+		"repository_id    UUID NOT NULL REFERENCES git_repositories(id) ON DELETE CASCADE",
+		"CHECK (status IN ('ready', 'empty', 'error'))",
+		"commit_sha       VARCHAR(64) NOT NULL DEFAULT ''",
+		"indexed_at       TIMESTAMPTZ",
+		"last_error       TEXT NOT NULL DEFAULT ''",
+		"CREATE INDEX IF NOT EXISTS code_search_indexes_project_idx",
+		"CREATE UNIQUE INDEX IF NOT EXISTS code_search_indexes_repository_branch_idx",
+		"CREATE TABLE IF NOT EXISTS code_search_documents",
+		"index_id    UUID NOT NULL REFERENCES code_search_indexes(id) ON DELETE CASCADE",
+		"CREATE INDEX IF NOT EXISTS code_search_documents_index_idx",
+		"CREATE INDEX IF NOT EXISTS code_search_documents_path_trgm_idx",
+		"ON code_search_documents USING GIN (path gin_trgm_ops)",
+		"CREATE INDEX IF NOT EXISTS code_search_documents_content_trgm_idx",
+		"ON code_search_documents USING GIN (content gin_trgm_ops)",
+	} {
+		if !strings.Contains(body, fragment) {
+			t.Errorf("031 is missing %q", fragment)
+		}
+	}
+	rollback, err := os.ReadFile("rollback/031_code_search.sql")
+	if err != nil {
+		t.Fatalf("read rollback companion: %v", err)
+	}
+	for _, fragment := range []string{
+		"DROP INDEX IF EXISTS code_search_documents_content_trgm_idx",
+		"DROP INDEX IF EXISTS code_search_documents_path_trgm_idx",
+		"DROP INDEX IF EXISTS code_search_documents_index_idx",
+		"DROP TABLE IF EXISTS code_search_documents",
+		"DROP INDEX IF EXISTS code_search_indexes_repository_branch_idx",
+		"DROP INDEX IF EXISTS code_search_indexes_project_idx",
+		"DROP TABLE IF EXISTS code_search_indexes",
+	} {
+		if !strings.Contains(string(rollback), fragment) {
+			t.Errorf("031 rollback is missing %q", fragment)
 		}
 	}
 }

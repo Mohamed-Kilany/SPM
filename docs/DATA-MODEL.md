@@ -154,6 +154,18 @@ its comments; deleting a review keeps its comments with `review_id = NULL`;
 deleting a user nulls optional reviewer/author/resolution references. The
 legacy `pull_request_reviews` table from migration `012` is retained but unused.
 
+Migration `031_code_search` adds the provider-local code-search index:
+`code_search_indexes` stores one snapshot row per `(repository_id, branch)` with
+the indexed commit SHA, status (`ready`/`empty`/`error`), bounded crawl
+counters (`file_count`, `line_count`, `byte_count`, `skipped_count`,
+`truncated`), `indexed_at`, `last_attempt_at` and `last_error`;
+`code_search_documents` stores the plain-text path, language slug and content
+for that snapshot. Project, repository and index foreign keys have leading
+indexes and cascade on delete, the unique `(repository_id, branch)` index makes
+snapshot swaps atomic, and `pg_trgm` GIN indexes on `path` and `content` serve
+substring queries without an external service. See
+[`CODE-SEARCH.md`](CODE-SEARCH.md).
+
 `work_items.parent_id` additionally has a `CHECK (parent_id IS NULL OR parent_id
 <> id)` constraint (`work_items_no_self_parent`) so a direct write cannot create
 a self-cycle. Deeper cycles are rejected by the application hierarchy validation.

@@ -239,6 +239,85 @@ describe('API client code browser requests', () => {
     expect(raw.blob.size).toBe(4)
   })
 
+  it('sends code search filters and indexes a branch', async () => {
+    const urls: string[] = []
+    const bodies: unknown[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        urls.push(url)
+        expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer code-token')
+        const status = {
+          repository_id: 'repo-1',
+          branch: 'main',
+          commit_sha: 'abc123',
+          status: 'ready',
+          file_count: 2,
+          line_count: 20,
+          byte_count: 512,
+          skipped_count: 0,
+          truncated: false,
+          stale: false,
+          last_error: '',
+        }
+        if (url.endsWith('/code-search/index')) {
+          bodies.push(JSON.parse(String(init?.body ?? '{}')))
+          return jsonResponse(200, status)
+        }
+        if (url.includes('/repositories/repo-1/code-search')) {
+          return jsonResponse(200, {
+            query: '',
+            results: [],
+            page: 1,
+            limit: 25,
+            has_more: false,
+            repository_id: 'repo-1',
+            status,
+          })
+        }
+        if (url.includes('/projects/project-1/code-search?')) {
+          return jsonResponse(200, {
+            query: 'needle',
+            results: [],
+            page: 2,
+            limit: 10,
+            has_more: false,
+          })
+        }
+        throw new Error(`unexpected request: ${url}`)
+      }),
+    )
+
+    const status = await api.getRepositoryCodeSearch('project-1', 'repo-1')
+    expect(urls[0]).toContain('/api/v1/projects/project-1/repositories/repo-1/code-search')
+    expect(urls[0]).not.toContain('?')
+    expect(status.status?.status).toBe('ready')
+
+    await api.getProjectCodeSearch('project-1', {
+      q: 'needle',
+      repository_id: 'repo-1',
+      branch: 'main',
+      path: 'src/',
+      language: 'go',
+      page: 2,
+      limit: 10,
+    })
+    expect(urls[1]).toContain('/api/v1/projects/project-1/code-search?')
+    expect(urls[1]).toContain('q=needle')
+    expect(urls[1]).toContain('repository_id=repo-1')
+    expect(urls[1]).toContain('branch=main')
+    expect(urls[1]).toContain('path=src%2F')
+    expect(urls[1]).toContain('language=go')
+    expect(urls[1]).toContain('page=2')
+    expect(urls[1]).toContain('limit=10')
+
+    const indexed = await api.indexRepositoryCodeSearch('project-1', 'repo-1', 'dev')
+    expect(urls[2]).toContain('/api/v1/projects/project-1/repositories/repo-1/code-search/index')
+    expect(bodies[0]).toEqual({ branch: 'dev' })
+    expect(indexed.file_count).toBe(2)
+  })
+
   it('sends pull request filters, detail sub-resources and text job logs', async () => {
     const urls: string[] = []
     vi.stubGlobal(

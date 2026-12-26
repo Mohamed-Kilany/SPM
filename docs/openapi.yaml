@@ -838,6 +838,41 @@ paths:
           in: path
           required: true
           schema: {type: string}
+  /api/v1/projects/{id}/code-search:
+    get:
+      tags: ["Code"]
+      summary: "Search code in a project"
+      operationId: get_api_v1_projects_id_code_search
+      x-spm-auth: project-read
+      x-spm-capability: code.read
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodeSearchResponse'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '504': {$ref: '#/components/responses/GatewayTimeout'}
+      parameters:
+        - {name: q, in: query, required: true, schema: {type: string, minLength: 2, maxLength: 200}, description: Case-insensitive filename/content query}
+        - {name: repository_id, in: query, schema: {type: string, format: uuid}, description: Restrict to one repository in the project}
+        - {name: branch, in: query, schema: {type: string, maxLength: 255}, description: Exact branch filter; omit to search all indexed branches}
+        - {name: path, in: query, schema: {type: string, maxLength: 512}, description: Case-insensitive path prefix filter}
+        - {name: language, in: query, schema: {type: string, maxLength: 64}, description: Exact lowercase language slug filter}
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
   /api/v1/projects/{id}/comments/{commentId}:
     delete:
       tags: ["Planning"]
@@ -2832,6 +2867,82 @@ paths:
       parameters:
         - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
         - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "repoId"
+          in: path
+          required: true
+          schema: {type: string}
+  /api/v1/projects/{id}/repositories/{repoId}/code-search:
+    get:
+      tags: ["Code"]
+      summary: "Search code in a repository"
+      operationId: get_api_v1_projects_id_repositories_repoId_code_search
+      x-spm-auth: project-read
+      x-spm-capability: code.read
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodeSearchResponse'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '504': {$ref: '#/components/responses/GatewayTimeout'}
+      parameters:
+        - {name: q, in: query, schema: {type: string, minLength: 2, maxLength: 200}, description: Case-insensitive filename/content query; omit to return index status only}
+        - {name: branch, in: query, schema: {type: string, maxLength: 255}, description: Branch to search; defaults to the repository default branch}
+        - {name: path, in: query, schema: {type: string, maxLength: 512}, description: Case-insensitive path prefix filter}
+        - {name: language, in: query, schema: {type: string, maxLength: 64}, description: Exact lowercase language slug filter}
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "repoId"
+          in: path
+          required: true
+          schema: {type: string}
+  /api/v1/projects/{id}/repositories/{repoId}/code-search/index:
+    post:
+      tags: ["Code"]
+      summary: "Build the code search index"
+      operationId: post_api_v1_projects_id_repositories_repoId_code_search_index
+      x-spm-auth: project-write
+      x-spm-capability: code.write
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodeSearchIndexStatus'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/UnprocessableEntity'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '504': {$ref: '#/components/responses/GatewayTimeout'}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CodeSearchIndexInput'
+      parameters:
         - name: "id"
           in: path
           required: true
@@ -5337,6 +5448,12 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/RevisionConflict'
+    GatewayTimeout:
+      description: "The request exceeded its time limit"
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
   schemas:
     Error:
       type: object
@@ -7206,3 +7323,54 @@ components:
       required: [resolved]
       properties:
         resolved: {type: boolean}
+    CodeSearchIndexStatus:
+      type: object
+      description: Last index attempt and last successful snapshot for one repository branch. A failed rebuild preserves the previous successful documents and records last_error; stale is true when the snapshot no longer matches the default branch head or the last attempt failed.
+      required: [repository_id, branch, commit_sha, status, file_count, line_count, byte_count, skipped_count, truncated, stale, last_error]
+      properties:
+        repository_id: {type: string, format: uuid}
+        branch: {type: string}
+        commit_sha: {type: string}
+        status: {type: string, enum: [ready, empty, error, not_indexed]}
+        file_count: {type: integer, minimum: 0}
+        line_count: {type: integer, minimum: 0}
+        byte_count: {type: integer, format: int64, minimum: 0}
+        skipped_count: {type: integer, minimum: 0, description: 'Binary, oversized, symlink or unreadable files skipped during indexing.'}
+        truncated: {type: boolean, description: 'True when a crawl bound (files, tree pages, bytes or duration) stopped indexing early.'}
+        stale: {type: boolean}
+        indexed_at: {type: [string, "null"], format: date-time}
+        last_attempt_at: {type: [string, "null"], format: date-time}
+        last_error: {type: string}
+    CodeSearchResponse:
+      type: object
+      required: [query, results, page, limit, has_more]
+      properties:
+        query: {type: string}
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/CodeSearchResult'
+        page: {type: integer, minimum: 1}
+        limit: {type: integer, minimum: 1, maximum: 100}
+        has_more: {type: boolean}
+        repository_id: {type: string, format: uuid}
+        status:
+          $ref: '#/components/schemas/CodeSearchIndexStatus'
+    CodeSearchResult:
+      type: object
+      required: [repository_id, repository_name, branch, path, line, language, snippet, commit_sha, match_kind]
+      properties:
+        repository_id: {type: string, format: uuid}
+        repository_name: {type: string}
+        branch: {type: string}
+        path: {type: string}
+        line: {type: integer, minimum: 1}
+        language: {type: string}
+        snippet: {type: string, description: 'Plain-text single-line snippet; control and bidi characters are stripped and clients must render it as text, never HTML.'}
+        commit_sha: {type: string}
+        match_kind: {type: string, enum: [path, content, both]}
+    CodeSearchIndexInput:
+      type: object
+      description: Optional branch to index; defaults to the repository default branch. Manual indexing requires the code.write capability and is audited.
+      properties:
+        branch: {type: string, maxLength: 255}

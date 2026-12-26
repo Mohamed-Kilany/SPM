@@ -20,6 +20,7 @@ import (
 	"spm-platform/api/internal/audit"
 	"spm-platform/api/internal/auth"
 	"spm-platform/api/internal/cdengine"
+	"spm-platform/api/internal/codesearch"
 	"spm-platform/api/internal/events"
 	"spm-platform/api/internal/gitengine"
 	"spm-platform/api/internal/metrics"
@@ -147,6 +148,8 @@ func main() {
 	workspaceHandler.SetAttachmentStore(attachmentStore)
 	repositorySyncer := reposync.New(pool, eventsClient, gitEngineClient)
 	workspaceHandler.SetRepositorySyncer(repositorySyncer)
+	codeSearchService := codesearch.New(pool, gitEngineClient)
+	workspaceHandler.SetCodeSearch(codeSearchService)
 	searchHandler := search.NewHandler(pool)
 
 	sseManager := sse.NewManager(eventsClient.Conn(), pool)
@@ -179,6 +182,7 @@ func main() {
 	watchdog.Start(ctx)
 	deliverySyncer.Start(ctx)
 	repositorySyncer.Start(ctx)
+	codeSearchService.Start(ctx)
 
 	r := gin.New()
 	r.Use(metricsRegistry.HTTPMiddleware(), observability.RequestID(), observability.AccessLog(),

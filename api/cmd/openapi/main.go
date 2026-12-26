@@ -303,6 +303,7 @@ content:
       $ref: '#/components/schemas/RevisionConflict'`))
 	setMap(responses, "UnprocessableEntity", errorResponse("The request is valid but violates a business rule"))
 	setMap(responses, "TooManyRequests", errorResponse("Rate limit exceeded"))
+	setMap(responses, "GatewayTimeout", errorResponse("The request exceeded its time limit"))
 	setMap(responses, "InternalError", errorResponse("Unexpected server error"))
 
 	schemas := mapGet(components, "schemas")
@@ -926,6 +927,53 @@ properties:
     items:
       $ref: '#/components/schemas/RepositoryBlameLine'
   partial: { type: boolean, description: True when the bounded history window or diff size prevented complete attribution. }`,
+	"CodeSearchIndexInput": `type: object
+description: Optional branch to index; defaults to the repository default branch. Manual indexing requires the code.write capability and is audited.
+properties:
+  branch: { type: string, maxLength: 255 }`,
+	"CodeSearchIndexStatus": `type: object
+description: Last index attempt and last successful snapshot for one repository branch. A failed rebuild preserves the previous successful documents and records last_error; stale is true when the snapshot no longer matches the default branch head or the last attempt failed.
+required: [repository_id, branch, commit_sha, status, file_count, line_count, byte_count, skipped_count, truncated, stale, last_error]
+properties:
+  repository_id: { type: string, format: uuid }
+  branch: { type: string }
+  commit_sha: { type: string }
+  status: { type: string, enum: [ready, empty, error, not_indexed] }
+  file_count: { type: integer, minimum: 0 }
+  line_count: { type: integer, minimum: 0 }
+  byte_count: { type: integer, format: int64, minimum: 0 }
+  skipped_count: { type: integer, minimum: 0, description: 'Binary, oversized, symlink or unreadable files skipped during indexing.' }
+  truncated: { type: boolean, description: 'True when a crawl bound (files, tree pages, bytes or duration) stopped indexing early.' }
+  stale: { type: boolean }
+  indexed_at: { type: [string, "null"], format: date-time }
+  last_attempt_at: { type: [string, "null"], format: date-time }
+  last_error: { type: string }`,
+	"CodeSearchResult": `type: object
+required: [repository_id, repository_name, branch, path, line, language, snippet, commit_sha, match_kind]
+properties:
+  repository_id: { type: string, format: uuid }
+  repository_name: { type: string }
+  branch: { type: string }
+  path: { type: string }
+  line: { type: integer, minimum: 1 }
+  language: { type: string }
+  snippet: { type: string, description: 'Plain-text single-line snippet; control and bidi characters are stripped and clients must render it as text, never HTML.' }
+  commit_sha: { type: string }
+  match_kind: { type: string, enum: [path, content, both] }`,
+	"CodeSearchResponse": `type: object
+required: [query, results, page, limit, has_more]
+properties:
+  query: { type: string }
+  results:
+    type: array
+    items:
+      $ref: '#/components/schemas/CodeSearchResult'
+  page: { type: integer, minimum: 1 }
+  limit: { type: integer, minimum: 1, maximum: 100 }
+  has_more: { type: boolean }
+  repository_id: { type: string, format: uuid }
+  status:
+    $ref: '#/components/schemas/CodeSearchIndexStatus'`,
 	"PullRequestLabel": `type: object
 required: [id, name]
 properties:
@@ -2007,6 +2055,7 @@ func operationYAML(route server.Route, openAPIPath string) string {
 			"400": "BadRequest", "401": "Unauthorized", "403": "Forbidden",
 			"404": "NotFound", "409": "Conflict", "422": "UnprocessableEntity",
 			"428": "PreconditionRequired", "429": "TooManyRequests", "500": "InternalError",
+			"504": "GatewayTimeout",
 		}[code]
 		if code == "409" && isRevisionedMutation(route.Method, openAPIPath) {
 			ref = "RevisionConflict"
@@ -2022,7 +2071,7 @@ func operationYAML(route server.Route, openAPIPath string) string {
 		b.WriteString("requestBody:\n  required: false\n  content:\n    application/json:\n      schema: { type: object, additionalProperties: false }\n")
 	} else if schema := requestSchema(route.Method, openAPIPath); schema != "" {
 		required := "true"
-		if strings.HasSuffix(openAPIPath, "/merge") {
+		if strings.HasSuffix(openAPIPath, "/merge") || strings.HasSuffix(openAPIPath, "/code-search/index") {
 			required = "false"
 		}
 		fmt.Fprintf(&b, "requestBody:\n  required: %s\n  content:\n    application/json:\n      schema:\n", required)
@@ -2239,6 +2288,23 @@ func repositoryQueryParameters(method, path string) string {
 		return ""
 	}
 	switch {
+	case strings.HasSuffix(path, "/repositories/{repoId}/code-search"):
+		return "parameters:\n" +
+			"  - {name: q, in: query, schema: {type: string, minLength: 2, maxLength: 200}, description: Case-insensitive filename/content query; omit to return index status only}\n" +
+			"  - {name: branch, in: query, schema: {type: string, maxLength: 255}, description: Branch to search; defaults to the repository default branch}\n" +
+			"  - {name: path, in: query, schema: {type: string, maxLength: 512}, description: Case-insensitive path prefix filter}\n" +
+			"  - {name: language, in: query, schema: {type: string, maxLength: 64}, description: Exact lowercase language slug filter}\n" +
+			"  - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}\n" +
+			"  - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}\n"
+	case strings.HasSuffix(path, "/code-search"):
+		return "parameters:\n" +
+			"  - {name: q, in: query, required: true, schema: {type: string, minLength: 2, maxLength: 200}, description: Case-insensitive filename/content query}\n" +
+			"  - {name: repository_id, in: query, schema: {type: string, format: uuid}, description: Restrict to one repository in the project}\n" +
+			"  - {name: branch, in: query, schema: {type: string, maxLength: 255}, description: Exact branch filter; omit to search all indexed branches}\n" +
+			"  - {name: path, in: query, schema: {type: string, maxLength: 512}, description: Case-insensitive path prefix filter}\n" +
+			"  - {name: language, in: query, schema: {type: string, maxLength: 64}, description: Exact lowercase language slug filter}\n" +
+			"  - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}\n" +
+			"  - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}\n"
 	case strings.HasSuffix(path, "/repositories"):
 		return "parameters:\n" +
 			"  - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}\n" +
@@ -2321,6 +2387,7 @@ func successCode(method, path string) string {
 			strings.HasSuffix(path, "/ai/ask"),
 			strings.HasSuffix(path, "/provision"),
 			strings.HasSuffix(path, "/sync"),
+			strings.HasSuffix(path, "/code-search/index"),
 			strings.HasSuffix(path, "/watch"),
 			strings.HasSuffix(path, "/webhook-token/rotate"),
 			strings.HasSuffix(path, "/requeue"),
@@ -2381,6 +2448,12 @@ func errorCodes(route server.Route, path string) []string {
 		strings.HasSuffix(path, "/search") || strings.Contains(path, "/webhooks/") {
 		codes = append(codes, "429")
 	}
+	if strings.HasSuffix(path, "/code-search") {
+		codes = appendUnique(codes, "400", "429", "504")
+	}
+	if strings.HasSuffix(path, "/code-search/index") {
+		codes = appendUnique(codes, "422", "504")
+	}
 	codes = append(codes, "500")
 	sort.Strings(codes)
 	return codes
@@ -2416,6 +2489,8 @@ func requestSchema(method, path string) string {
 		return ""
 	case strings.HasSuffix(path, "/webhook-token/rotate"):
 		return "WebhookTokenRotationInput"
+	case strings.HasSuffix(path, "/code-search/index"):
+		return "CodeSearchIndexInput"
 	case strings.HasSuffix(path, "/auth/stream-ticket"):
 		return "StreamTicketInput"
 	case strings.HasSuffix(path, "/auth/login"):
@@ -2560,6 +2635,10 @@ func successSchema(method, path string) string {
 	switch {
 	case isAttachmentDownload(method, path):
 		return ""
+	case strings.HasSuffix(path, "/code-search/index"):
+		return "CodeSearchIndexStatus"
+	case strings.HasSuffix(path, "/code-search"):
+		return "CodeSearchResponse"
 	case strings.HasSuffix(path, "/repositories/{repoId}/sync"):
 		return "RepositorySyncResult"
 	case strings.HasSuffix(path, "/repositories/{repoId}/tags"):
@@ -2729,6 +2808,8 @@ func tagFor(path string) string {
 		return "Auth"
 	case strings.HasSuffix(path, "/search"):
 		return "Search"
+	case strings.Contains(path, "/code-search"):
+		return "Code"
 	case strings.Contains(path, "/ai/"):
 		return "AI"
 	case strings.Contains(path, "/webhooks/"):
@@ -2831,6 +2912,9 @@ var summaryOverrides = map[string]string{
 	"GET /api/v1/projects/{id}/repositories/{repoId}/raw":                                           "Download repository file",
 	"GET /api/v1/projects/{id}/repositories/{repoId}/branches":                                      "List repository branches",
 	"GET /api/v1/projects/{id}/repositories/{repoId}/tags":                                          "List repository tags",
+	"GET /api/v1/projects/{id}/code-search":                                                         "Search code in a project",
+	"GET /api/v1/projects/{id}/repositories/{repoId}/code-search":                                   "Search code in a repository",
+	"POST /api/v1/projects/{id}/repositories/{repoId}/code-search/index":                            "Build the code search index",
 	"POST /api/v1/projects/{id}/test-runs/import":                                                   "Import test results",
 	"POST /api/v1/projects/{id}/repositories":                                                       "Create a repository",
 	"POST /api/v1/projects/{id}/branches":                                                           "Create a branch",
