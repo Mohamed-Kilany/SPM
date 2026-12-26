@@ -124,24 +124,24 @@ Full local gates: `powershell -File scripts/verify.ps1` (Docker-based),
 
 - `master` contains DEL-01 (`630cd9d`), DEL-02 (PR #87, code head `08e32c2`),
   COD-01 (PR #93, code head `513d36a`), COD-02 (PR #95, code head `a14f37c`),
-  COD-03 (PR #96, code head `114aa5f`), GOV-03 (PR #97, code head `b8cd13e`)
-  and COD-07 (PR #98, code head `167f64a`, all 11 required contexts green).
-  All are DONE in `TASKS.md`; Phase 5 is 7 done / 5 todo, Phase 1 is
-  6 done / 6 todo and the overall plan is 39 done / 89 todo. Open Dependabot
-  alerts: **0**; re-check after dependency changes. Run `git log -1` for the
-  exact current head.
-- Next ready cards: **COD-04** (review threads, reviewers and assignments,
-  branch `feature/code-review-threads`) and **DEL-03** (promotion, approvals
-  and rollback, branch `feature/delivery-promotion-rollback`), both unblocked
-  by GOV-03. Keep code-browser highlighting offline, code search
-  provider-local with no external SaaS, and tree/file loading lazy and guarded.
-- Blocked/deferred: `COD-05` needs `COD-04` and `TST-05`; `DEL-04` needs
-  DEL-03; `QAT-01` is at 22.2% Go coverage versus the 75%/90% target;
-  `QAT-04/05/06/10` have TODO dependencies. `OPS-01` remains IN PROGRESS
-  pending WAL/PITR, a real restore drill and measured RPO/RTO; `OPS-02`,
-  `OPS-03`, `OPS-11` depend on it.
-- UI gzip budget is tight after COD-07 (`236,725 B` JS of `238,000 B`; lazy
-  `WorkspaceCodeSearch` chunk ~4.6 KiB gzip), so new view code for upcoming
+  COD-03 (PR #96, code head `114aa5f`), GOV-03 (PR #97, code head `b8cd13e`),
+  COD-07 (PR #98, code head `167f64a`) and COD-04 (PR #99, code head `45d8bcd`,
+  all 11 required contexts green). All are DONE in `TASKS.md`; Phase 5 is
+  8 done / 4 todo, Phase 1 is 6 done / 6 todo and the overall plan is
+  40 done / 88 todo. Open Dependabot alerts: **0**; re-check after dependency
+  changes. Run `git log -1` for the exact current head.
+- Next ready card: **DEL-03** (promotion, approvals and rollback, branch
+  `feature/delivery-promotion-rollback`), unblocked by DEL-02 and GOV-03.
+  Keep code-browser highlighting offline, code search provider-local with no
+  external SaaS, tree/file loading lazy and guarded, and CODEOWNERS evaluation
+  fail-closed with no external SaaS calls.
+- Blocked/deferred: `COD-05` needs `COD-04` (done) and `TST-05` (still todo);
+  `COD-06` needs `COD-05`; `DEL-04` needs DEL-03; `QAT-01` is at 22.2% Go
+  coverage versus the 75%/90% target; `QAT-04/05/06/10` have TODO dependencies.
+  `OPS-01` remains IN PROGRESS pending WAL/PITR, a real restore drill and
+  measured RPO/RTO; `OPS-02`, `OPS-03`, `OPS-11` depend on it.
+- UI gzip budget is tight after COD-04 (`239,577 B` JS of `244,000 B`;
+  `WorkspacePullRequests` is ~15.4 KiB gzip), so new view code for upcoming
   cards must stay lazy or compact and pass `npm run bundle:check`.
 - Baseline toolchain is now Go `1.27.5` with `golang.org/x/net` `v0.64.0` and
   `golang.org/x/crypto` `v0.60.0` (security bump in PR #93 for reachable

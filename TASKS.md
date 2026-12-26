@@ -3652,18 +3652,78 @@ its loading, empty, error, partial, permission-denied and responsive states exis
   contract; migration `029` is recorded in [`docs/DATA-MODEL.md`](docs/DATA-MODEL.md).
 
 #### COD-04 · Review threads, reviewers and assignments
-- **Status:** TODO · **Priority:** P1 · **Estimate:** L · **Branch:** `feature/code-review-threads`
+- **Status:** DONE · **Priority:** P1 · **Estimate:** L · **Branch:** `feature/code-review-threads`
 - **Depends on:** COD-03, GOV-03
 - **Scope:** Add reviewer assignment (users/teams), review threads with line anchors, resolve/
   unresolve, suggestions, stale markers and CODEOWNERS-driven required reviewers.
 - **Acceptance criteria:**
-  - [ ] Reviewers can be requested/removed and see their queue.
-  - [ ] Threads anchor to file/line/commit and survive rebases as stale where appropriate.
-  - [ ] Resolve/unresolve is permission-checked and audited.
-  - [ ] CODEOWNERS requires the matching owner when policy enables it.
-  - [ ] The author cannot approve their own PR.
-- **Tests/evidence:** API thread tests, stale-anchor tests, CODEOWNERS tests, Playwright review.
-- **Docs/telemetry:** Review workflow + review latency metric.
+  - [x] Reviewers can be requested/removed and see their queue. Migration
+    `032_review_workflow` adds project review teams/members, `pr_review_assignments`
+    with partial unique indexes and typed FK indexes, `requested_reviewer_teams`
+    and thread-comment suggestions, and backfills existing reviewer arrays. Review
+    team CRUD validates active project members; reviewer/team assignment and removal
+    reconcile arrays and assignment rows transactionally; provider detail/webhook
+    sync preserves local non-empty reviewer/team arrays and seeds assignments;
+    `GET /projects/{id}/review-queue` lists open PRs assigned directly or through a
+    team with the caller's latest review state and stale flag.
+  - [x] Threads anchor to file/line/commit and survive rebases as stale where
+    appropriate. Threads store path, line, commit SHA and creator; unresolved
+    threads whose anchor commit differs from the current head (resolved from stored
+    PR/branch/provider head) report `stale`, clear it when resolved and restore it
+    when reopened. Thread creation and replies normalize validated suggestion text
+    stored separately from the body.
+  - [x] Resolve/unresolve is permission-checked and audited. Thread, reviewer and
+    team routes require `pr.review`/`member.write` server-side; actor identity is
+    resolved server-side; resolve/reopen write `pull_request.review_thread.resolved`/
+    `reopened` audit entries plus activity, and thread/comment/assignment/team
+    mutations are audited with bounded payloads.
+  - [x] CODEOWNERS requires the matching owner when policy enables it. Merge policy
+    gains `require_codeowners` (default false, editable in the delivery modal).
+    CODEOWNERS is read from the target branch at `.github/CODEOWNERS`, `CODEOWNERS`
+    or `docs/CODEOWNERS`; the last matching rule per path applies; changed files are
+    bounded to 10×100; local review-team membership resolves team owners; only
+    current-head non-stale approvals satisfy requirements and missing/large/error
+    evaluation fails closed in the merge box.
+  - [x] The author cannot approve their own PR. Server-derived user identity blocks
+    author approvals with `SELF_APPROVAL_FORBIDDEN`, blocks author dismissal while
+    self-approval is disabled, rejects duplicate current-head approvals with
+    `DUPLICATE_REVIEW`, and ignores stale approvals until renewed on the new head;
+    merge-box and provider-sync paths enforce the same rules.
+- **Tests/evidence:** `api/internal/workspace/codeowners_test.go` covers glob
+  parsing, rule precedence, team-aware owner matching, requirement evaluation,
+  stale-anchor/suggestion rules and CODEOWNERS merge-policy fail-closed behavior;
+  `api/internal/webhook/workspace_sync_test.go` covers reviewer-team webhook
+  payload handling; `ui/src/components/workspace/WorkspacePullRequests.test.ts`
+  and `ui/src/api/client.test.ts` cover team management, reviewer assignment and
+  removal, queue state, CODEOWNERS panel, stale badges, suggestions and request
+  paths; `api/tests/integration/code_reviews_test.go` drives the real PostgreSQL
+  handlers with a fixture Gitea server through teams/assignments/queue, provider
+  review sync and preservation, stale thread transitions, suggestion persistence,
+  CODEOWNERS blocking/satisfaction, renewal, merge and audit counts;
+  `ui/e2e/linked-sdlc.spec.ts` drives the real stack through team creation,
+  assignment, queue, a suggestion thread, push-driven stale anchor, resolve/reopen
+  and removal with axe. Local gates passed `gofmt` (touched Go files),
+  `go build ./...`, `go vet ./...`, `go test ./... -count=1`, integration
+  compilation, `go run ./cmd/openapi -check`, `go run ./cmd/migrate-lint`,
+  Redocly lint, UI `typecheck`, `typecheck:e2e`, `npm test` (137 passed), `build`
+  and `bundle:check`. The final code head `45d8bcd` passed all 11 required contexts
+  in run [51991072820](https://github.com/Mohamed-Kilany/SPM/actions/runs/51991072820):
+  `Go: fmt, vet, test, build` in 1m59s, `UI: typecheck, test, build` in 36s,
+  `Integration: real dependencies` in 3m11s and `E2E: Playwright and axe` in 6m52s,
+  with CodeQL run [51991072819](https://github.com/Mohamed-Kilany/SPM/actions/runs/51991072819),
+  dependency review, Compose, images and pytest green. The gate exposed and fixed
+  untyped `NULL` values in assignment-seeding `SELECT DISTINCT` queries (PostgreSQL
+  `assigned_by` uuid/text mismatch) and the traceability expectation for the second
+  review PR. Merged as PR #99.
+- **Docs/telemetry:** [`docs/CODE-REVIEW.md`](docs/CODE-REVIEW.md) documents the
+  review model, teams/assignments/queue, stale anchors, suggestions, CODEOWNERS
+  evaluation, endpoints, provider sync, audit/telemetry and verification;
+  [`docs/API.md`](docs/API.md) records the 178-operation contract;
+  [`docs/DATA-MODEL.md`](docs/DATA-MODEL.md) records migration `032` and
+  `require_codeowners`; [`docs/AUDIT.md`](docs/AUDIT.md) lists the new review-team/
+  assignment/thread actions; [`docs/OBSERVABILITY.md`](docs/OBSERVABILITY.md)
+  notes no new metric labels; [`docs/BOARD-PERFORMANCE.md`](docs/BOARD-PERFORMANCE.md)
+  records the raised 244,000 B JS budget and measured `239,577 B` JS bundle.
 
 #### COD-05 · Merge box, policies and merge methods
 - **Status:** TODO · **Priority:** P1 · **Estimate:** L · **Branch:** `feature/code-merge-policy`
@@ -5769,12 +5829,12 @@ labels must exist in the repository.
 | 2 — Design system and shell | `UX` | 16 | 0 | 0 | 16 |
 | 3 — Screen redesigns | `UI` | 16 | 0 | 0 | 16 |
 | 4 - Planning, board, test depth | `PLN`, `BRD`, `TST` | 13 | 11 | 0 | 2 |
-| 5 — Code and delivery | `COD`, `DEL` | 12 | 7 | 0 | 5 |
+| 5 — Code and delivery | `COD`, `DEL` | 12 | 8 | 0 | 4 |
 | 6 — Search and analytics | `SRH`, `ANL` | 11 | 0 | 0 | 11 |
 | 7 — AI | `AI` | 9 | 0 | 0 | 9 |
 | 8 - Observability and operations | `OBS`, `OPS` | 20 | 3 | 0 | 17 |
 | 9 - Quality and certification | `QAT` | 10 | 4 | 0 | 6 |
-| **Total** | - | **128** | **39** | **0** | **89** |
+| **Total** | - | **128** | **40** | **0** | **88** |
 
 ### C.2 Card index by phase
 
@@ -5850,6 +5910,7 @@ labels must exist in the repository.
 | 2026-12-26 | Closed COD-03: added provider-first filtered/paginated pull request listings with cache fallback, detail timeline, commits, required/optional checks with durations/failure reasons and synthesized missing contexts, a 1 MiB authenticated job-log proxy, paginated changed files with 2 MiB bounded diff patches, lazy-loaded PR UI with unified/split/collapse/viewed state and `modulePreload: false`, migration `029_pull_request_projection` plus rollback, webhook projection enrichment, and `docs/PR-CHECKS.md`. Added provider/unit/performance-style bound tests, mock-Gitea real-PostgreSQL integration coverage and Playwright PR/checks/files/axe coverage. The final code head `114aa5f` passed all 11 required contexts in run [51857144281](https://github.com/Mohamed-Kilany/SPM/actions/runs/51857144281): `Go: fmt, vet, test, build` in 2m29s, `UI: typecheck, test, build` in 35s, `Integration: real dependencies` in 4m13s and `E2E: Playwright and axe` in 5m50s, with CodeQL run [51857144297](https://github.com/Mohamed-Kilany/SPM/actions/runs/51857144297), dependency review, Compose, images and pytest green. The gate exposed and fixed an unquoted OpenAPI description and a null `merged_by` projection insert. Merged as PR #96 | Maintainer |
 | 2026-12-26 | Closed GOV-03: added first-class `pr_reviews`, review threads/comments and `pull_requests.author_id`, server-side reviewer identity, anti-self-approval, head-bound approvals with stale marking on new pushes, duplicate-approval rejection, request-changes dismissal rules and centralized merge-box evaluation for both merge paths. Five `pr.review` routes, OpenAPI schemas, Gitea detail/webhook review sync, reviewer assignment audit events, review audit/activity events, `spm_pr_reviews_total`/`spm_pr_review_latency_seconds` metrics and `docs/CODE-REVIEW.md` were added; the lazy PR UI now shows the merge box with all blocking reasons, review form/history and threaded comments. Migration `030_pr_reviews` plus rollback, unit/webhook/UI tests, mock-Gitea real-PostgreSQL integration coverage and Playwright/axe assertions were added; the JS gzip budget was raised to 233,000 B and documented. The final code head `b8cd13e` passed all 11 required contexts in run [51928730468](https://github.com/Mohamed-Kilany/SPM/actions/runs/51928730468): `Go: fmt, vet, test, build` in 2m0s, `UI: typecheck, test, build` in 34s, `Integration: real dependencies` in 4m11s, `E2E: Playwright and axe` in 6m57s and `Images: docker build` in 2m24s, with CodeQL run [51928730501](https://github.com/Mohamed-Kilany/SPM/actions/runs/51928730501), dependency review, Compose and pytest green. The first gate run exposed a PostgreSQL parameter-type mismatch in review identity lookups, fixed by explicit `varchar` casts in `b8cd13e`. Merged as PR #97 | Maintainer |
 | 2026-12-26 | Closed COD-07: added provider-local PostgreSQL + `pg_trgm` code search (migration `031_code_search` plus rollback) with bounded Gitea tree/blob crawls (2,000 files, 8 MiB, 30 s), atomic snapshot swaps and preserved snapshots on failed rebuilds. Added permission-scoped, time-limited search routes with repository/branch/path/language filters, bounded pagination/window, sanitized snippets, audited manual indexing, four bounded code-search metrics, and a lazy Code → Search UI with safe text highlighting and result-to-source line navigation. Added unit/fixture tests, real-PostgreSQL permission/lifecycle/audit/p95 integration coverage (1,000 files, CI p95 6.02 ms) and Playwright search/axe assertions; extended `gitengine` recursive tree paging and bounded blob reads, updated OpenAPI to 170 operations, added `docs/CODE-SEARCH.md` and updated observability/data-model/browser/performance docs. The JS gzip budget was raised from 233,000 to 238,000 B and measured at 236,725 B (231.2 KiB). The final code head `167f64a` passed all 11 required contexts in run [51935231064](https://github.com/Mohamed-Kilany/SPM/actions/runs/51935231064): `Go: fmt, vet, test, build` in 2m0s, `UI: typecheck, test, build` in 36s, `Integration: real dependencies` in 3m14s, `E2E: Playwright and axe` in 5m57s and `Images: docker build` in 3m33s, with CodeQL run [51935230823](https://github.com/Mohamed-Kilany/SPM/actions/runs/51935230823), dependency review, Compose and pytest green. The gate exposed unquoted OpenAPI descriptions, a missing SQL pagination offset and incorrect integration expectations, all fixed in `167f64a`. Merged as PR #98 | Maintainer |
+| 2026-12-26 | Closed COD-04: added review teams/members, first-class reviewer assignments, a per-reviewer review queue, reviewer/team request and removal, suggestion blocks and stale thread anchors via migration `032_review_workflow` (expand-only plus rollback, partial unique indexes, leading FK indexes, reviewer backfill). Added CODEOWNERS parsing/evaluation with `require_codeowners` merge policy, fail-closed merge-box reasons and team-owner satisfaction; server-side anti-self-approval, duplicate/stale approval and author-dismissal enforcement on merge and provider-sync paths; provider sync preserves local non-empty reviewer/team arrays while seeding assignments. Added eight routes with metadata + OpenAPI coverage (178 operations), review-team/assignment/thread audit and activity events, and no new metric labels. Extended the PR UI with reviewer chips/request form, review queue, teams modal, CODEOWNERS panel, stale badges, suggestions and merge-policy controls; raised the JS gzip budget from 238,000 to 244,000 B and measured 239,577 B (`bundle:check` green). Added `codeowners_test.go`, webhook/UI/client tests, real-PostgreSQL integration coverage with a deterministic Gitea double and Playwright review/axe assertions; rewrote `docs/CODE-REVIEW.md` and updated API/data-model/audit/observability/performance docs. The final code head `45d8bcd` passed all 11 required contexts in run [51991072820](https://github.com/Mohamed-Kilany/SPM/actions/runs/51991072820): `Go: fmt, vet, test, build` in 1m59s, `UI: typecheck, test, build` in 36s, `Integration: real dependencies` in 3m11s, `E2E: Playwright and axe` in 6m52s and `Images: docker build` in 1m26s, with CodeQL run [51991072819](https://github.com/Mohamed-Kilany/SPM/actions/runs/51991072819), dependency review, Compose and pytest green. The gate exposed untyped `NULL` seeds in `SELECT DISTINCT` assignment queries (PostgreSQL uuid/text mismatch) and the traceability expectation for the second review PR; both fixed. Merged as PR #99 | Maintainer |
 
 > **Maintenance rule:** when a task moves to `DONE`, update its card status, the totals in
 > C.1, and (if a P0) mark it closed in C.3 in the same PR. `TASKS.md` is reviewed at every
