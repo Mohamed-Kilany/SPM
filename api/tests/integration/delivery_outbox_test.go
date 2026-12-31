@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -32,17 +31,21 @@ func isolatedOutboxPool(t *testing.T) *pgxpool.Pool {
 	base, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
 	require.NoError(t, err)
 	t.Cleanup(base.Close)
-	schema := "outbox_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	_, err = base.Exec(ctx, `CREATE SCHEMA `+schema)
+	_, err = base.Exec(ctx, `DROP SCHEMA IF EXISTS outbox_test CASCADE`)
+	require.NoError(t, err)
+	_, err = base.Exec(ctx, `CREATE SCHEMA outbox_test`)
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		_, _ = base.Exec(context.Background(), `DROP SCHEMA IF EXISTS `+schema+` CASCADE`)
+		_, _ = base.Exec(context.Background(), `DROP SCHEMA IF EXISTS outbox_test CASCADE`)
 	})
-	_, err = base.Exec(ctx, `CREATE TABLE `+schema+`.event_outbox (LIKE public.event_outbox INCLUDING ALL)`)
+	_, err = base.Exec(ctx, `CREATE TABLE outbox_test.event_outbox (LIKE public.event_outbox INCLUDING ALL)`)
+	require.NoError(t, err)
+	_, err = base.Exec(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS outbox_test_dedupe_idx
+		ON outbox_test.event_outbox (dedupe_key) WHERE dedupe_key IS NOT NULL`)
 	require.NoError(t, err)
 	config, err := pgxpool.ParseConfig(os.Getenv("DATABASE_URL"))
 	require.NoError(t, err)
-	config.ConnConfig.RuntimeParams["search_path"] = schema
+	config.ConnConfig.RuntimeParams["search_path"] = "outbox_test"
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
