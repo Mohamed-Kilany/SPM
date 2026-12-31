@@ -5,6 +5,7 @@ package integration
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strconv"
@@ -205,16 +206,18 @@ func TestSSE_Reconnect_ReplaysMultipleUpdatesInOrder(t *testing.T) {
 	token := sharedAdminToken(t)
 	projectID := createProject(t, token, "SSE Ordered Replay Test Project")
 
+	baseTitle := "ordered baseline"
 	base := do(t, "POST", "/api/v1/projects/"+projectID+"/tickets", token, map[string]any{
-		"title": "ordered baseline", "priority": "medium",
+		"title": baseTitle, "priority": "medium",
 	})
 	ignoredBody(base)
 
 	var cursor int64
 	require.True(t, waitFor(t, 5*time.Second, func() bool {
 		resp := do(t, "GET", "/api/v1/projects/"+projectID, token, nil)
-		defer ignoredBody(resp)
-		if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), baseTitle) {
 			return false
 		}
 		value, err := strconv.ParseInt(resp.Header.Get("X-Snapshot-Sequence"), 10, 64)
@@ -261,37 +264,29 @@ func TestSSE_Reconnect_ReplaysMultipleUpdatesInOrder(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
 	scanner := bufio.NewScanner(resp.Body)
-	seen := map[string]int{}
 	var ids []int64
-	var currentID int64
-	var currentEvent string
-	for scanner.Scan() {
-		line := scanner.Text()
-		switch {
-		case strings.HasPrefix(line, "id: "):
-			currentID, _ = strconv.ParseInt(strings.TrimPrefix(line, "id: "), 10, 64)
-		case strings.HasPrefix(line, "event: "):
-			currentEvent = strings.TrimPrefix(line, "event: ")
-		case strings.HasPrefix(line, "data: "):
-			data := strings.TrimPrefix(line, "data: ")
-			if currentEvent != "ticket.created" {
-				continue
-			}
-			for _, title := range titles {
-				if strings.Contains(data, title) {
-					seen[title]++
-					ids = append(ids, currentID)
-				}
-			}
-		}
-		if len(ids) >= len(titles) {
+	for len(ids) < len(titles) {
+		frame, ok := readSSEFrame(scanner)
+		if !ok {
 			break
 		}
+		if frame.eventType != "ticket.created" {
+			continue
+		}
+		tickets, ok := patchTickets(t, frame.data)
+		if !assert.True(t, ok, "replayed ticket update must carry a /tickets patch") {
+			continue
+		}
+		ids = append(ids, frame.id)
+		expectedCount := len(titles[:len(ids)]) + 1
+		if assert.Len(t, tickets, expectedCount, "each replayed update must apply exactly once") {
+			assert.Equal(t, baseTitle, tickets[0].Title)
+			for i := range titles[:len(ids)] {
+				assert.Equal(t, titles[i], tickets[i+1].Title)
+			}
+		}
 	}
-	require.Len(t, ids, len(titles), "reconnect should replay every missed ticket update")
-	for _, title := range titles {
-		assert.Equal(t, 1, seen[title], "replayed update %q must not be duplicated", title)
-	}
+	require.Len(t, ids, len(titles), "reconnect should replay every missed ticket update exactly once")
 	for i := 1; i < len(ids); i++ {
 		assert.Greater(t, ids[i], ids[i-1], "replayed SSE updates must be ordered by sequence")
 	}
@@ -354,38 +349,36 @@ func TestSSE_Reconnect_LatestCursorSkipsOldReplay(t *testing.T) {
 	})
 	ignoredBody(created)
 
-	var liveID int64
-	var currentID int64
-	var currentEvent string
+	var ids []int64
 	sawLive := false
-	sawOld := false
-	for scanner.Scan() {
-		line := scanner.Text()
-		switch {
-		case strings.HasPrefix(line, "id: "):
-			currentID, _ = strconv.ParseInt(strings.TrimPrefix(line, "id: "), 10, 64)
-		case strings.HasPrefix(line, "event: "):
-			currentEvent = strings.TrimPrefix(line, "event: ")
-		case strings.HasPrefix(line, "data: "):
-			data := strings.TrimPrefix(line, "data: ")
-			if currentEvent != "ticket.created" {
-				continue
-			}
-			if strings.Contains(data, oldTitle) {
-				sawOld = true
-			}
-			if strings.Contains(data, newTitle) {
-				liveID = currentID
-				sawLive = true
-			}
+	for {
+		frame, ok := readSSEFrame(scanner)
+		if !ok {
+			break
 		}
-		if sawLive {
+		if frame.id > 0 {
+			ids = append(ids, frame.id)
+		}
+		if frame.eventType != "ticket.created" {
+			continue
+		}
+		tickets, ok := patchTickets(t, frame.data)
+		if !ok {
+			continue
+		}
+		if len(tickets) == 2 && tickets[0].Title == oldTitle && tickets[1].Title == newTitle {
+			assert.Greater(t, frame.id, cursor, "live update must be newer than the reconnect cursor")
+			sawLive = true
 			break
 		}
 	}
 	require.True(t, sawLive, "new live ticket update should arrive after reconnect")
-	assert.False(t, sawOld, "older ticket updates must not be replayed from the latest cursor")
-	assert.Greater(t, liveID, cursor)
+	for _, id := range ids {
+		assert.Greater(t, id, cursor, "older ticket updates must not be replayed from the latest cursor")
+	}
+	for i := 1; i < len(ids); i++ {
+		assert.Greater(t, ids[i], ids[i-1], "live SSE updates must be ordered by sequence")
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -404,4 +397,65 @@ func TestSSE_Unauthenticated_Returns401(t *testing.T) {
 	require.NoError(t, err)
 	defer ignoredBody(resp)
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+}
+
+type sseFrame struct {
+	id        int64
+	eventType string
+	data      string
+}
+
+// readSSEFrame reads one complete SSE event (terminated by a blank line).
+func readSSEFrame(scanner *bufio.Scanner) (sseFrame, bool) {
+	var frame sseFrame
+	for scanner.Scan() {
+		line := scanner.Text()
+		if line == "" {
+			if frame.eventType != "" || frame.data != "" || frame.id != 0 {
+				return frame, true
+			}
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line, "id: "):
+			frame.id, _ = strconv.ParseInt(strings.TrimPrefix(line, "id: "), 10, 64)
+		case strings.HasPrefix(line, "event: "):
+			frame.eventType = strings.TrimPrefix(line, "event: ")
+		case strings.HasPrefix(line, "data: "):
+			frame.data = strings.TrimPrefix(line, "data: ")
+		}
+	}
+	return frame, false
+}
+
+type patchTicket struct {
+	Title string `json:"title"`
+}
+
+// patchTickets extracts the full /tickets array from a snapshot JSON Patch.
+// Snapshot diffs replace arrays wholesale, so every ticket update carries the
+// complete collection rather than only the newly created ticket.
+func patchTickets(t *testing.T, data string) ([]patchTicket, bool) {
+	t.Helper()
+	var ops []struct {
+		Op    string          `json:"op"`
+		Path  string          `json:"path"`
+		Value json.RawMessage `json:"value"`
+	}
+	if err := json.Unmarshal([]byte(data), &ops); err != nil {
+		t.Errorf("decode SSE patch %q: %v", data, err)
+		return nil, false
+	}
+	for _, op := range ops {
+		if op.Path != "/tickets" {
+			continue
+		}
+		var tickets []patchTicket
+		if err := json.Unmarshal(op.Value, &tickets); err != nil {
+			t.Errorf("decode /tickets patch value: %v", err)
+			return nil, false
+		}
+		return tickets, true
+	}
+	return nil, false
 }
