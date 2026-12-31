@@ -1486,12 +1486,12 @@ properties:
 required: [id, kind, event_type, subject, status, attempts, max_attempts, available_at, created_at, updated_at, payload_size]
 properties:
   id: { type: integer, format: int64 }
-  project_id: { type: string, format: uuid, nullable: true }
+  project_id: { type: [string, "null"], format: uuid }
   kind: { type: string, enum: [event, sse_update] }
   event_type: { type: string }
   subject: { type: string }
   dedupe_key: { type: string }
-  result_sequence: { type: integer, format: int64, nullable: true }
+  result_sequence: { type: [integer, "null"], format: int64 }
   status: { type: string, enum: [pending, published, dead] }
   attempts: { type: integer, minimum: 0 }
   max_attempts: { type: integer, minimum: 1, maximum: 100 }
@@ -1499,8 +1499,8 @@ properties:
   last_error: { type: string }
   created_at: { type: string, format: date-time }
   updated_at: { type: string, format: date-time }
-  published_at: { type: string, format: date-time, nullable: true }
-  dead_at: { type: string, format: date-time, nullable: true }
+  published_at: { type: [string, "null"], format: date-time }
+  dead_at: { type: [string, "null"], format: date-time }
   payload_size: { type: integer, minimum: 0 }`,
 	"OutboxPage": `type: object
 required: [entries, next_cursor]
@@ -1535,14 +1535,14 @@ required: [samples, excluded, median_seconds, median_hours]
 properties:
   samples: { type: integer, minimum: 0 }
   excluded: { type: integer, minimum: 0 }
-  median_seconds: { type: number, nullable: true }
-  median_hours: { type: number, nullable: true }`,
+  median_seconds: { type: [number, "null"] }
+  median_hours: { type: [number, "null"] }`,
 	"DoraChangeFailureRate": `type: object
 required: [total_deployments, failed_deployments, rate, unresolved_failures]
 properties:
   total_deployments: { type: integer, minimum: 0 }
   failed_deployments: { type: integer, minimum: 0 }
-  rate: { type: number, minimum: 0, maximum: 1, nullable: true }
+  rate: { type: [number, "null"], minimum: 0, maximum: 1 }
   unresolved_failures: { type: integer, minimum: 0 }`,
 	"DoraMTTR": `type: object
 required: [incidents, resolved_incidents, unresolved_incidents, median_seconds, median_hours]
@@ -1550,22 +1550,22 @@ properties:
   incidents: { type: integer, minimum: 0 }
   resolved_incidents: { type: integer, minimum: 0 }
   unresolved_incidents: { type: integer, minimum: 0 }
-  median_seconds: { type: number, nullable: true }
-  median_hours: { type: number, nullable: true }`,
+  median_seconds: { type: [number, "null"] }
+  median_hours: { type: [number, "null"] }`,
 	"DoraDeploymentEvidence": `type: object
 required: [id, environment_id, environment_name, status, completed_at, failed, rollback, lead_time_seconds]
 properties:
   id: { type: string, format: uuid }
   environment_id: { type: string, format: uuid }
   environment_name: { type: string }
-  build_id: { type: string, format: uuid, nullable: true }
+  build_id: { type: [string, "null"], format: uuid }
   commit_sha: { type: string }
   status: { type: string, enum: [healthy, degraded, failed, rolled_back] }
   completed_at: { type: string, format: date-time }
   failed: { type: boolean }
   rollback: { type: boolean }
-  change_start: { type: string, format: date-time, nullable: true }
-  lead_time_seconds: { type: number, nullable: true }`,
+  change_start: { type: [string, "null"], format: date-time }
+  lead_time_seconds: { type: [number, "null"] }`,
 	"DoraMetrics": `type: object
 required: [generated_at, window, deployment_frequency, lead_time, change_failure_rate, mttr, deployments]
 properties:
