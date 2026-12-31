@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 
 	"spm-platform/api/internal/metrics"
@@ -64,6 +65,7 @@ type Client struct {
 	conn             *nats.Conn
 	js               nats.JetStreamContext
 	userInvalidation nats.KeyValue
+	outbox           *Outbox
 }
 
 // New connects to NATS, ensures the event stream and invalidation KV exist.
@@ -156,6 +158,12 @@ func (c *Client) Publish(ctx context.Context, envelope models.EventEnvelope, exp
 
 	if envelope.CreatedAt.IsZero() {
 		envelope.CreatedAt = time.Now().UTC()
+	}
+	if c.outbox != nil {
+		if err := c.outbox.enqueueEvent(ctx, envelope, expectedSeq); err != nil {
+			return 0, err
+		}
+		return 0, nil
 	}
 
 	body, err := json.Marshal(envelope)
@@ -332,6 +340,20 @@ func (c *Client) publishInvalidation(ctx context.Context, inv AuthzInvalidation)
 	}
 	return nil
 }
+
+// EnableOutbox configures the durable transactional outbox for this client and
+// returns the relay handle. Call Outbox().Start(ctx) to begin delivery.
+func (c *Client) EnableOutbox(pool *pgxpool.Pool) *Outbox {
+	outbox := NewOutbox(pool, c)
+	c.outbox = outbox
+	return outbox
+}
+
+// SetOutbox attaches an existing outbox (used by tests and commands).
+func (c *Client) SetOutbox(outbox *Outbox) { c.outbox = outbox }
+
+// Outbox returns the configured durable outbox, or nil when publishing directly.
+func (c *Client) Outbox() *Outbox { return c.outbox }
 
 // JetStream returns the JetStream context used by the worker.
 func (c *Client) JetStream() nats.JetStreamContext { return c.js }

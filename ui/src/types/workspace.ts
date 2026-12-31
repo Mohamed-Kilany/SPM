@@ -1482,6 +1482,57 @@ export interface ReleaseReadiness {
   gates: ReportGate[]
 }
 
+export interface DoraWindow {
+  from: string
+  to: string
+  days: number
+  timezone: string
+}
+
+export interface DoraDeploymentEvidence {
+  id: string
+  environment_id: string
+  environment_name: string
+  build_id: string | null
+  commit_sha: string
+  status: string
+  completed_at: string
+  failed: boolean
+  rollback: boolean
+  change_start: string | null
+  lead_time_seconds: number | null
+}
+
+export interface DoraMetrics {
+  generated_at: string
+  window: DoraWindow
+  deployment_frequency: {
+    successful_deployments: number
+    per_day: number
+    per_week: number
+  }
+  lead_time: {
+    samples: number
+    excluded: number
+    median_seconds: number | null
+    median_hours: number | null
+  }
+  change_failure_rate: {
+    total_deployments: number
+    failed_deployments: number
+    rate: number | null
+    unresolved_failures: number
+  }
+  mttr: {
+    incidents: number
+    resolved_incidents: number
+    unresolved_incidents: number
+    median_seconds: number | null
+    median_hours: number | null
+  }
+  deployments: DoraDeploymentEvidence[]
+}
+
 export interface CoverageRow {
   feature_id: string
   feature: string

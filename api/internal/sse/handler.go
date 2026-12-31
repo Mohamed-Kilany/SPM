@@ -37,6 +37,7 @@ type Manager struct {
 	mu               sync.Mutex
 	bufs             map[string]*RingBuffer
 	subs             map[string]map[int64]*subscriber
+	latest           map[string]int64
 	nextID           int64
 }
 
@@ -52,10 +53,11 @@ type subscriber struct {
 // in-memory buffer (for example after an API restart).
 func NewManager(nc *nats.Conn, pool *pgxpool.Pool) *Manager {
 	return &Manager{
-		nc:   nc,
-		pool: pool,
-		bufs: make(map[string]*RingBuffer),
-		subs: make(map[string]map[int64]*subscriber),
+		nc:     nc,
+		pool:   pool,
+		bufs:   make(map[string]*RingBuffer),
+		subs:   make(map[string]map[int64]*subscriber),
+		latest: make(map[string]int64),
 	}
 }
 
@@ -144,6 +146,22 @@ func (m *Manager) handleUpdate(data []byte) {
 	projectID := update.ProjectID.String()
 
 	m.mu.Lock()
+	if m.latest == nil {
+		m.latest = make(map[string]int64)
+	}
+	if m.bufs == nil {
+		m.bufs = make(map[string]*RingBuffer)
+	}
+	if m.subs == nil {
+		m.subs = make(map[string]map[int64]*subscriber)
+	}
+	if update.ID > 0 {
+		if update.ID <= m.latest[projectID] {
+			m.mu.Unlock()
+			return
+		}
+		m.latest[projectID] = update.ID
+	}
 	buf := m.bufs[projectID]
 	if buf == nil {
 		buf = NewRingBuffer()
@@ -269,27 +287,50 @@ func (m *Manager) Stream(c *gin.Context) {
 	key := projectID.String()
 
 	fromID, hasFromID := lastEventID(c)
-	var latestSeq int64
-	if hasFromID && m.pool != nil {
-		if seq, queryErr := m.latestProjectSequence(c.Request.Context(), projectID); queryErr == nil {
-			latestSeq = seq
+
+	var replay []SSEEvent
+	var ch chan SSEEvent
+	var unsubscribe func()
+	if m.pool != nil {
+		// Register before querying the durable log so updates committed while
+		// the replay is read are buffered instead of lost. Duplicates are
+		// filtered against lastSent below.
+		ch, unsubscribe = m.addSubscriber(key, userID, claims.SessionID)
+		if hasFromID {
+			rows, valid := m.durableReplay(c.Request.Context(), projectID, fromID)
+			if !valid {
+				unsubscribe()
+				writeResync(c)
+				return
+			}
+			replay = rows
 		}
-	}
-	replay, ch, unsubscribe, ok := m.subscribe(key, userID, claims.SessionID, fromID, hasFromID, latestSeq)
-	if !ok {
-		writeSSEHeaders(c)
-		c.Status(http.StatusOK)
-		fmt.Fprint(c.Writer, "event: resync\ndata: {}\n\n")
-		c.Writer.Flush()
-		return
+	} else {
+		// Legacy in-memory path (used by unit tests and embedders without a
+		// PostgreSQL pool): the ring buffer is the only replay source.
+		var ok bool
+		replay, ch, unsubscribe, ok = m.subscribe(key, userID, claims.SessionID, fromID, hasFromID, 0)
+		if !ok {
+			writeResync(c)
+			return
+		}
 	}
 	defer unsubscribe()
 
 	writeSSEHeaders(c)
 	c.Status(http.StatusOK)
 
+	lastSent := int64(0)
+	if hasFromID {
+		lastSent = fromID
+	}
 	for _, ev := range replay {
-		_ = writeSSEEvent(c.Writer, ev)
+		if err := writeSSEEvent(c.Writer, ev); err != nil {
+			return
+		}
+		if ev.ID > lastSent {
+			lastSent = ev.ID
+		}
 	}
 	// Flush headers and an initial comment immediately. EventSource fires
 	// `onopen` only after the first body bytes arrive; without this, a quiet
@@ -318,12 +359,25 @@ func (m *Manager) Stream(c *gin.Context) {
 			if !open {
 				return
 			}
+			if !deliverUpdate(lastSent, ev) {
+				continue
+			}
 			if err := writeSSEEvent(c.Writer, ev); err != nil {
 				return
+			}
+			if ev.ID > lastSent {
+				lastSent = ev.ID
 			}
 			c.Writer.Flush()
 		}
 	}
+}
+
+func writeResync(c *gin.Context) {
+	writeSSEHeaders(c)
+	c.Status(http.StatusOK)
+	fmt.Fprint(c.Writer, "event: resync\ndata: {}\n\n")
+	c.Writer.Flush()
 }
 
 func (m *Manager) subscribe(projectID, userID, sessionID string, fromID int64, replay bool, latestSeq int64) ([]SSEEvent, chan SSEEvent, func(), bool) {
@@ -377,6 +431,114 @@ func (m *Manager) subscribe(projectID, userID, sessionID string, fromID int64, r
 		}
 	}
 	return eventsToSend, ch, unsubscribe, true
+}
+
+// addSubscriber registers a live subscriber without computing a replay. The
+// durable path queries sse_updates after registration and deduplicates buffered
+// live events against the last replayed sequence.
+func (m *Manager) addSubscriber(projectID, userID, sessionID string) (chan SSEEvent, func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ch := make(chan SSEEvent, subscriberBuffer)
+	if m.subs[projectID] == nil {
+		m.subs[projectID] = make(map[int64]*subscriber)
+	}
+	m.nextID++
+	subID := m.nextID
+	m.subs[projectID][subID] = &subscriber{userID: userID, sessionID: sessionID, ch: ch}
+	unsubscribe := func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if subs := m.subs[projectID]; subs != nil {
+			if existing, ok := subs[subID]; ok && existing.ch == ch {
+				close(existing.ch)
+				delete(subs, subID)
+			}
+			if len(subs) == 0 {
+				delete(m.subs, projectID)
+			}
+		}
+	}
+	return ch, unsubscribe
+}
+
+// deliverUpdate reports whether ev advances the stream past lastSent. Replayed
+// or delayed updates at or below the cursor are deduplicated.
+func deliverUpdate(lastSent int64, ev SSEEvent) bool {
+	return !(ev.ID > 0 && ev.ID <= lastSent)
+}
+
+// replayCursorValid reports whether sse_updates covers (fromID, latestSeq].
+// minSeq is the oldest stored update sequence for the project (zero when the
+// log is empty). A cursor ahead of the latest event or older than the durable
+// coverage requires a snapshot resync.
+func replayCursorValid(fromID, latestSeq, minSeq int64) bool {
+	if fromID > latestSeq {
+		return false
+	}
+	if fromID == latestSeq {
+		return true
+	}
+	if minSeq == 0 || fromID < minSeq-1 {
+		return false
+	}
+	return true
+}
+
+// durableReplay reads ordered SSE patches from sse_updates. It returns false
+// when the cursor is ahead of the durable event sequence or older than the
+// durable coverage, in which case the client must resync from the snapshot.
+func (m *Manager) durableReplay(ctx context.Context, projectID uuid.UUID, fromID int64) ([]SSEEvent, bool) {
+	latestSeq, err := m.latestProjectSequence(ctx, projectID)
+	if err != nil {
+		log.Printf("sse: query latest sequence for %s: %v", projectID, err)
+		return nil, false
+	}
+	if fromID == latestSeq {
+		return []SSEEvent{}, replayCursorValid(fromID, latestSeq, 0)
+	}
+	if fromID > latestSeq {
+		return nil, false
+	}
+	var minSeq int64
+	if err := m.pool.QueryRow(ctx,
+		`SELECT COALESCE(MIN(sequence_id), 0) FROM sse_updates WHERE project_id = $1`, projectID,
+	).Scan(&minSeq); err != nil {
+		log.Printf("sse: query minimum update sequence for %s: %v", projectID, err)
+		return nil, false
+	}
+	if !replayCursorValid(fromID, latestSeq, minSeq) {
+		return nil, false
+	}
+	rows, err := m.pool.Query(ctx, `
+		SELECT sequence_id, event_type, patch
+		FROM sse_updates
+		WHERE project_id = $1 AND sequence_id > $2
+		ORDER BY sequence_id`, projectID, fromID)
+	if err != nil {
+		log.Printf("sse: replay updates for %s: %v", projectID, err)
+		return nil, false
+	}
+	defer rows.Close()
+	replay := make([]SSEEvent, 0)
+	for rows.Next() {
+		var ev SSEEvent
+		var patch []byte
+		if err := rows.Scan(&ev.ID, &ev.EventType, &patch); err != nil {
+			log.Printf("sse: scan replay update for %s: %v", projectID, err)
+			return nil, false
+		}
+		if len(patch) == 0 {
+			patch = []byte("[]")
+		}
+		ev.Data = patch
+		replay = append(replay, ev)
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("sse: read replay updates for %s: %v", projectID, err)
+		return nil, false
+	}
+	return replay, true
 }
 
 func (m *Manager) latestProjectSequence(ctx context.Context, projectID uuid.UUID) (int64, error) {

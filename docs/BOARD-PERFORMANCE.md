@@ -42,7 +42,7 @@ state is created or changed.
 | Board scrolling | 60 fps on a mid-range laptop | 1.5 s `requestAnimationFrame` loop; the headless floor is 50 fps to absorb CI scheduler noise. |
 | Layout shift while cards load | CLS < 0.1 | `layout-shift` entries after the board shell mounts. |
 | Memory after 10 minutes of SSE updates | bounded; no per-event growth | Accelerated soak of 60 full snapshot replacements; heap growth < 48 MB after forced GC. |
-| JavaScript bundle | 244,000 bytes gzip | `npm run bundle:check`. |
+| JavaScript bundle | 248,000 bytes gzip | `npm run bundle:check`. |
 | CSS bundle | 16,000 bytes gzip | `npm run bundle:check`. |
 | Largest chunk | 125,000 bytes gzip | `npm run bundle:check`. |
 
@@ -196,9 +196,9 @@ Current measured values on the reference branch:
 
 | Asset | Measured | Budget | Headroom |
 |---|---|---|---|
-| JavaScript, all chunks | 234.0 KiB (239,577 B) | 238.3 KiB (244,000 B) | 4.3 KiB |
-| CSS, all chunks | 12.5 KiB (12,779 B) | 15.6 KiB (16,000 B) | 3.1 KiB |
-| Largest chunk (`ProjectWorkspaceView`) | 112.9 KiB (115,583 B) | 122.1 KiB (125,000 B) | 9.2 KiB |
+| JavaScript, all chunks | 238.8 KiB (244,563 B) | 242.2 KiB (248,000 B) | 3.4 KiB |
+| CSS, all chunks | 12.6 KiB (12,856 B) | 15.6 KiB (16,000 B) | 3.1 KiB |
+| Largest chunk (`ProjectWorkspaceView`) | 118.2 KiB (120,997 B) | 122.1 KiB (125,000 B) | 3.9 KiB |
 
 The largest chunk is the workspace view, which contains the board, planning,
 test lab, delivery and reports tabs in one lazy route chunk. The pull request
@@ -213,8 +213,12 @@ loaded only when the Search tab opens and raises the total budget from 233,000
 to 238,000 bytes. `COD-04` adds the review queue, review-team management,
 reviewer assignment, suggestions, stale thread anchors and CODEOWNERS evidence
 to the lazy PR chunk and the delivery policy modal, raising the total budget
-from 238,000 to 244,000 bytes. Splitting the remaining workspace tabs is a
-future option if the budget tightens; the board itself is not a separate route.
+from 238,000 to 244,000 bytes. `DEL-04` adds the compact DORA metrics dashboard
+(window selector, metric cards and collapsible evidence table) to the delivery
+room and raises the total budget from 244,000 to 248,000 bytes (3.4 KiB
+headroom); the dashboard is plain Vue/Tailwind with no charting dependency.
+Splitting the remaining workspace tabs is a future option if the budget
+tightens; the board itself is not a separate route.
 
 Run the analysis locally with:
 

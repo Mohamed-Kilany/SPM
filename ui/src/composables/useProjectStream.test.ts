@@ -186,6 +186,39 @@ describe('useProjectStream', () => {
     wrapper.unmount()
   })
 
+  it('ignores duplicate and stale cursors before applying a patch', async () => {
+    const { wrapper, store } = mountStream()
+    await settle()
+    const source = MockEventSource.instances[0]!
+    const patch = JSON.stringify([
+      { op: 'replace', path: '/tickets/0/title', value: 'Should not apply' },
+    ])
+
+    source.emit('ticket.updated', patch, '7')
+    source.emit('ticket.updated', patch, '6')
+    expect(store.tickets[0]?.title).toBe('Initial ticket')
+    expect(store.snapshotSequence).toBe(7)
+
+    source.emit(
+      'ticket.updated',
+      JSON.stringify([{ op: 'replace', path: '/tickets/0/title', value: 'Applied once' }]),
+      '8',
+    )
+    expect(store.tickets[0]?.title).toBe('Applied once')
+    expect(store.snapshotSequence).toBe(8)
+
+    // Replaying the applied update must not mutate or regress the cursor.
+    source.emit(
+      'ticket.updated',
+      JSON.stringify([{ op: 'replace', path: '/tickets/0/title', value: 'Replayed' }]),
+      '8',
+    )
+    expect(store.tickets[0]?.title).toBe('Applied once')
+    expect(store.snapshotSequence).toBe(8)
+
+    wrapper.unmount()
+  })
+
   it('reconnects with a fresh single-use ticket after a transport error', async () => {
     vi.useFakeTimers()
     const { wrapper, stream } = mountStream()

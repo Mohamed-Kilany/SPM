@@ -1482,6 +1482,108 @@ properties:
   status: { type: string }
   attempts: { type: integer }
   requeued: { type: boolean }`,
+	"OutboxEntry": `type: object
+required: [id, kind, event_type, subject, status, attempts, max_attempts, available_at, created_at, updated_at, payload_size]
+properties:
+  id: { type: integer, format: int64 }
+  project_id: { type: string, format: uuid, nullable: true }
+  kind: { type: string, enum: [event, sse_update] }
+  event_type: { type: string }
+  subject: { type: string }
+  dedupe_key: { type: string }
+  result_sequence: { type: integer, format: int64, nullable: true }
+  status: { type: string, enum: [pending, published, dead] }
+  attempts: { type: integer, minimum: 0 }
+  max_attempts: { type: integer, minimum: 1, maximum: 100 }
+  available_at: { type: string, format: date-time }
+  last_error: { type: string }
+  created_at: { type: string, format: date-time }
+  updated_at: { type: string, format: date-time }
+  published_at: { type: string, format: date-time, nullable: true }
+  dead_at: { type: string, format: date-time, nullable: true }
+  payload_size: { type: integer, minimum: 0 }`,
+	"OutboxPage": `type: object
+required: [entries, next_cursor]
+properties:
+  entries:
+    type: array
+    items:
+      $ref: '#/components/schemas/OutboxEntry'
+  next_cursor: { type: string }`,
+	"OutboxRetryResult": `type: object
+required: [id, status, attempts, retried]
+properties:
+  id: { type: integer, format: int64 }
+  status: { type: string, enum: [pending] }
+  attempts: { type: integer }
+  retried: { type: boolean }`,
+	"DoraWindow": `type: object
+required: [from, to, days, timezone]
+properties:
+  from: { type: string, format: date-time }
+  to: { type: string, format: date-time }
+  days: { type: integer, minimum: 1, maximum: 365 }
+  timezone: { type: string, enum: [UTC] }`,
+	"DoraDeploymentFrequency": `type: object
+required: [successful_deployments, per_day, per_week]
+properties:
+  successful_deployments: { type: integer, minimum: 0 }
+  per_day: { type: number, minimum: 0 }
+  per_week: { type: number, minimum: 0 }`,
+	"DoraLeadTime": `type: object
+required: [samples, excluded, median_seconds, median_hours]
+properties:
+  samples: { type: integer, minimum: 0 }
+  excluded: { type: integer, minimum: 0 }
+  median_seconds: { type: number, nullable: true }
+  median_hours: { type: number, nullable: true }`,
+	"DoraChangeFailureRate": `type: object
+required: [total_deployments, failed_deployments, rate, unresolved_failures]
+properties:
+  total_deployments: { type: integer, minimum: 0 }
+  failed_deployments: { type: integer, minimum: 0 }
+  rate: { type: number, minimum: 0, maximum: 1, nullable: true }
+  unresolved_failures: { type: integer, minimum: 0 }`,
+	"DoraMTTR": `type: object
+required: [incidents, resolved_incidents, unresolved_incidents, median_seconds, median_hours]
+properties:
+  incidents: { type: integer, minimum: 0 }
+  resolved_incidents: { type: integer, minimum: 0 }
+  unresolved_incidents: { type: integer, minimum: 0 }
+  median_seconds: { type: number, nullable: true }
+  median_hours: { type: number, nullable: true }`,
+	"DoraDeploymentEvidence": `type: object
+required: [id, environment_id, environment_name, status, completed_at, failed, rollback, lead_time_seconds]
+properties:
+  id: { type: string, format: uuid }
+  environment_id: { type: string, format: uuid }
+  environment_name: { type: string }
+  build_id: { type: string, format: uuid, nullable: true }
+  commit_sha: { type: string }
+  status: { type: string, enum: [healthy, degraded, failed, rolled_back] }
+  completed_at: { type: string, format: date-time }
+  failed: { type: boolean }
+  rollback: { type: boolean }
+  change_start: { type: string, format: date-time, nullable: true }
+  lead_time_seconds: { type: number, nullable: true }`,
+	"DoraMetrics": `type: object
+required: [generated_at, window, deployment_frequency, lead_time, change_failure_rate, mttr, deployments]
+properties:
+  generated_at: { type: string, format: date-time }
+  window:
+    $ref: '#/components/schemas/DoraWindow'
+  deployment_frequency:
+    $ref: '#/components/schemas/DoraDeploymentFrequency'
+  lead_time:
+    $ref: '#/components/schemas/DoraLeadTime'
+  change_failure_rate:
+    $ref: '#/components/schemas/DoraChangeFailureRate'
+  mttr:
+    $ref: '#/components/schemas/DoraMTTR'
+  deployments:
+    type: array
+    items:
+      $ref: '#/components/schemas/DoraDeploymentEvidence'`,
 	"EnvironmentInput": `type: object
 required: [name, type]
 properties:
@@ -2402,6 +2504,12 @@ func operationYAML(route server.Route, openAPIPath string) string {
 	if params := auditQueryParameters(openAPIPath); params != "" {
 		b.WriteString(params)
 	}
+	if params := outboxQueryParameters(route.Method, openAPIPath); params != "" {
+		b.WriteString(params)
+	}
+	if params := doraQueryParameters(route.Method, openAPIPath); params != "" {
+		b.WriteString(params)
+	}
 	if params := repositoryQueryParameters(route.Method, openAPIPath); params != "" {
 		b.WriteString(params)
 	}
@@ -2601,6 +2709,28 @@ func auditQueryParameters(path string) string {
 	return b.String()
 }
 
+// outboxQueryParameters documents the admin event outbox list filters.
+func outboxQueryParameters(method, path string) string {
+	if !strings.EqualFold(method, "GET") || !strings.HasSuffix(path, "/admin/event-outbox") {
+		return ""
+	}
+	return "parameters:\n" +
+		"  - {name: status, in: query, schema: {type: string, enum: [pending, published, dead]}}\n" +
+		"  - {name: kind, in: query, schema: {type: string, enum: [event, sse_update]}}\n" +
+		"  - {name: project_id, in: query, schema: {type: string, format: uuid}}\n" +
+		"  - {name: cursor, in: query, schema: {type: integer, format: int64, minimum: 1}, description: Return rows with id strictly below this cursor}\n" +
+		"  - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}\n"
+}
+
+// doraQueryParameters documents the DORA metrics window selector.
+func doraQueryParameters(method, path string) string {
+	if !strings.EqualFold(method, "GET") || !strings.HasSuffix(path, "/dora") {
+		return ""
+	}
+	return "parameters:\n" +
+		"  - {name: days, in: query, schema: {type: integer, minimum: 1, maximum: 365, default: 30}, description: Rolling UTC window length in 24-hour days}\n"
+}
+
 // repositoryQueryParameters documents the bounded pagination and ref filters
 // used by the cached/live repository inventory endpoints.
 func repositoryQueryParameters(method, path string) string {
@@ -2711,6 +2841,7 @@ func successCode(method, path string) string {
 			strings.HasSuffix(path, "/watch"),
 			strings.HasSuffix(path, "/webhook-token/rotate"),
 			strings.HasSuffix(path, "/requeue"),
+			strings.HasSuffix(path, "/event-outbox/{outboxId}/retry"),
 			strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/merge"),
 			strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/reviews/{reviewId}/dismiss"),
 			strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/reviewers"),
@@ -2759,7 +2890,7 @@ func errorCodes(route server.Route, path string) []string {
 	if strings.Contains(path, "/ownership-transfers/") {
 		codes = appendUnique(codes, "409")
 	}
-	if strings.HasSuffix(path, "/requeue") {
+	if strings.HasSuffix(path, "/requeue") || strings.HasSuffix(path, "/event-outbox/{outboxId}/retry") {
 		codes = appendUnique(codes, "409")
 	}
 	if isRevisionedMutation(route.Method, path) || isLifecycleMutation(route.Method, path) || isTestManagementMutation(route.Method, path) {
@@ -3143,6 +3274,12 @@ func successSchema(method, path string) string {
 		return "WebhookDeliveryPage"
 	case strings.HasSuffix(path, "/webhook-deliveries/{source}/{deliveryId}/requeue"):
 		return "WebhookDeliveryRequeueResult"
+	case strings.HasSuffix(path, "/admin/event-outbox"):
+		return "OutboxPage"
+	case strings.HasSuffix(path, "/admin/event-outbox/{outboxId}/retry"):
+		return "OutboxRetryResult"
+	case strings.HasSuffix(path, "/dora"):
+		return "DoraMetrics"
 	case strings.HasSuffix(path, "/webhook-token/rotate"):
 		return "WebhookTokenRotation"
 	case strings.HasSuffix(path, "/admin/users"), strings.HasSuffix(path, "/users"):
@@ -3192,7 +3329,8 @@ func tagFor(path string) string {
 		strings.Contains(path, "/pull-requests"), strings.Contains(path, "/review-teams"),
 		strings.Contains(path, "/review-queue"):
 		return "Code"
-	case strings.Contains(path, "/environments"), strings.Contains(path, "/links"):
+	case strings.Contains(path, "/environments"), strings.Contains(path, "/links"),
+		strings.HasSuffix(path, "/dora"):
 		return "Delivery"
 	case strings.Contains(path, "/reports"), strings.Contains(path, "/release-readiness"):
 		return "Reports"
@@ -3229,6 +3367,8 @@ var summaryOverrides = map[string]string{
 	"GET /api/v1/admin/audit/verify":                                                                "Verify the audit hash chain",
 	"GET /api/v1/admin/webhook-deliveries":                                                          "List webhook deliveries",
 	"POST /api/v1/admin/webhook-deliveries/{source}/{deliveryId}/requeue":                           "Requeue a failed webhook delivery",
+	"GET /api/v1/admin/event-outbox":                                                                "List event outbox entries",
+	"POST /api/v1/admin/event-outbox/{outboxId}/retry":                                              "Retry a dead-lettered outbox entry",
 	"GET /api/v1/projects":                                                                          "List projects",
 	"POST /api/v1/projects":                                                                         "Create a project",
 	"GET /api/v1/projects/{id}":                                                                     "Get a project",
@@ -3239,6 +3379,7 @@ var summaryOverrides = map[string]string{
 	"GET /api/v1/projects/{id}/reports":                                                             "Get project reports",
 	"GET /api/v1/projects/{id}/reports/export":                                                      "Export a report",
 	"GET /api/v1/projects/{id}/release-readiness":                                                   "Get release readiness",
+	"GET /api/v1/projects/{id}/dora":                                                                "Get DORA metrics",
 	"GET /api/v1/projects/{id}/settings":                                                            "Get project settings",
 	"PUT /api/v1/projects/{id}/settings":                                                            "Update project settings",
 	"GET /api/v1/projects/{id}/members":                                                             "List project members",

@@ -199,8 +199,14 @@ A reconciliation write is idempotent:
   rewriting the current manifest.
 - A project with no environment is skipped with an explicit error in the API
   log; create the environment first.
-- NATS publication failures do not roll back the database projection. The
-  transactional outbox is tracked as `DEL-04`.
+- NATS publication failures do not roll back the database projection. Domain
+  events and SSE patches are enqueued in the transactional `event_outbox`; the
+  relay retries while NATS is unavailable, preserves order, dead-letters
+  permanent/exhausted rows, and exposes the audited admin list/retry routes.
+  SSE updates are also written to `sse_updates` in the worker transaction and
+  replayed after reconnect from `Last-Event-ID`; the full contract is in
+  [`DATA-MODEL.md`](DATA-MODEL.md), [`OBSERVABILITY.md`](OBSERVABILITY.md) and
+  [`DORA.md`](DORA.md).
 
 ## Telemetry
 

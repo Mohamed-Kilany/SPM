@@ -192,6 +192,7 @@ func routeNeedsBody(route Route) bool {
 		return !strings.HasSuffix(route.Path, "/provision") &&
 			!strings.HasSuffix(route.Path, "/sync") &&
 			!strings.HasSuffix(route.Path, "/requeue") &&
+			!strings.HasSuffix(route.Path, "/retry") &&
 			!strings.HasSuffix(route.Path, "/auth/logout") &&
 			!strings.HasSuffix(route.Path, "/auth/sessions/revoke-others")
 	default:

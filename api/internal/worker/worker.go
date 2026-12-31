@@ -129,7 +129,7 @@ func (w *Worker) processMessage(ctx context.Context, msg *nats.Msg) {
 		env.CreatedAt = meta.Timestamp
 	}
 
-	newState, oldState, changed, err := w.applyInTransaction(ctx, env)
+	newState, oldState, changed, queued, err := w.applyInTransaction(ctx, env)
 	if err != nil {
 		if meta.NumDelivered >= 5 {
 			log.Printf("worker: transaction failed seq=%d event=%s after %d deliveries: %v — terminating poison message",
@@ -142,7 +142,10 @@ func (w *Worker) processMessage(ctx context.Context, msg *nats.Msg) {
 		return
 	}
 
-	if changed {
+	if queued && w.client != nil && w.client.Outbox() != nil {
+		w.client.Outbox().Notify()
+	}
+	if changed && (w.client == nil || w.client.Outbox() == nil) {
 		if err := w.publishPatch(env, oldState, newState); err != nil {
 			log.Printf("worker: publish update seq=%d event=%s: %v", seq, env.EventType, err)
 		}
@@ -153,12 +156,14 @@ func (w *Worker) processMessage(ctx context.Context, msg *nats.Msg) {
 	}
 }
 
-// applyInTransaction returns (newState, oldState, changed, error).
+// applyInTransaction returns (newState, oldState, changed, queued, error).
 // A duplicate sequence (already applied) returns changed=false and no error.
-func (w *Worker) applyInTransaction(ctx context.Context, env models.EventEnvelope) (models.ProjectState, models.ProjectState, bool, error) {
+// When the durable outbox is configured, the SSE patch and its outbox row are
+// written in the same transaction as the snapshot and worker_state.
+func (w *Worker) applyInTransaction(ctx context.Context, env models.EventEnvelope) (models.ProjectState, models.ProjectState, bool, bool, error) {
 	tx, err := w.pool.Begin(ctx)
 	if err != nil {
-		return models.ProjectState{}, models.ProjectState{}, false, fmt.Errorf("worker: begin transaction: %w", err)
+		return models.ProjectState{}, models.ProjectState{}, false, false, fmt.Errorf("worker: begin transaction: %w", err)
 	}
 
 	committed := false
@@ -180,15 +185,15 @@ func (w *Worker) applyInTransaction(ctx context.Context, env models.EventEnvelop
 			`INSERT INTO worker_state (worker_id, last_sequence_id, updated_at) VALUES ($1, 0, NOW()) ON CONFLICT DO NOTHING`,
 			workerID)
 	} else if err != nil {
-		return models.ProjectState{}, models.ProjectState{}, false, fmt.Errorf("worker: lock worker_state: %w", err)
+		return models.ProjectState{}, models.ProjectState{}, false, false, fmt.Errorf("worker: lock worker_state: %w", err)
 	}
 
 	if env.SequenceID <= lastSeq {
 		if err := tx.Commit(ctx); err != nil {
-			return models.ProjectState{}, models.ProjectState{}, false, fmt.Errorf("worker: commit duplicate: %w", err)
+			return models.ProjectState{}, models.ProjectState{}, false, false, fmt.Errorf("worker: commit duplicate: %w", err)
 		}
 		committed = true
-		return models.ProjectState{}, models.ProjectState{}, false, nil
+		return models.ProjectState{}, models.ProjectState{}, false, false, nil
 	}
 
 	// Events are project-scoped. A project can be deleted after its event was
@@ -198,33 +203,33 @@ func (w *Worker) applyInTransaction(ctx context.Context, env models.EventEnvelop
 	if err := tx.QueryRow(ctx,
 		`SELECT EXISTS (SELECT 1 FROM projects WHERE id = $1)`, env.AggregateID,
 	).Scan(&projectExists); err != nil {
-		return models.ProjectState{}, models.ProjectState{}, false, fmt.Errorf("worker: check project: %w", err)
+		return models.ProjectState{}, models.ProjectState{}, false, false, fmt.Errorf("worker: check project: %w", err)
 	}
 	if !projectExists {
 		if err := w.snapRepo.InsertEvent(ctx, tx, env); err != nil {
-			return models.ProjectState{}, models.ProjectState{}, false, err
+			return models.ProjectState{}, models.ProjectState{}, false, false, err
 		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE worker_state SET last_sequence_id = $1, updated_at = NOW() WHERE worker_id = $2`,
 			env.SequenceID, workerID,
 		); err != nil {
-			return models.ProjectState{}, models.ProjectState{}, false, fmt.Errorf("worker: update worker_state: %w", err)
+			return models.ProjectState{}, models.ProjectState{}, false, false, fmt.Errorf("worker: update worker_state: %w", err)
 		}
 		if err := tx.Commit(ctx); err != nil {
-			return models.ProjectState{}, models.ProjectState{}, false, fmt.Errorf("worker: commit orphan event: %w", err)
+			return models.ProjectState{}, models.ProjectState{}, false, false, fmt.Errorf("worker: commit orphan event: %w", err)
 		}
 		committed = true
 		log.Printf("worker: skipped snapshot for unknown project %s seq=%d event=%s", env.AggregateID, env.SequenceID, env.EventType)
-		return models.ProjectState{}, models.ProjectState{}, false, nil
+		return models.ProjectState{}, models.ProjectState{}, false, false, nil
 	}
 
 	oldState, err := w.loadStateForUpdate(ctx, tx, env.AggregateID)
 	if err != nil {
-		return models.ProjectState{}, models.ProjectState{}, false, err
+		return models.ProjectState{}, models.ProjectState{}, false, false, err
 	}
 
 	if err := w.snapRepo.InsertEvent(ctx, tx, env); err != nil {
-		return models.ProjectState{}, models.ProjectState{}, false, err
+		return models.ProjectState{}, models.ProjectState{}, false, false, err
 	}
 
 	newState := oldState
@@ -237,30 +242,69 @@ func (w *Worker) applyInTransaction(ctx context.Context, env models.EventEnvelop
 	case errors.Is(applyErr, snapshot.ErrUnknownEventType):
 		log.Printf("worker: unknown event type %q seq=%d — recorded without state change", env.EventType, env.SequenceID)
 	default:
-		return models.ProjectState{}, models.ProjectState{}, false, fmt.Errorf("worker: apply event: %w", applyErr)
+		return models.ProjectState{}, models.ProjectState{}, false, false, fmt.Errorf("worker: apply event: %w", applyErr)
 	}
 
 	stateJSON, err := json.Marshal(newState)
 	if err != nil {
-		return models.ProjectState{}, models.ProjectState{}, false, fmt.Errorf("worker: marshal state: %w", err)
+		return models.ProjectState{}, models.ProjectState{}, false, false, fmt.Errorf("worker: marshal state: %w", err)
 	}
 	snap := models.Snapshot{ProjectID: env.AggregateID, Data: stateJSON, LastSequenceID: env.SequenceID}
 	if err := w.snapRepo.Upsert(ctx, tx, snap); err != nil {
-		return models.ProjectState{}, models.ProjectState{}, false, err
+		return models.ProjectState{}, models.ProjectState{}, false, false, err
+	}
+
+	queued := false
+	if changed && w.client != nil && w.client.Outbox() != nil {
+		queued, err = w.enqueueUpdateTx(ctx, tx, env, oldState, newState)
+		if err != nil {
+			return models.ProjectState{}, models.ProjectState{}, false, false, err
+		}
 	}
 
 	if _, err := tx.Exec(ctx,
 		`UPDATE worker_state SET last_sequence_id = $1, updated_at = NOW() WHERE worker_id = $2`,
 		env.SequenceID, workerID,
 	); err != nil {
-		return models.ProjectState{}, models.ProjectState{}, false, fmt.Errorf("worker: update worker_state: %w", err)
+		return models.ProjectState{}, models.ProjectState{}, false, false, fmt.Errorf("worker: update worker_state: %w", err)
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return models.ProjectState{}, models.ProjectState{}, false, fmt.Errorf("worker: commit: %w", err)
+		return models.ProjectState{}, models.ProjectState{}, false, false, fmt.Errorf("worker: commit: %w", err)
 	}
 	committed = true
-	return newState, oldState, changed, nil
+	return newState, oldState, changed, queued, nil
+}
+
+// enqueueUpdateTx computes the snapshot JSON Patch and writes the durable SSE
+// replay row plus its outbox entry inside the worker transaction.
+func (w *Worker) enqueueUpdateTx(ctx context.Context, tx pgx.Tx, env models.EventEnvelope, oldState, newState models.ProjectState) (bool, error) {
+	oldJSON, err := json.Marshal(oldState)
+	if err != nil {
+		return false, fmt.Errorf("marshal old state: %w", err)
+	}
+	newJSON, err := json.Marshal(newState)
+	if err != nil {
+		return false, fmt.Errorf("marshal new state: %w", err)
+	}
+	patch, err := snapshot.Diff(oldJSON, newJSON)
+	if err != nil {
+		return false, fmt.Errorf("diff state: %w", err)
+	}
+	if len(patch) == 0 {
+		return false, nil
+	}
+	patchJSON, err := json.Marshal(patch)
+	if err != nil {
+		return false, fmt.Errorf("marshal patch: %w", err)
+	}
+	return w.client.Outbox().EnqueueSSEUpdateTx(ctx, tx, events.Update{
+		ID:         env.SequenceID,
+		ProjectID:  env.AggregateID,
+		EventType:  env.EventType,
+		Patch:      patchJSON,
+		OccurredAt: env.CreatedAt,
+	})
 }
 
 func (w *Worker) loadStateForUpdate(ctx context.Context, tx pgx.Tx, projectID uuid.UUID) (models.ProjectState, error) {

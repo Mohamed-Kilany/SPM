@@ -164,6 +164,7 @@ stream tickets. Password changes record `password_changed: true` instead.
 | `deployment.rollback.completed` | `internal/webhook` | System settlement when Argo CD observes the target revision `healthy/healthy` |
 | `deployment.rollback.failed` | `internal/webhook` | `failure`: system settlement when Argo CD observes the target as failed/degraded; outcome states the reported environment projection |
 | `deployment.observed` | `internal/webhook` | Argo CD observation; `failure` when health is Degraded |
+| `event_outbox.retry` | `internal/events` | Admin dead-letter retry: before status/attempts/error and after pending/attempts=0; reason is the fixed `manual dead-letter retry`; payload bytes are never recorded |
 | `audit.retention.partition_dropped` | database | Rows, window and last hash of the dropped partition |
 | `audit.exported` | `internal/audit` | Admin export with the active filter summary |
 
