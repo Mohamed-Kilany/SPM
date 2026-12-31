@@ -13,7 +13,7 @@ inventory, not hand-maintained.
 | Generator and drift check | `api/cmd/openapi` |
 
 `TestRoutesMatchRegistration` proves the metadata table and the real Gin engine serve the same
-186 method/path pairs. `TestOpenAPIContractMatchesRouter` proves the document and the metadata
+189 method/path pairs. `TestOpenAPIContractMatchesRouter` proves the document and the metadata
 describe the same operations in both directions. `TestUIClientPathsExist` proves every API path
 used by `ui/src/api/client.ts` is documented.
 
@@ -162,6 +162,21 @@ and deployment rollback requests) are described in
 [`DELIVERY-ARGOCD.md`](DELIVERY-ARGOCD.md). They record governed control
 decisions and settle from Argo CD observations; they never write deployment or
 health state directly.
+
+`GET /api/v1/projects/{id}/dora?days=30` returns the four DORA metrics
+(deployment frequency, lead time, change failure rate, MTTR) with the rolling
+UTC data window and the production deployment evidence used to compute them;
+formulas, timezone and window rules are in [`DORA.md`](DORA.md). The endpoint
+requires `delivery.read`, defaults to 30 days (range 1-365) and is read-only.
+
+Administrators inspect the durable event outbox and retry dead letters through
+`GET /api/v1/admin/event-outbox` (filters `status`, `kind`, `project_id`,
+`cursor`, `limit`) and `POST /api/v1/admin/event-outbox/{outboxId}/retry`. Only
+`dead` rows are retryable (`409 NOT_RETRYABLE` otherwise); the retry is audited
+as `event_outbox.retry`. Payload bytes are never returned by the list endpoint.
+The SSE stream `GET /api/v1/projects/{id}/stream` accepts `Last-Event-ID` and
+replays ordered durable patches from `sse_updates` after that cursor, emitting
+`event: resync` when the cursor is out of range.
 
 ## Not yet covered
 

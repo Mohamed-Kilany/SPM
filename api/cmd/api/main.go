@@ -112,7 +112,18 @@ func main() {
 		log.Fatalf("nats: %v", err)
 	}
 	defer eventsClient.Close()
+	outbox := eventsClient.EnableOutbox(pool)
 	metricsRegistry.RegisterNATS(eventsClient.Conn())
+	metricsRegistry.RegisterEventOutbox(
+		func() int64 {
+			pending, _ := outbox.Store().Counts(context.Background())
+			return pending
+		},
+		func() int64 {
+			_, dead := outbox.Store().Counts(context.Background())
+			return dead
+		},
+	)
 
 	snapRepo := snapshot.New(pool)
 	gitEngineClient := gitengine.New()
@@ -174,6 +185,7 @@ func main() {
 	genericWebhook.SetMetrics(metricsRegistry)
 	genericWebhook.SetAuditLogger(auditLogger)
 	webhookAdmin := webhook.NewWebhookAdmin(webhookStore, auditLogger, metricsRegistry)
+	outboxAdmin := events.NewOutboxAdmin(outbox, auditLogger, metricsRegistry)
 	deliverySyncer := webhook.NewDeliverySyncer(pool, eventsClient, gitEngineClient, argoClient)
 	deliverySyncer.SetAuditLogger(auditLogger)
 
@@ -181,6 +193,7 @@ func main() {
 	if err := w.Start(ctx); err != nil {
 		log.Fatalf("worker: %v", err)
 	}
+	outbox.Start(ctx)
 	watchdog.Start(ctx)
 	deliverySyncer.Start(ctx)
 	repositorySyncer.Start(ctx)
@@ -202,6 +215,7 @@ func main() {
 		ArgoWebhook:      argoWebhook,
 		GenericWebhook:   genericWebhook,
 		WebhookAdmin:     webhookAdmin,
+		OutboxAdmin:      outboxAdmin,
 		SSEManager:       sseManager,
 		TicketStore:      ticketStore,
 		Sessions:         sessionStore,

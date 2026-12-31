@@ -170,6 +170,19 @@ export function useProjectStream(
   function handleMessage(event: MessageEvent): void {
     if (!event.data) return
 
+    const incoming = Number(event.lastEventId || '')
+    const current = Number(lastEventId ?? '')
+    if (
+      event.lastEventId &&
+      Number.isFinite(incoming) &&
+      lastEventId !== null &&
+      Number.isFinite(current) &&
+      incoming <= current
+    ) {
+      // Replayed or delayed duplicate: the snapshot already includes it.
+      return
+    }
+
     let patch: Operation[]
     try {
       patch = JSON.parse(event.data) as Operation[]
@@ -184,9 +197,11 @@ export function useProjectStream(
     try {
       store.applyPatch(patch)
       if (event.lastEventId) {
-        lastEventId = event.lastEventId
         const sequence = Number(event.lastEventId)
-        if (Number.isFinite(sequence)) store.setSnapshotSequence(sequence)
+        if (Number.isFinite(sequence) && sequence > current) {
+          lastEventId = event.lastEventId
+          store.setSnapshotSequence(sequence)
+        }
       }
     } catch (err) {
       console.warn('[useProjectStream] Failed to apply patch:', err)

@@ -51,8 +51,8 @@ func TestEmbeddedMigrationsAreUniqueAndOrdered(t *testing.T) {
 	if len(names) == 0 {
 		t.Fatal("no embedded migrations found")
 	}
-	if names[len(names)-1] != "033_delivery_promotion_rollback.sql" {
-		t.Fatalf("latest migration = %q, want 033_delivery_promotion_rollback.sql", names[len(names)-1])
+	if names[len(names)-1] != "034_delivery_dora_outbox.sql" {
+		t.Fatalf("latest migration = %q, want 034_delivery_dora_outbox.sql", names[len(names)-1])
 	}
 
 	seenVersions := map[string]string{}
@@ -380,6 +380,47 @@ func TestDeliveryPromotionRollbackMigrationIsComplete(t *testing.T) {
 	for _, match := range names {
 		if !strings.Contains(rb, "DROP INDEX IF EXISTS "+match[1]+";") {
 			t.Errorf("033 rollback does not drop index %s", match[1])
+		}
+	}
+}
+
+func TestDeliveryDoraOutboxMigrationIsComplete(t *testing.T) {
+	body := readMigration(t, "034_delivery_dora_outbox.sql")
+	for _, fragment := range []string{
+		"CREATE TABLE IF NOT EXISTS event_outbox",
+		"CHECK (kind IN ('event', 'sse_update'))",
+		"CHECK (status IN ('pending', 'published', 'dead'))",
+		"max_attempts  INTEGER NOT NULL DEFAULT 10 CHECK (max_attempts BETWEEN 1 AND 100)",
+		"CREATE INDEX IF NOT EXISTS event_outbox_pending_idx",
+		"CREATE INDEX IF NOT EXISTS event_outbox_project_idx",
+		"CREATE UNIQUE INDEX IF NOT EXISTS event_outbox_dedupe_idx",
+		"WHERE dedupe_key IS NOT NULL",
+		"CREATE TABLE IF NOT EXISTS sse_updates",
+		"project_id   UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE",
+		"PRIMARY KEY (project_id, sequence_id)",
+	} {
+		if !strings.Contains(body, fragment) {
+			t.Errorf("034 is missing %q", fragment)
+		}
+	}
+	rollback, err := os.ReadFile("rollback/034_delivery_dora_outbox.sql")
+	if err != nil {
+		t.Fatalf("read delivery dora outbox rollback companion: %v", err)
+	}
+	rb := string(rollback)
+	for _, table := range []string{"sse_updates", "event_outbox"} {
+		if !strings.Contains(rb, "DROP TABLE IF EXISTS "+table+";") {
+			t.Errorf("034 rollback does not drop %s", table)
+		}
+	}
+	index := regexp.MustCompile(`(?i)CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+(\w+)`)
+	names := index.FindAllStringSubmatch(body, -1)
+	if len(names) == 0 {
+		t.Fatal("034 creates no indexes")
+	}
+	for _, match := range names {
+		if !strings.Contains(rb, "DROP INDEX IF EXISTS "+match[1]+";") {
+			t.Errorf("034 rollback does not drop index %s", match[1])
 		}
 	}
 }

@@ -105,6 +105,7 @@ only an explicit purge deletes rows.
 | `environments` -> `deployment_freeze_windows`, `delivery_promotions`, `deployment_rollbacks` | `CASCADE` | Environment-scoped governance records disappear with the environment; optional source/observed references use `SET NULL`. |
 | `delivery_promotions` -> `delivery_promotion_approvals`, `delivery_promotion_freeze_exceptions` | `CASCADE` | Approvals and freeze exceptions are owned by their promotion. |
 | `deployments` -> `deployment_rollbacks` | `CASCADE` | Rollback control records disappear with the deployment they reference. |
+| `projects` -> `sse_updates` | `CASCADE` | Durable SSE replay rows disappear with the project; `event_outbox.project_id` is intentionally nullable and not a foreign key so dead-lettered events survive project deletion. |
 | `prds` → `epics` | `SET NULL` | The epic remains in the project but loses its PRD link. |
 | `features` → work items, test cases | `SET NULL` | Delivery and test artifacts survive feature removal and become explicitly unlinked. |
 | `work_items` → child work items | `SET NULL` | A child is promoted to a root item instead of being deleted. |
@@ -191,6 +192,32 @@ companion drops every index, table and environment column. None of these tables
 writes deployment state: `syncArgo` remains the only writer of `deployments`
 and settles control records from observed provider state. See
 [`DELIVERY-ARGOCD.md`](DELIVERY-ARGOCD.md).
+
+Migration `034_delivery_dora_outbox` adds the durable event outbox and SSE
+update log used by `DEL-04`:
+
+- `event_outbox`: one durable row per domain event or SSE update, with nullable
+  `project_id` (events outlive project deletion for audit/replay), `kind`
+  (`event` or `sse_update`), `event_type`, NATS `subject`, opaque `payload`
+  bytes, JSONB `headers`, optional `dedupe_key`, `result_sequence` (JetStream
+  acknowledgement sequence), `status` (`pending`, `published` or `dead`),
+  `attempts`, `max_attempts` (1-100, default 10), `available_at`, `last_error`,
+  `created_at`, `updated_at`, `published_at` and `dead_at`. A partial unique
+  index on `dedupe_key WHERE dedupe_key IS NOT NULL` makes SSE replay rows
+  idempotent; `(status, available_at, id)` serves the ordered relay and
+  `(project_id, created_at DESC)` serves the admin list.
+- `sse_updates`: the durable per-project SSE patch log keyed by
+  `(project_id, sequence_id)` with `event_type`, JSONB array `patch`,
+  `occurred_at` and `created_at`. The worker writes the row in the same
+  transaction as the snapshot and the outbox entry, so a reconnect replays
+  exactly the committed updates after the client's `Last-Event-ID`. The
+  project foreign key cascades on delete; its leading column is covered by the
+  primary key.
+
+Only the outbox relay publishes rows to NATS. Rows stay `pending` while NATS is
+unavailable without consuming attempts; permanent failures (including an
+optimistic-concurrency sequence conflict) and rows that exhaust
+`max_attempts` become `dead` for the audited operator retry endpoint.
 
 Migration `032_review_workflow` adds `pull_requests.requested_reviewer_teams`
 (JSONB array, default `[]`), `pr_review_comments.suggestion` (plain text,
@@ -337,6 +364,12 @@ migration.
 - `delivery_promotion_approvals` has a partial unique index on
   `(promotion_id, approver_id) WHERE approver_id IS NOT NULL`, so the same real
   identity can record only one decision per promotion.
+- `event_outbox` has a partial unique index on `dedupe_key WHERE dedupe_key IS
+  NOT NULL`; SSE updates use `sse:<project>:<sequence>`, so retrying an insert
+  cannot duplicate an outbox delivery while rows without a dedupe key are
+  unconstrained.
+- `sse_updates` is unique on `(project_id, sequence_id)`, so the replay log has
+  one ordered patch per project sequence.
 - `schema_migrations.version` is unique; a migration can never be applied twice.
 
 ## 7. Project settings documents

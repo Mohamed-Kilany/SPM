@@ -68,13 +68,26 @@ invalidation contract are in [`AUTHZ.md`](AUTHZ.md).
 
 ## 5. Real-time model
 
-- Mutations write `activity_events`.
-- `workspace.changed` is published to NATS JetStream.
-- The worker updates the project snapshot and publishes SSE updates.
-- The Vue workspace refreshes on every SSE connect/reconnect and on domain events.
+- Mutations write `activity_events`; domain events are enqueued in the
+  transactional `event_outbox` (PostgreSQL) before the API returns.
+- An advisory-locked outbox relay publishes pending rows to NATS JetStream in
+  outbox order. When NATS is unavailable rows stay `pending` without consuming
+  attempts; failed rows back off exponentially and dead-letter after
+  `max_attempts` for the audited admin retry action.
+- The worker applies each JetStream event, updates the project snapshot and
+  writes the durable `sse_updates` replay row plus its `sse_update` outbox row
+  in the same database transaction.
+- The relay publishes SSE patches on core NATS `ui.updates.>` subjects. SSE
+  reconnects replay ordered patches from `sse_updates` after `Last-Event-ID`
+  and deduplicate by sequence; a cursor ahead of the event log or outside the
+  retained update log receives `event: resync`.
+- The Vue workspace refreshes on every SSE connect/reconnect and on domain events;
+  the client ignores duplicate or stale sequence cursors.
 - Authorization invalidations publish `spm.authz.invalidation`; every replica
   closes the affected streams, so removed members stop receiving project data.
 - Normal operation has no manual refresh controls or live-status chrome.
+- DORA metrics are derived from observed production deployments and builds; see
+  [`DORA.md`](DORA.md).
 
 ## 6. AI service
 

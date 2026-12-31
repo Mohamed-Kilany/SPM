@@ -43,6 +43,7 @@ import type {
   PullRequestReviewComment,
   PullRequestReviewThread,
   ReleaseReadiness,
+  DoraMetrics,
   ReviewerAssignmentInput,
   ReviewerAssignmentResponse,
   ReviewQueueResponse,
@@ -678,6 +679,11 @@ export const api = {
   async getReleaseReadiness(projectId: string): Promise<{ releases: ReleaseReadiness[] }> {
     return request<{ releases: ReleaseReadiness[] }>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/release-readiness`,
+    )
+  },
+  async getDoraMetrics(projectId: string, days = 30): Promise<DoraMetrics> {
+    return request<DoraMetrics>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/dora?days=${encodeURIComponent(String(days))}`,
     )
   },
 

@@ -123,7 +123,16 @@ token.
    current migration count. This is the N−1 database rehearsal; it does not
    replace the full release rehearsal in `docs/RELEASING.md`.
 3. **Real dependencies.** The suite talks to PostgreSQL, NATS and Gitea over the
-   Compose network. No database or message-bus mock is used.
+   Compose network. No database or message-bus mock is used. `DEL-04` adds
+   `TestEventOutbox_ReplaysDurableEventsAfterNATSOutage` (offline enqueue in an
+   isolated schema, unavailable-relay handling, then ordered replay and
+   JetStream evidence after the publisher connection closes),
+   `TestEventOutbox_DeadLetterListAndOperatorRetry` (real relay dead-letters a
+   conflicting row, admin list/retry and audit), the ordered SSE reconnect tests
+   in `sse_test.go`, and `TestDeliveryDora_*` (reconciliation against inserted
+   builds, commits and deployments). Unit tests cover the DORA formulas, SSE
+   replay/dedupe decisions and outbox backoff/admin validation without a live
+   stack; `scripts/ci-integration.sh` remains the authority for the live tests.
 4. **Failure diagnostics.** On failure the workflow uploads
    `integration-diagnostics` containing the Compose logs, the verbose Go test
    log (including failure stack traces) and the upgraded API log. There is no

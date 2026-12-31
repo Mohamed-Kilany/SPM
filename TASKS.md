@@ -3996,18 +3996,48 @@ its loading, empty, error, partial, permission-denied and responsive states exis
   `docs/TESTING.md` link the governed flow.
 
 #### DEL-04 · DORA metrics, SSE and outbox reliability
-- **Status:** TODO · **Priority:** P2 · **Estimate:** L · **Branch:** `feature/delivery-dora-outbox`
+- **Status:** DONE · **Priority:** P2 · **Estimate:** L · **Branch:** `feature/delivery-dora-outbox`
 - **Depends on:** DEL-01..DEL-03
 - **Scope:** Compute deployment frequency, lead time, change failure rate and MTTR from real
   events; publish SSE updates; add a transactional outbox with retries and DLQ for events.
 - **Acceptance criteria:**
-  - [ ] DORA metrics have documented formulas, timezone and data window.
-  - [ ] Metrics reconcile with the underlying builds/deployments.
-  - [ ] SSE updates are ordered, deduplicated and recover after reconnect.
-  - [ ] Events survive a NATS restart via the outbox.
-  - [ ] Failed events go to a DLQ with an operator retry action.
-- **Tests/evidence:** Metric formula tests, outbox replay test, SSE reconnect test.
-- **Docs/telemetry:** DORA definitions + dashboard.
+  - [x] DORA metrics have documented formulas, timezone and data window.
+  - [x] Metrics reconcile with the underlying builds/deployments.
+  - [x] SSE updates are ordered, deduplicated and recover after reconnect.
+  - [x] Events survive a NATS restart via the outbox.
+  - [x] Failed events go to a DLQ with an operator retry action.
+- **Tests/evidence:** Migration `034_delivery_dora_outbox` plus rollback adds `event_outbox`
+  (durable `event`/`sse_update` rows, pending/published/dead states, attempt/backoff metadata,
+  partial dedupe index and leading pending/project indexes) and `sse_updates` (project/sequence
+  primary key). `workspace/dora.go` and `dora_test.go` implement and pin the UTC rolling-window
+  DORA formulas from terminal production deployments; read-only `GET
+  /api/v1/projects/{id}/dora?days=30` (`delivery.read`, 1-365 days) returns the exact window,
+  aggregates and per-deployment evidence for reconciliation. The worker writes the snapshot,
+  durable SSE update and outbox row in one transaction. The advisory-locked relay publishes
+  event rows to JetStream in strict outbox order with `Nats-Msg-Id` and SSE updates on core
+  NATS, retries with capped exponential backoff, preserves attempts during NATS outages and
+  dead-letters permanent sequence conflicts or attempt exhaustion. Operators list and retry
+  dead letters through `GET /api/v1/admin/event-outbox` and `POST
+  /api/v1/admin/event-outbox/:outboxId/retry` (audited `event_outbox.retry`, payload bytes
+  omitted, `409 NOT_RETRYABLE` otherwise). SSE reconnect registers before reading ordered
+  `sse_updates` after `Last-Event-ID`, deduplicates buffered live frames, emits `resync` for
+  ahead/out-of-range cursors and drops stale sequence IDs in the hub and UI. OpenAPI now covers
+  189 operations. Unit tests cover DORA formulas, outbox store/relay, SSE replay/resync and
+  bounded outbox metrics; real-PostgreSQL integration tests cover DORA reconciliation and
+  authorization, offline/reconnected outbox replay in an isolated schema, DLQ list/retry/audit
+  and ordered SSE reconnect/latest-cursor replay. The delivery room adds the compact DORA panel
+  (7/30/90-day windows, UTC boundary, metric cards and collapsible deployment evidence) with
+  `DoraMetrics.test.ts` coverage. Local gates passed: `gofmt` on touched files, `go build ./...`,
+  `go vet ./...`, `go test ./... -count=1`, `go test ./... -race`, integration-suite
+  compilation, `go run ./cmd/openapi -check`, `go run ./cmd/migrate-lint`; UI `typecheck`,
+  `typecheck:e2e`, `npm test` (146 passed), `build`, `bundle:check` (238.8 KiB / 242.2 KiB JS
+  gzip) and Redocly lint.
+- **Docs/telemetry:** `docs/DORA.md` defines formulas, UTC window, reconciliation and the
+  dashboard; `docs/API.md`, `docs/ARCHITECTURE.md`, `docs/AUDIT.md`, `docs/DATA-MODEL.md`,
+  `docs/DELIVERY-ARGOCD.md`, `docs/OBSERVABILITY.md`, `docs/TESTING.md`,
+  `docs/BOARD-PERFORMANCE.md` and `docs/openapi.yaml` document the routes, migration, durable
+  delivery flow, audit action and `spm_event_outbox_events_total{kind,result}`,
+  `spm_event_outbox_pending` and `spm_event_outbox_dead` telemetry.
 
 ### Phase 6 — Search, analytics and reporting
 
@@ -5869,12 +5899,12 @@ labels must exist in the repository.
 | 2 — Design system and shell | `UX` | 16 | 0 | 0 | 16 |
 | 3 — Screen redesigns | `UI` | 16 | 0 | 0 | 16 |
 | 4 - Planning, board, test depth | `PLN`, `BRD`, `TST` | 13 | 11 | 0 | 2 |
-| 5 — Code and delivery | `COD`, `DEL` | 12 | 9 | 0 | 3 |
+| 5 — Code and delivery | `COD`, `DEL` | 12 | 10 | 0 | 2 |
 | 6 — Search and analytics | `SRH`, `ANL` | 11 | 0 | 0 | 11 |
 | 7 — AI | `AI` | 9 | 0 | 0 | 9 |
 | 8 - Observability and operations | `OBS`, `OPS` | 20 | 3 | 0 | 17 |
 | 9 - Quality and certification | `QAT` | 10 | 4 | 0 | 6 |
-| **Total** | - | **128** | **41** | **0** | **87** |
+| **Total** | - | **128** | **42** | **0** | **86** |
 
 ### C.2 Card index by phase
 
@@ -5953,6 +5983,7 @@ labels must exist in the repository.
 | 2026-12-26 | Closed COD-04: added review teams/members, first-class reviewer assignments, a per-reviewer review queue, reviewer/team request and removal, suggestion blocks and stale thread anchors via migration `032_review_workflow` (expand-only plus rollback, partial unique indexes, leading FK indexes, reviewer backfill). Added CODEOWNERS parsing/evaluation with `require_codeowners` merge policy, fail-closed merge-box reasons and team-owner satisfaction; server-side anti-self-approval, duplicate/stale approval and author-dismissal enforcement on merge and provider-sync paths; provider sync preserves local non-empty reviewer/team arrays while seeding assignments. Added eight routes with metadata + OpenAPI coverage (178 operations), review-team/assignment/thread audit and activity events, and no new metric labels. Extended the PR UI with reviewer chips/request form, review queue, teams modal, CODEOWNERS panel, stale badges, suggestions and merge-policy controls; raised the JS gzip budget from 238,000 to 244,000 B and measured 239,577 B (`bundle:check` green). Added `codeowners_test.go`, webhook/UI/client tests, real-PostgreSQL integration coverage with a deterministic Gitea double and Playwright review/axe assertions; rewrote `docs/CODE-REVIEW.md` and updated API/data-model/audit/observability/performance docs. The final code head `45d8bcd` passed all 11 required contexts in run [51991072820](https://github.com/Mohamed-Kilany/SPM/actions/runs/51991072820): `Go: fmt, vet, test, build` in 1m59s, `UI: typecheck, test, build` in 36s, `Integration: real dependencies` in 3m11s, `E2E: Playwright and axe` in 6m52s and `Images: docker build` in 1m26s, with CodeQL run [51991072819](https://github.com/Mohamed-Kilany/SPM/actions/runs/51991072819), dependency review, Compose and pytest green. The gate exposed untyped `NULL` seeds in `SELECT DISTINCT` assignment queries (PostgreSQL uuid/text mismatch) and the traceability expectation for the second review PR; both fixed. Merged as PR #99 | Maintainer |
 
 | 2026-12-26 | Closed DEL-03: added governed promotions, environment approval policies, real-identity approvals with self-approval blocked, freeze windows with audited exceptions, and governed rollback records via migration `033_delivery_promotion_rollback` plus rollback. Promotions snapshot version diff and policy checks; approvals/rejections use real identities and roles; freeze exceptions cover exact active window IDs; execution re-evaluates policy and leaves deployments to Argo CD; rollback requires `delivery.rollback`, records impact and settles from Argo CD observations alongside promotions. Added eight capability-gated routes (186 operations), `delivery_policy_test.go`, real-PostgreSQL integration coverage, workspace snapshot/UI governance actions, `DeliveryGovernance.test.ts`, linked-SDLC Playwright/axe flow using the deterministic `argo-stub`, `spm_delivery_promotions_total`/`spm_delivery_rollbacks_total` bounded counters with `TestDeliveryGovernanceMetrics`, and updated delivery/AUTHZ/audit/data-model/observability/API/architecture/release/testing docs. Local gates passed: `gofmt`, `go build`, `go vet`, `go test ./... -count=1`, integration compile, OpenAPI drift, migrate-lint, UI typecheck/typecheck:e2e, 141 unit tests, build and bundle check (238.1 KiB / 238.3 KiB JS gzip). The final code head `4fd7648` passed all 11 required contexts in run [52004487662](https://github.com/Mohamed-Kilany/SPM/actions/runs/52004487662): `Go: fmt, vet, test, build` in 2m25s, `UI: typecheck, test, build` in 28s, `Integration: real dependencies` in 3m48s, `E2E: Playwright and axe` in 8m6s and `Images: docker build` in 1m38s, with CodeQL run [52004487659](https://github.com/Mohamed-Kilany/SPM/actions/runs/52004487659), dependency review, Compose and pytest green. The gate exposed terminal settlement outcomes reporting the raw Argo status instead of the terminal status, self-approval on a frozen-blocked promotion returning the freeze conflict instead of `403`, and an integration assertion expecting `failed` instead of the observed `degraded` deployment projection; all were fixed before the green run. Merged as PR #100 | Maintainer |
+| 2026-12-31 | Closed DEL-04: added DORA metrics, durable ordered SSE replay and a transactional outbox with DLQ retry via migration `034_delivery_dora_outbox` plus rollback (`event_outbox`, `sse_updates`). `GET /api/v1/projects/{id}/dora?days=30` computes deployment frequency, lead time, change failure rate and MTTR over a rolling UTC window from terminal production deployments, returns per-deployment evidence and requires `delivery.read`; `docs/DORA.md` defines the formulas and the delivery room adds the DORA dashboard. The worker writes snapshots, SSE updates and outbox rows in one transaction; an advisory-locked ordered relay publishes JetStream events with `Nats-Msg-Id` and core NATS SSE updates with capped retry backoff, preserves attempts during NATS outages and dead-letters permanent conflicts or exhaustion for audited payload-free operator list/retry. SSE reconnect replays ordered `sse_updates` after `Last-Event-ID`, deduplicates buffered live frames and emits `resync` for ahead/out-of-range cursors; the hub and UI drop stale sequence IDs. Added migration/schema/lint guards, OpenAPI 3.1 null types (189 operations), `dora_test.go`, outbox/SSE unit tests, real-PostgreSQL DORA/outbox/DLQ/SSE integration tests, `DoraMetrics.test.ts`, bounded outbox metrics and docs. Local gates passed: `gofmt`, `go build ./...`, `go vet ./...`, `go test ./... -count=1`, `go test ./... -race`, integration-suite compilation, OpenAPI drift, migrate-lint, UI typecheck/typecheck:e2e, 146 unit tests, build, bundle check (238.8 KiB / 242.2 KiB JS gzip) and Redocly lint. The final code head `627f520` passed all 11 required contexts in run [53014618243](https://github.com/Mohamed-Kilany/SPM/actions/runs/53014618243): `Go: fmt, vet, test, build` in 2m37s, `UI: typecheck, test, build` in 40s, `Integration: real dependencies` in 3m58s, `E2E: Playwright and axe` in 8m6s and `Images: docker build` in 2m9s, with CodeQL run [53014618217](https://github.com/Mohamed-Kilany/SPM/actions/runs/53014618217), dependency review, Compose and pytest green. The integration gate exposed two SSE reconnect assertions that substring-matched cumulative `/tickets` snapshot patches instead of decoding them; both were fixed in `627f520`. Merged as PR #108 | Maintainer |
 
 > **Maintenance rule:** when a task moves to `DONE`, update its card status, the totals in
 > C.1, and (if a P0) mark it closed in C.3 in the same PR. `TASKS.md` is reviewed at every

@@ -71,6 +71,7 @@ type Registry struct {
 
 	deliveryPromotions *prometheus.CounterVec
 	deliveryRollbacks  *prometheus.CounterVec
+	outboxEvents       *prometheus.CounterVec
 
 	auditWrites            *prometheus.CounterVec
 	auditWriteDuration     prometheus.Histogram
@@ -223,6 +224,10 @@ func New(info BuildInfo) *Registry {
 			Name: "spm_delivery_rollbacks_total",
 			Help: "Delivery rollback events by bounded event name.",
 		}, []string{"event"}),
+		outboxEvents: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "spm_event_outbox_events_total",
+			Help: "Transactional outbox lifecycle events by bounded kind and result.",
+		}, []string{"kind", "result"}),
 		auditWrites: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "spm_audit_writes_total",
 			Help: "Audit log writes by outcome.",
@@ -302,6 +307,7 @@ func New(info BuildInfo) *Registry {
 		metrics.webhookDeliveryLatency,
 		metrics.deliveryPromotions,
 		metrics.deliveryRollbacks,
+		metrics.outboxEvents,
 		metrics.auditWrites,
 		metrics.auditWriteDuration,
 		metrics.auditChainValid,
@@ -572,6 +578,43 @@ func (r *Registry) ObserveDeliveryRollback(event string) {
 		event = "other"
 	}
 	r.deliveryRollbacks.WithLabelValues(event).Inc()
+}
+
+// ObserveOutboxEvent records one outbox lifecycle outcome. Both labels are
+// bounded enumerations; unknown values collapse to "other".
+func (r *Registry) ObserveOutboxEvent(kind, result string) {
+	if r == nil {
+		return
+	}
+	switch kind {
+	case "event", "sse_update":
+	default:
+		kind = "other"
+	}
+	switch result {
+	case "enqueued", "published", "retry", "dead", "unavailable", "retried":
+	default:
+		result = "other"
+	}
+	r.outboxEvents.WithLabelValues(kind, result).Inc()
+}
+
+// RegisterEventOutbox exposes current outbox queue depth. Callbacks run on
+// every scrape; errors are reported as zero by the caller.
+func (r *Registry) RegisterEventOutbox(pending, dead func() int64) {
+	if r == nil || pending == nil || dead == nil {
+		return
+	}
+	r.gatherer.MustRegister(
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: "spm_event_outbox_pending",
+			Help: "Outbox rows waiting to be published or retried.",
+		}, func() float64 { return float64(pending()) }),
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: "spm_event_outbox_dead",
+			Help: "Outbox dead-letter rows requiring an operator retry.",
+		}, func() float64 { return float64(dead()) }),
+	)
 }
 
 // ObserveAuditWrite records one audit persistence attempt.

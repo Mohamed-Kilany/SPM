@@ -376,6 +376,56 @@ clamp_min(sum(rate(spm_delivery_promotions_total{event=~"completed|failed"}[1h])
 sum(rate(spm_delivery_rollbacks_total{event="failed"}[15m])) > 0
 ```
 
+### Event outbox and SSE durability
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `spm_event_outbox_events_total` | counter | `kind` (`event`, `sse_update`, `other`), `result` (`enqueued`, `published`, `retry`, `dead`, `unavailable`, `retried`, `other`) | Transactional outbox lifecycle outcomes |
+| `spm_event_outbox_pending` | gauge | - | Pending outbox rows waiting for delivery or retry backoff |
+| `spm_event_outbox_dead` | gauge | - | Dead-lettered outbox rows requiring an operator retry |
+
+`result="unavailable"` means the relay observed NATS disconnected and left the
+row pending without consuming an attempt; a sustained value or a rising
+`spm_event_outbox_pending` indicates a NATS outage, not data loss. `retry`
+counts transient publish failures; `dead` counts permanent failures (including
+optimistic-concurrency sequence conflicts) or a row that reached
+`max_attempts` (default 10, exponential backoff capped at 5 minutes).
+`result="retried"` is recorded by the audited operator retry endpoint.
+
+```promql
+# Dead letters needing an operator action
+spm_event_outbox_dead > 0
+
+# Backlog growing while NATS is unavailable
+spm_event_outbox_pending > 25
+sum(rate(spm_event_outbox_events_total{result="unavailable"}[5m])) > 0
+
+# Outbox failures
+sum by (kind) (rate(spm_event_outbox_events_total{result=~"retry|dead"}[15m])) > 0
+```
+
+Operators inspect and retry dead letters with a global `admin` token:
+
+```bash
+GET  /api/v1/admin/event-outbox?status=dead&kind=event&limit=50
+POST /api/v1/admin/event-outbox/{outboxId}/retry
+```
+
+The list omits `payload` bytes and exposes `payload_size` plus safe metadata
+(`kind`, `event_type`, `subject`, `status`, `attempts`, `max_attempts`,
+`last_error`, timestamps, `result_sequence`). Only `dead` rows can be retried;
+other states return `409 NOT_RETRYABLE`. A successful retry resets the row to
+`pending` with a fresh attempt budget, wakes the relay immediately and records
+an `event_outbox.retry` audit entry (see [`AUDIT.md`](AUDIT.md)). Investigate
+the provider/DB cause before retrying; a permanent conflict will dead-letter
+again because the row's headers are unchanged.
+
+SSE updates also live in `sse_updates` (written in the worker transaction) and
+record only the bounded metrics above. `spm_sse_connections_active` remains the
+live stream gauge; a reconnect replays ordered patches from `sse_updates` after
+`Last-Event-ID`, deduplicates by sequence and emits `event: resync` when the
+cursor is ahead of the durable event log or older than the stored coverage.
+
 ### Runtime
 
 The registry also exports the standard Go collector (`go_*`) and process
@@ -464,8 +514,9 @@ The required gate proves:
   reconciliation collectors record bounded labels; `TestPullRequestReviewMetrics`
   covers the review counter and latency histogram, `TestCodeSearchMetrics`
   covers code-search query/index counters, latencies and unknown-label
-  collapsing, and `TestDeliveryGovernanceMetrics` covers promotion/rollback
-  event bounds and unknown-label collapsing.
+  collapsing, `TestDeliveryGovernanceMetrics` covers promotion/rollback event
+  bounds and unknown-label collapsing, and `TestEventOutboxMetrics` covers the
+  outbox counter labels plus pending/dead gauges.
 - The backup collector reports a missing status file as
   `spm_backup_status_present 0` and a valid file as `1` with the expected
   timestamps and counters.

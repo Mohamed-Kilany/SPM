@@ -120,31 +120,29 @@ Full local gates: `powershell -File scripts/verify.ps1` (Docker-based),
 
 ## Current maintenance state (update this section per task)
 
-**Snapshot:** 2026-12-26.
+**Snapshot:** 2026-12-31.
 
-- `master` contains DEL-01 (`630cd9d`), DEL-02 (PR #87, code head `08e32c2`),
-  COD-01 (PR #93, code head `513d36a`), COD-02 (PR #95, code head `a14f37c`),
-  COD-03 (PR #96, code head `114aa5f`), GOV-03 (PR #97, code head `b8cd13e`),
-  COD-07 (PR #98, code head `167f64a`), COD-04 (PR #99, code head `45d8bcd`)
-  and DEL-03 (PR #100, code head `4fd7648`, all 11 required contexts green in
-  run 52004487662). All are DONE in `TASKS.md`; Phase 5 is 9 done / 3 todo,
-  Phase 1 is 6 done / 6 todo and the overall plan is 41 done / 87 todo. Open
-  Dependabot alerts: **0**; re-check after dependency changes. Run `git log -1`
-  for the exact current head.
-- Next ready card: **DEL-04** (DORA metrics, SSE and outbox reliability, branch
-  `feature/delivery-dora-outbox`), unblocked by DEL-01..DEL-03. Keep event
-  delivery provider-local with no external telemetry/SaaS, derive metrics from
-  real builds/deployments, make SSE reconnect ordered/deduplicated and preserve
-  NATS outage events through a transactional outbox with DLQ retry.
-- Blocked/deferred: `COD-05` needs `COD-04` (done) and `TST-05` (still todo);
-  `COD-06` needs `COD-05`; `QAT-01` is at 22.2% Go coverage versus the
-  75%/90% target; `QAT-04/05/06/10` have TODO dependencies. `OPS-01` remains
-  IN PROGRESS pending WAL/PITR, a real restore drill and measured RPO/RTO;
-  `OPS-02`, `OPS-03`, `OPS-11` depend on it.
-- UI gzip budget is very tight after DEL-03 (`238.1 KiB` of `238.3 KiB` JS
-  gzip; ~0.2 KiB headroom), so upcoming view code must stay lazy or compact
-  and pass `npm run bundle:check`.
-- Baseline toolchain is now Go `1.27.5` with `golang.org/x/net` `v0.64.0` and
+- `master` contains dependency PRs #101-#107 (including `pgx v5.14.0` and the
+  UI toolchain bumps) plus DEL-04 (PR #108, final code head `627f520`, all 11
+  required contexts green in run [53014618243](https://github.com/Mohamed-Kilany/SPM/actions/runs/53014618243)).
+  DEL-04 is DONE in `TASKS.md`; Phase 5 is 10 done / 2 todo, Phase 1 is 6 done
+  / 6 todo and the overall plan is 42 done / 86 todo. Open Dependabot alerts:
+  **0**; re-check after dependency changes. Run `git log -1` for the exact
+  current head.
+- Next ready card: **TST-05** (automated result ingestion and coverage, branch
+  `feature/tests-automation-ingest`), unblocked by TST-01 and DEL-01; it is the
+  remaining dependency for `COD-05` and then `COD-06`. Other unblocked P1 cards
+  are `UX-01`, `SRH-01`, `AI-01`, `OBS-02`, `OPS-07`, `OPS-12` and `QAT-01`.
+- Blocked/deferred: `COD-05` needs `TST-05`; `COD-06` needs `COD-05`;
+  `QAT-04/05/06/10` have TODO dependencies. `OPS-01` remains IN PROGRESS
+  pending WAL/PITR, a real restore drill and measured RPO/RTO; `OPS-02`,
+  `OPS-03`, `OPS-11` depend on it. `QAT-01` is still open at 22.2% Go coverage
+  versus the 75%/90% target.
+- UI gzip budget is `248,000 B` (`242.2 KiB`) JS gzip after DEL-04; measured
+  `244,563 B` (`238.8 KiB`, 3.4 KiB headroom) with largest chunk `120,997 B`
+  (`118.2 KiB` / `125,000 B`). Keep upcoming view code lazy or compact and pass
+  `npm run bundle:check`.
+- Baseline toolchain is Go `1.27.5` with `golang.org/x/net` `v0.64.0` and
   `golang.org/x/crypto` `v0.60.0` (security bump in PR #93 for reachable
   GO-2026-7051/7052); all Go builder images use `golang:1.27.5-alpine`.
 - Local environment: Docker/PostgreSQL are not available, so live integration,

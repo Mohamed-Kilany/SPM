@@ -6,6 +6,7 @@ import AppIcon from '../AppIcon.vue'
 import StatusPill from './StatusPill.vue'
 import EmptyState from './EmptyState.vue'
 import DeliveryGovernance from './DeliveryGovernance.vue'
+import DoraMetrics from './DoraMetrics.vue'
 import { useWorkspaceStore } from '../../stores/workspaceStore'
 import { useAuthStore } from '../../stores/authStore'
 import { useToastStore } from '../../stores/toastStore'
@@ -1059,6 +1060,8 @@ async function addException(): Promise<void> {
         </div>
       </article>
     </section>
+
+    <DoraMetrics />
 
     <section
       v-if="reconciliationAlerts.length"

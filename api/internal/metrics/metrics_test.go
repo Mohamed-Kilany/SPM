@@ -332,6 +332,44 @@ func TestDeliveryGovernanceMetrics(t *testing.T) {
 	}
 }
 
+func TestEventOutboxMetrics(t *testing.T) {
+	registry := newTestRegistry()
+	registry.ObserveOutboxEvent("event", "enqueued")
+	registry.ObserveOutboxEvent("sse_update", "published")
+	registry.ObserveOutboxEvent("unbounded-kind", "unbounded-result")
+	registry.RegisterEventOutbox(
+		func() int64 { return 3 },
+		func() int64 { return 2 },
+	)
+
+	counters := family(t, registry, "spm_event_outbox_events_total")
+	if len(counters.GetMetric()) != 3 {
+		t.Fatalf("outbox series = %d, want 3 bounded label pairs", len(counters.GetMetric()))
+	}
+	values := map[string]float64{}
+	for _, metric := range counters.GetMetric() {
+		key := labelValue(metric, "kind") + "/" + labelValue(metric, "result")
+		values[key] = metric.GetCounter().GetValue()
+	}
+	if values["event/enqueued"] != 1 || values["sse_update/published"] != 1 || values["other/other"] != 1 {
+		t.Fatalf("outbox values = %v", values)
+	}
+
+	pending := family(t, registry, "spm_event_outbox_pending")
+	if got := pending.GetMetric()[0].GetGauge().GetValue(); got != 3 {
+		t.Fatalf("pending gauge = %v, want 3", got)
+	}
+	dead := family(t, registry, "spm_event_outbox_dead")
+	if got := dead.GetMetric()[0].GetGauge().GetValue(); got != 2 {
+		t.Fatalf("dead gauge = %v, want 2", got)
+	}
+
+	// Nil receivers stay safe for package-level callers and tests.
+	var nilRegistry *Registry
+	nilRegistry.ObserveOutboxEvent("event", "published")
+	nilRegistry.RegisterEventOutbox(nil, nil)
+}
+
 func TestPullRequestReviewMetrics(t *testing.T) {
 	registry := newTestRegistry()
 	registry.ObservePullRequestReview("approved", "submitted", 90*time.Second)

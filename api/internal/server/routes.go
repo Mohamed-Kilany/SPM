@@ -60,6 +60,7 @@ type Handlers struct {
 	ArgoWebhook      *webhook.ArgoCDHandler
 	GenericWebhook   *webhook.GenericHandler
 	WebhookAdmin     *webhook.WebhookAdmin
+	OutboxAdmin      *events.OutboxAdmin
 	SSEManager       *sse.Manager
 	TicketStore      *auth.TicketStore
 	Sessions         *auth.SessionStore
@@ -163,6 +164,8 @@ func Register(r *gin.Engine, h Handlers) {
 			admin.GET("/audit/verify", h.Audit.Verify)
 			admin.GET("/webhook-deliveries", h.WebhookAdmin.List)
 			admin.POST("/webhook-deliveries/:source/:deliveryId/requeue", h.WebhookAdmin.Requeue)
+			admin.GET("/event-outbox", h.OutboxAdmin.List)
+			admin.POST("/event-outbox/:outboxId/retry", h.OutboxAdmin.Retry)
 		}
 
 		v1.GET("/projects", h.Project.List)
@@ -183,6 +186,7 @@ func Register(r *gin.Engine, h Handlers) {
 		project(http.MethodGet, "/reports", auth.CapProjectRead, h.Workspace.GetReports)
 		project(http.MethodGet, "/reports/export", auth.CapProjectRead, h.Workspace.ExportReport)
 		project(http.MethodGet, "/release-readiness", auth.CapDeliveryRead, h.Workspace.GetReleaseReadiness)
+		project(http.MethodGet, "/dora", auth.CapDeliveryRead, h.Workspace.GetDORAMetrics)
 		project(http.MethodGet, "/ai/search", auth.CapProjectRead, h.Workspace.AISearch)
 		project(http.MethodPost, "/ai/ask", auth.CapProjectRead, h.Workspace.AIAsk)
 		project(http.MethodGet, "/ai/insights", auth.CapProjectRead, h.Workspace.AIInsights)
