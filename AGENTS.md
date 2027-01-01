@@ -138,9 +138,10 @@ Full local gates: `powershell -File scripts/verify.ps1` (Docker-based),
   pending WAL/PITR, a real restore drill and measured RPO/RTO; `OPS-02`,
   `OPS-03`, `OPS-11` depend on it. `QAT-01` is still open at 22.2% Go coverage
   versus the 75%/90% target.
-- UI gzip budget is `248,000 B` (`242.2 KiB`) JS gzip after DEL-04; measured
-  `244,563 B` (`238.8 KiB`, 3.4 KiB headroom) with largest chunk `120,997 B`
-  (`118.2 KiB` / `125,000 B`). Keep upcoming view code lazy or compact and pass
+- UI gzip budget is `310,000 B` (`302.7 KiB`) JS gzip (`20,000 B` CSS, largest
+  chunk `156,250 B`) after the 25% TST-05 reset; measured `247,479 B`
+  (`241.7 KiB`, 61.1 KiB headroom) with largest chunk `123,807 B`
+  (`120.9 KiB` / `152.6 KiB`). Keep upcoming view code lazy or compact and pass
   `npm run bundle:check`.
 - Baseline toolchain is Go `1.27.5` with `golang.org/x/net` `v0.64.0` and
   `golang.org/x/crypto` `v0.60.0` (security bump in PR #93 for reachable
