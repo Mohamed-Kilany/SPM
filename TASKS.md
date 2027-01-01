@@ -3497,19 +3497,64 @@ its loading, empty, error, partial, permission-denied and responsive states exis
   SSE behavior. [`docs/API.md`](docs/API.md) records the 121-operation contract.
 
 #### TST-05 · Automated result ingestion and coverage
-- **Status:** TODO · **Priority:** P2 · **Estimate:** L · **Branch:** `feature/tests-automation-ingest`
+- **Status:** DONE · **Priority:** P2 · **Estimate:** L · **Branch:** `feature/tests-automation-ingest`
 - **Depends on:** TST-01, DEL-01
 - **Scope:** Ingest JUnit XML (and a generic JSON format) from CI, map results to test cases,
   detect flaky tests, and compute requirement/feature coverage. Add a coverage matrix and gap
   register.
 - **Acceptance criteria:**
-  - [ ] JUnit XML import maps by suite/classname/name and reports unmatched tests.
-  - [ ] Duplicate ingestion is idempotent by run ID/commit.
-  - [ ] Flaky detection uses pass/fail history over a configurable window.
-  - [ ] Coverage distinguishes covered, partial, gap and not-applicable.
-  - [ ] The matrix links to the exact evidence.
-- **Tests/evidence:** XML fixture tests, idempotency test, flaky history test, Playwright matrix.
-- **Docs/telemetry:** Ingestion format, coverage formula, flaky metric.
+  - [x] JUnit XML import maps by suite/classname/name and reports unmatched tests.
+  - [x] Duplicate ingestion is idempotent by run ID/commit.
+  - [x] Flaky detection uses pass/fail history over a configurable window.
+  - [x] Coverage distinguishes covered, partial, gap and not-applicable.
+  - [x] The matrix links to the exact evidence.
+- **Tests/evidence:** Migration `035_test_automation_ingest` plus rollback adds
+  `test_runs.import_run_id`/`import_commit`/`import_key` (partial unique import-key index and
+  commit lookup index), `test_results.evidence_url`/`import_metadata`, persisted
+  `test_import_unmatched` rows and `test_coverage_exceptions` with leading FK indexes.
+  `handler_import.go` parses recursive JUnit XML and SPM JSON, resolves identities by explicit
+  case ID, `automation_ref` (explicit/canonical/legacy), canonical `suite/classname/name` and
+  title, auto-creates unmatched cases when `feature_id` is supplied, and returns
+  `unmatched_tests[]`. Idempotency keys are `run:<run_id>` or `commit:<commit>`; per-project
+  advisory locks serialise concurrent replays, the partial unique index and conflict-safe insert
+  enforce uniqueness, and duplicate replay returns the original run, counts and unmatched rows
+  with `duplicate: true` without inserting new rows. `GET /api/v1/projects/{id}/test-coverage`
+  returns the feature matrix, actionable gap register, exact run/result/case evidence deep links,
+  windowed flaky details/history and summary; statuses are `covered`/`partial`/`gap`/
+  `not_applicable`. `PUT`/`DELETE .../test-coverage-exception` records audited exceptions;
+  `settings.flaky_window_runs` (default 10, validated 2-100) and the validated read override
+  drive the shared pass/fail detector used by `metrics.flaky_test_count`. OpenAPI now covers
+  192 operations. `test_automation_test.go` and `testdata/junit-ci.xml` cover nested suites,
+  failure/error/skipped, durations/evidence, identity and URL normalisation, idempotency key
+  selection, coverage statuses/formulas, gap register, flaky history and metrics; real-PostgreSQL
+  `test_automation_ingest_test.go` covers JUnit mapping/unmatched persistence, run-ID,
+  commit-only and cross-replay idempotency with row counts, auto-created cases, coverage
+  evidence/gaps, exception audit/suppression, invalid windows and windowed flaky history. UI
+  client tests cover coverage/exception/import idempotency fields; the traceability matrix, N/A
+  modal, flaky history panel, result deep-link highlight/evidence and import duplicate/unmatched
+  controls are wired in the workspace. Local gates passed: `gofmt` on touched files,
+  `go build ./...`, `go vet ./...`, `go test ./... -count=1`, `go test ./... -race`,
+  integration-suite compilation, `go run ./cmd/openapi -check`, `go run ./cmd/migrate-lint`,
+  Redocly lint, UI `typecheck`, `typecheck:e2e`, `npm test` (148 passed / 20 files), `build`,
+  `bundle:check` (JS 241.7 KiB / 302.7 KiB, CSS 12.6 KiB / 19.5 KiB, largest chunk 120.9 KiB /
+  152.6 KiB after the 25% gzip budget raise from 248,000 to 310,000 bytes) and `git diff --check`.
+  The final code head `b3ba3ba` passed all 11 required contexts in run
+  [53149349703](https://github.com/Mohamed-Kilany/SPM/actions/runs/53149349703): `Go: fmt, vet,
+  test, build` in 2m11s, `UI: typecheck, test, build` in 36s, `Integration: real dependencies` in
+  4m17s, `E2E: Playwright and axe` in 7m49s and `Images: docker build` in 1m43s, with CodeQL run
+  [53149349707](https://github.com/Mohamed-Kilany/SPM/actions/runs/53149349707), dependency
+  review, Compose and pytest green. The first E2E run failed because the traceability assertion
+  expected no flaky tests even though the manual failed result and imported passing result made
+  the case flaky; `b3ba3ba` asserts the flaky panel and pass/fail history instead. Merged as
+  PR #109.
+- **Docs/telemetry:** [`docs/TEST-MANAGEMENT.md`](docs/TEST-MANAGEMENT.md) documents the JSON and
+  JUnit ingestion formats, identity matching, unmatched persistence, run-ID/commit idempotency,
+  coverage formula/statuses, exception workflow, exact evidence links and windowed flaky metric;
+  [`docs/API.md`](docs/API.md) records the 192-operation contract;
+  [`docs/DATA-MODEL.md`](docs/DATA-MODEL.md) records migration `035`;
+  [`docs/OBSERVABILITY.md`](docs/OBSERVABILITY.md) records the flaky window metric; and
+  [`docs/BOARD-PERFORMANCE.md`](docs/BOARD-PERFORMANCE.md) records the 25% gzip budget reset and
+  measured headroom. `docs/openapi.yaml` is regenerated.
 
 ### Phase 5 — Code workspace and automated delivery
 
@@ -5898,13 +5943,13 @@ labels must exist in the repository.
 | 1 - Identity, authorization, audit | `GOV` | 12 | 6 | 0 | 6 |
 | 2 — Design system and shell | `UX` | 16 | 0 | 0 | 16 |
 | 3 — Screen redesigns | `UI` | 16 | 0 | 0 | 16 |
-| 4 - Planning, board, test depth | `PLN`, `BRD`, `TST` | 13 | 11 | 0 | 2 |
+| 4 - Planning, board, test depth | `PLN`, `BRD`, `TST` | 13 | 12 | 0 | 1 |
 | 5 — Code and delivery | `COD`, `DEL` | 12 | 10 | 0 | 2 |
 | 6 — Search and analytics | `SRH`, `ANL` | 11 | 0 | 0 | 11 |
 | 7 — AI | `AI` | 9 | 0 | 0 | 9 |
 | 8 - Observability and operations | `OBS`, `OPS` | 20 | 3 | 0 | 17 |
 | 9 - Quality and certification | `QAT` | 10 | 4 | 0 | 6 |
-| **Total** | - | **128** | **42** | **0** | **86** |
+| **Total** | - | **128** | **43** | **0** | **85** |
 
 ### C.2 Card index by phase
 
@@ -5984,6 +6029,7 @@ labels must exist in the repository.
 
 | 2026-12-26 | Closed DEL-03: added governed promotions, environment approval policies, real-identity approvals with self-approval blocked, freeze windows with audited exceptions, and governed rollback records via migration `033_delivery_promotion_rollback` plus rollback. Promotions snapshot version diff and policy checks; approvals/rejections use real identities and roles; freeze exceptions cover exact active window IDs; execution re-evaluates policy and leaves deployments to Argo CD; rollback requires `delivery.rollback`, records impact and settles from Argo CD observations alongside promotions. Added eight capability-gated routes (186 operations), `delivery_policy_test.go`, real-PostgreSQL integration coverage, workspace snapshot/UI governance actions, `DeliveryGovernance.test.ts`, linked-SDLC Playwright/axe flow using the deterministic `argo-stub`, `spm_delivery_promotions_total`/`spm_delivery_rollbacks_total` bounded counters with `TestDeliveryGovernanceMetrics`, and updated delivery/AUTHZ/audit/data-model/observability/API/architecture/release/testing docs. Local gates passed: `gofmt`, `go build`, `go vet`, `go test ./... -count=1`, integration compile, OpenAPI drift, migrate-lint, UI typecheck/typecheck:e2e, 141 unit tests, build and bundle check (238.1 KiB / 238.3 KiB JS gzip). The final code head `4fd7648` passed all 11 required contexts in run [52004487662](https://github.com/Mohamed-Kilany/SPM/actions/runs/52004487662): `Go: fmt, vet, test, build` in 2m25s, `UI: typecheck, test, build` in 28s, `Integration: real dependencies` in 3m48s, `E2E: Playwright and axe` in 8m6s and `Images: docker build` in 1m38s, with CodeQL run [52004487659](https://github.com/Mohamed-Kilany/SPM/actions/runs/52004487659), dependency review, Compose and pytest green. The gate exposed terminal settlement outcomes reporting the raw Argo status instead of the terminal status, self-approval on a frozen-blocked promotion returning the freeze conflict instead of `403`, and an integration assertion expecting `failed` instead of the observed `degraded` deployment projection; all were fixed before the green run. Merged as PR #100 | Maintainer |
 | 2026-12-31 | Closed DEL-04: added DORA metrics, durable ordered SSE replay and a transactional outbox with DLQ retry via migration `034_delivery_dora_outbox` plus rollback (`event_outbox`, `sse_updates`). `GET /api/v1/projects/{id}/dora?days=30` computes deployment frequency, lead time, change failure rate and MTTR over a rolling UTC window from terminal production deployments, returns per-deployment evidence and requires `delivery.read`; `docs/DORA.md` defines the formulas and the delivery room adds the DORA dashboard. The worker writes snapshots, SSE updates and outbox rows in one transaction; an advisory-locked ordered relay publishes JetStream events with `Nats-Msg-Id` and core NATS SSE updates with capped retry backoff, preserves attempts during NATS outages and dead-letters permanent conflicts or exhaustion for audited payload-free operator list/retry. SSE reconnect replays ordered `sse_updates` after `Last-Event-ID`, deduplicates buffered live frames and emits `resync` for ahead/out-of-range cursors; the hub and UI drop stale sequence IDs. Added migration/schema/lint guards, OpenAPI 3.1 null types (189 operations), `dora_test.go`, outbox/SSE unit tests, real-PostgreSQL DORA/outbox/DLQ/SSE integration tests, `DoraMetrics.test.ts`, bounded outbox metrics and docs. Local gates passed: `gofmt`, `go build ./...`, `go vet ./...`, `go test ./... -count=1`, `go test ./... -race`, integration-suite compilation, OpenAPI drift, migrate-lint, UI typecheck/typecheck:e2e, 146 unit tests, build, bundle check (238.8 KiB / 242.2 KiB JS gzip) and Redocly lint. The final code head `627f520` passed all 11 required contexts in run [53014618243](https://github.com/Mohamed-Kilany/SPM/actions/runs/53014618243): `Go: fmt, vet, test, build` in 2m37s, `UI: typecheck, test, build` in 40s, `Integration: real dependencies` in 3m58s, `E2E: Playwright and axe` in 8m6s and `Images: docker build` in 2m9s, with CodeQL run [53014618217](https://github.com/Mohamed-Kilany/SPM/actions/runs/53014618217), dependency review, Compose and pytest green. The integration gate exposed two SSE reconnect assertions that substring-matched cumulative `/tickets` snapshot patches instead of decoding them; both were fixed in `627f520`. Merged as PR #108 | Maintainer |
+| 2027-01-01 | Closed TST-05: added JUnit XML and SPM JSON result ingestion via `POST /api/v1/projects/{id}/test-runs/import` with identity resolution (explicit case ID, explicit/canonical/legacy `automation_ref`, canonical `suite/classname/name`, title), feature-scoped auto-creation or persisted unmatched rows and `unmatched_tests[]`, evidence URL/import metadata capture, and run-ID/commit idempotency backed by `run:<run_id>`/`commit:<commit>` keys, advisory locks, a partial unique index and duplicate replay reporting. Added migration `035_test_automation_ingest` plus rollback (`import_run_id`/`import_commit`/`import_key`, `evidence_url`/`import_metadata`, `test_import_unmatched`, `test_coverage_exceptions`), `GET /api/v1/projects/{id}/test-coverage` with covered/partial/gap/not-applicable statuses, gap register, exact run/result/case evidence links and windowed flaky history, audited coverage exception PUT/DELETE, and configurable `settings.flaky_window_runs` (2-100, default 10) shared with `metrics.flaky_test_count`. The traceability matrix, test lab and report import dialog gained coverage/evidence deep links, N/A exceptions, flaky history, result evidence/import metadata and duplicate/unmatched details; OpenAPI covers 192 operations. Added XML fixture/unit tests, real-PostgreSQL ingestion/idempotency/coverage/exception/flaky integration tests, UI client tests and linked-SDLC Playwright assertions, and updated TEST-MANAGEMENT/API/DATA-MODEL/OBSERVABILITY docs. The UI gzip budgets were raised 25% (JS 248,000 to 310,000 B, CSS 16,000 to 20,000 B, largest chunk 125,000 to 156,250 B) with BOARD-PERFORMANCE updated. Local gates passed: `gofmt`, `go build ./...`, `go vet ./...`, `go test ./... -count=1`, `go test ./... -race`, integration-suite compilation, OpenAPI drift, migrate-lint, Redocly lint, UI typecheck/typecheck:e2e, 148 unit tests / 20 files, build, bundle check (241.7 KiB / 302.7 KiB JS gzip) and `git diff --check`. The final code head `b3ba3ba` passed all 11 required contexts in run [53149349703](https://github.com/Mohamed-Kilany/SPM/actions/runs/53149349703): `Go: fmt, vet, test, build` in 2m11s, `UI: typecheck, test, build` in 36s, `Integration: real dependencies` in 4m17s, `E2E: Playwright and axe` in 7m49s and `Images: docker build` in 1m43s, with CodeQL run [53149349707](https://github.com/Mohamed-Kilany/SPM/actions/runs/53149349707), dependency review, Compose and pytest green. The first E2E run failed because the traceability assertion expected no flaky tests even though the manual failed result and imported passing result made the case flaky; `b3ba3ba` asserts the flaky panel and pass/fail history instead. Merged as PR #109 | Maintainer |
 
 > **Maintenance rule:** when a task moves to `DONE`, update its card status, the totals in
 > C.1, and (if a P0) mark it closed in C.3 in the same PR. `TASKS.md` is reviewed at every
