@@ -219,6 +219,27 @@ unavailable without consuming attempts; permanent failures (including an
 optimistic-concurrency sequence conflict) and rows that exhaust
 `max_attempts` become `dead` for the audited operator retry endpoint.
 
+Migration `035_test_automation_ingest` adds automated result ingestion and
+coverage tracking:
+
+- `test_runs.import_run_id` (255 chars), `import_commit` (64 chars) and
+  `import_key` (300 chars). `import_key` stores `run:<run_id>` or
+  `commit:<commit>`; `test_runs_import_key_unique_idx` is a partial unique index
+  on `(project_id, import_key) WHERE import_key <> ''`, and
+  `test_runs_import_commit_idx` serves commit idempotency lookups.
+- `test_results.evidence_url` (2048 chars) and `import_metadata` (JSONB object)
+  capture provider evidence and import identity/matching details; existing rows
+  default to empty values.
+- `test_import_unmatched`: one row per unmatched imported result with
+  `project_id`, `test_run_id`, `suite`, `classname`, `name`, `automation_ref`,
+  `identity`, `status`, `reason`, JSONB `metadata` and timestamps. Both foreign
+  keys cascade on project/run deletion and have leading indexes.
+- `test_coverage_exceptions`: at most one exception per feature
+  (`UNIQUE (feature_id)`), with required 3-500 character `reason`,
+  nullable `created_by` user reference, `created_at` and `updated_at`. Project,
+  feature and creator foreign keys have leading indexes and cascade where
+  appropriate.
+
 Migration `032_review_workflow` adds `pull_requests.requested_reviewer_teams`
 (JSONB array, default `[]`), `pr_review_comments.suggestion` (plain text,
 default `''`) and the reviewer-assignment model: `review_teams` (project name,
@@ -368,6 +389,12 @@ migration.
   NOT NULL`; SSE updates use `sse:<project>:<sequence>`, so retrying an insert
   cannot duplicate an outbox delivery while rows without a dedupe key are
   unconstrained.
+- `test_runs` has a partial unique index on `(project_id, import_key)
+  WHERE import_key <> ''`; the import key is `run:<run_id>` or `commit:<commit>`
+  (migration `035`), so duplicate CI ingestion is idempotent while non-imported
+  runs remain unconstrained.
+- `test_coverage_exceptions` is unique on `feature_id`, so a feature has at most
+  one not-applicable reason.
 - `sse_updates` is unique on `(project_id, sequence_id)`, so the replay log has
   one ordered patch per project sequence.
 - `schema_migrations.version` is unique; a migration can never be applied twice.
@@ -416,7 +443,9 @@ The merge policy is stored at `settings.merge_policy`:
 ```
 
 `required_approvals` is validated to 0-20 and defaults to 1;
-`allow_self_approval` and `require_codeowners` default to false. The API
+`allow_self_approval` and `require_codeowners` default to false. Test automation
+also stores `settings.flaky_window_runs` (default 10, validated 2-100), the
+number of recent pass/fail executions inspected by the flaky detector. The API
 evaluates this policy against first-class review rows, CODEOWNERS requirements
 and check evidence; see [`CODE-REVIEW.md`](CODE-REVIEW.md).
 

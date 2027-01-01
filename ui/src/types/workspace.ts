@@ -42,6 +42,7 @@ export interface ProjectSettings {
   auto_deploy_on_build: boolean
   auto_deploy_environment: string
   require_health_check: boolean
+  flaky_window_runs: number
 }
 
 export interface WorkspaceProject {
@@ -605,6 +606,8 @@ export interface TestResult {
   executed_by: string | null
   duration_ms: number | null
   actual_result: string
+  evidence_url: string
+  import_metadata: Record<string, unknown>
   bug_work_item_id: string | null
   started_at: string | null
   completed_at: string | null
@@ -631,6 +634,8 @@ export interface TestRun {
   completed_at: string | null
   import_source: string
   import_ref: string
+  import_run_id: string
+  import_commit: string
   metadata: Record<string, unknown>
   created_at: string
   updated_at: string
@@ -1688,4 +1693,114 @@ export interface TraceabilityFeature {
 export interface TraceabilityResponse {
   features: TraceabilityFeature[]
   gaps: string[]
+}
+
+export interface TestImportUnmatched {
+  suite: string
+  classname: string
+  name: string
+  automation_ref: string
+  identity: string
+  status: string
+  reason: string
+}
+
+export interface TestImportResult {
+  id: string
+  duplicate: boolean
+  total: number
+  matched: number
+  created: number
+  unmatched: number
+  run_status: string
+  unmatched_tests: TestImportUnmatched[]
+}
+
+export interface TestCoverageException {
+  id: string
+  project_id: string
+  feature_id: string
+  reason: string
+  created_by: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface TestCoverageEvidence {
+  test_case_id: string
+  test_case_title: string
+  automation_ref: string
+  test_run_id: string | null
+  test_run_name: string
+  test_result_id: string | null
+  status: string
+  completed_at: string | null
+  evidence_url: string
+  internal_url: string
+}
+
+export interface TestCoverageFeature {
+  feature_id: string
+  feature_title: string
+  epic_id: string
+  prd_id: string | null
+  status: 'covered' | 'partial' | 'gap' | 'not_applicable' | string
+  reason: string
+  total_cases: number
+  passed_cases: number
+  failed_cases: number
+  not_run_cases: number
+  evidence: TestCoverageEvidence[]
+  exception: TestCoverageException | null
+}
+
+export interface TestCoverageGap {
+  feature_id: string
+  feature_title: string
+  test_case_id: string | null
+  test_case_title: string
+  status: string
+  reason: string
+  test_run_id: string | null
+  test_result_id: string | null
+  evidence_url: string
+  internal_url: string
+}
+
+export interface FlakyHistoryEntry {
+  test_run_id: string
+  test_result_id: string
+  test_run_name: string
+  status: string
+  completed_at: string | null
+  evidence_url: string
+  internal_url: string
+}
+
+export interface FlakyTestDetail {
+  test_case_id: string
+  test_case_title: string
+  feature_id: string | null
+  window_runs: number
+  sample_size: number
+  passed: number
+  failed: number
+  history: FlakyHistoryEntry[]
+}
+
+export interface TestCoverageSummary {
+  total: number
+  covered: number
+  partial: number
+  gap: number
+  not_applicable: number
+}
+
+export interface TestCoverageResponse {
+  generated_at: string
+  flaky_window_runs: number
+  summary: TestCoverageSummary
+  features: TestCoverageFeature[]
+  gaps: TestCoverageGap[]
+  flaky_tests: FlakyTestDetail[]
 }

@@ -193,6 +193,21 @@ Alert on a sustained drop in the `passed` share, or on any increase in
 and the outcome mapping are in
 [`docs/TEST-MANAGEMENT.md`](TEST-MANAGEMENT.md#finishing-and-pass-rate).
 
+### Automated ingestion and flaky metric
+
+The workspace snapshot and report export expose `metrics.flaky_test_count`, the
+number of test cases that have both `passed` and `failed` results among their
+most recent `settings.flaky_window_runs` pass/fail executions (default 10,
+2-100). `blocked`, `skipped` and `not_run` results are ignored. The same
+windowed detector drives `flaky_tests[]` in `GET /api/v1/projects/{id}/test-coverage`
+(overridable for one read with `flaky_window_runs`); each entry carries the
+exact run/result evidence history used to classify the case. Automated imports
+record `test.import.completed` audit actions with duplicate/run/commit summary
+fields, and coverage exception changes record `test.coverage_exception.set` and
+`test.coverage_exception.remove`. Ingestion idempotency and the coverage formula
+are defined in
+[`docs/TEST-MANAGEMENT.md`](TEST-MANAGEMENT.md#automated-result-ingestion).
+
 ### Code review
 
 | Metric | Type | Labels | Meaning |

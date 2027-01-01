@@ -46,6 +46,13 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 	if req.MergePolicy.RequireApprovedReview && req.MergePolicy.RequiredApprovals < 1 {
 		req.MergePolicy.RequiredApprovals = 1
 	}
+	if req.FlakyWindowRuns == 0 {
+		req.FlakyWindowRuns = DefaultProjectSettings().FlakyWindowRuns
+	}
+	if req.FlakyWindowRuns < 2 || req.FlakyWindowRuns > 100 {
+		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", "Flaky detection window must be between 2 and 100 runs")
+		return
+	}
 	if err := validateBoardSettings(&req.Board); err != nil {
 		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
 		return
@@ -77,6 +84,7 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 			"require_codeowners":       req.MergePolicy.RequireCodeOwners,
 			"wip_limits":               len(req.Board.WIPLimits),
 			"wip_hard_block":           req.Board.WIPHardBlock,
+			"flaky_window_runs":        req.FlakyWindowRuns,
 		})
 	h.recordAudit(c, projectID, audit.Entry{
 		Action: "project.settings.update", TargetType: "project", TargetID: projectID.String(),

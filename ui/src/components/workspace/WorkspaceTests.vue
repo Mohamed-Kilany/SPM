@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import BaseModal from '../BaseModal.vue'
 import AppIcon from '../AppIcon.vue'
@@ -86,6 +86,7 @@ const runError = ref('')
 
 const detailOpen = ref(false)
 const selectedRunId = ref<string | null>(null)
+const activeResultId = ref<string | null>(null)
 const runnerOpen = ref(false)
 const runnerRunId = ref<string | null>(null)
 const resultNotes = reactive<Record<string, string>>({})
@@ -1142,12 +1143,50 @@ function onRunnerFinished(outcome: string): void {
   toast.success(`Run finished with outcome ${outcome}.`, 'Test runner')
 }
 
+function importMetaText(result: TestResult): string {
+  const meta = result.import_metadata ?? {}
+  const parts: string[] = []
+  const source = typeof meta.source === 'string' ? meta.source : ''
+  if (source) parts.push(`Imported from ${source}`)
+  const matchedBy = typeof meta.matched_by === 'string' ? meta.matched_by : ''
+  if (matchedBy) parts.push(`matched by ${matchedBy}`)
+  const runId = typeof meta.run_id === 'string' ? meta.run_id : ''
+  if (runId) parts.push(`CI run ${runId}`)
+  return parts.join(' · ')
+}
+
+function scrollToResult(resultId: string): void {
+  void nextTick(() => {
+    const target = document.getElementById(`test-result-${resultId}`)
+    if (target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    }
+  })
+}
+
 function applyDeepLink(): void {
   const runId = String(route.query.run ?? '')
+  const resultId = String(route.query.result ?? '')
   if (runId && store.testRuns.some((run) => run.id === runId)) {
-    if (String(route.query.focus ?? '') === '1') openRunner(runId)
-    else openRun(runId)
+    if (String(route.query.focus ?? '') === '1') {
+      activeResultId.value = null
+      openRunner(runId)
+    } else {
+      openRun(runId)
+      activeResultId.value = resultId || null
+      if (resultId) scrollToResult(resultId)
+    }
     return
+  }
+  activeResultId.value = null
+  if (resultId) {
+    const runWithResult = store.testRuns.find((run) => (run.results ?? []).some((result) => result.id === resultId))
+    if (runWithResult) {
+      openRun(runWithResult.id)
+      activeResultId.value = resultId
+      scrollToResult(resultId)
+      return
+    }
   }
   const caseId = String(route.query.case ?? '')
   if (caseId) {
@@ -2455,7 +2494,15 @@ function bulkResultCaseTitle(resultId: string): string {
           </button>
         </div>
 
-        <div v-for="result in selectedRun.results ?? []" :key="result.id" data-testid="test-result" class="rounded-xl border border-slate-200">
+        <div
+          v-for="result in selectedRun.results ?? []"
+          :id="`test-result-${result.id}`"
+          :key="result.id"
+          data-testid="test-result"
+          :data-active-result="activeResultId === result.id ? 'true' : undefined"
+          class="rounded-xl border"
+          :class="activeResultId === result.id ? 'border-indigo-400 ring-2 ring-indigo-200' : 'border-slate-200'"
+        >
           <div class="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 px-4 py-3">
             <div class="min-w-0">
               <p class="text-sm font-semibold text-slate-800">{{ caseTitle(result.test_case_id) }}</p>
@@ -2478,6 +2525,23 @@ function bulkResultCaseTitle(resultId: string): string {
           </div>
 
           <div class="space-y-3 px-4 py-3">
+            <p v-if="result.actual_result && !canTest" class="text-xs text-slate-700">{{ result.actual_result }}</p>
+            <div
+              v-if="result.evidence_url || importMetaText(result)"
+              data-testid="result-evidence"
+              class="flex flex-wrap items-center gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-[10px] text-slate-600"
+            >
+              <a
+                v-if="result.evidence_url"
+                :href="result.evidence_url"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="font-semibold text-indigo-600 underline decoration-dotted hover:text-indigo-700"
+              >
+                Result evidence
+              </a>
+              <span v-if="importMetaText(result)">{{ importMetaText(result) }}</span>
+            </div>
             <div v-if="canTest" class="flex flex-wrap gap-1.5">
               <button
                 v-for="status in ['passed', 'failed', 'blocked', 'skipped']"

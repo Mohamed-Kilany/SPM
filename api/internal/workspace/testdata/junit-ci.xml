@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites run_id="ci-1001" commit="abc123def456">
+  <testsuite name="api" tests="4">
+    <testsuite name="auth" tests="3">
+      <testcase classname="TestLogin" name="TestLogin" time="0.25" evidence_url="https://ci.example.test/runs/ci-1001/TestLogin.png" />
+      <testcase classname="TestLogout" name="TestLogout" time="0.1">
+        <failure message="logout timed out">expected 204, got 500</failure>
+      </testcase>
+      <testcase classname="TestProfile" name="TestProfile" time="0.05">
+        <error message="connection reset">database unavailable</error>
+      </testcase>
+    </testsuite>
+    <testsuite name="health">
+      <testcase classname="TestHealth" name="TestHealth" time="0.02">
+        <skipped message="no staging deployment" />
+      </testcase>
+    </testsuite>
+  </testsuite>
+</testsuites>

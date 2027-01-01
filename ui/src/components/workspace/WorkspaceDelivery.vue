@@ -369,6 +369,7 @@ const settingsForm = reactive<ProjectSettings>({
   auto_deploy_on_build: false,
   auto_deploy_environment: 'staging',
   require_health_check: false,
+  flaky_window_runs: 10,
 })
 
 function openSettings(): void {
@@ -390,6 +391,7 @@ function openSettings(): void {
       auto_deploy_on_build: settings.auto_deploy_on_build,
       auto_deploy_environment: settings.auto_deploy_environment || 'staging',
       require_health_check: settings.require_health_check,
+      flaky_window_runs: settings.flaky_window_runs || 10,
     })
   }
   settingsError.value = ''
@@ -2022,6 +2024,22 @@ async function addException(): Promise<void> {
               <span class="text-slate-500">Distinct non-author approvals on the current head.</span>
             </label>
           </div>
+        </div>
+        <div class="rounded-xl border border-slate-200 p-4">
+          <p class="text-sm font-semibold text-slate-800">Test automation</p>
+          <label class="mt-3 flex flex-wrap items-center gap-3 text-xs text-slate-600">
+            <span class="font-semibold text-slate-800">Flaky detection window</span>
+            <input
+              v-model.number="settingsForm.flaky_window_runs"
+              type="number"
+              min="2"
+              max="100"
+              class="field-input w-20 py-1 text-xs"
+              aria-label="Flaky detection window in runs"
+              data-testid="flaky-window-runs"
+            />
+            <span class="text-slate-500">Recent pass/fail executions inspected before a case is flagged flaky (2-100).</span>
+          </label>
         </div>
         <p v-if="settingsError" class="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">{{ settingsError }}</p>
       </div>

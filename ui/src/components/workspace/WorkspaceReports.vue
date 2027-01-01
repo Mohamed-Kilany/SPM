@@ -13,7 +13,7 @@ import { useToastStore } from '../../stores/toastStore'
 import { api, isRevisionConflict, revisionConflictMessage } from '../../api/client'
 import { dateInputValue, statusLabel } from '../../lib/workspace'
 import { formatDateTime } from '../../lib/format'
-import type { ProjectReport, ReleaseReadiness, Sprint, SprintClosePreview, SprintMetrics, WorkItem } from '../../types/workspace'
+import type { ProjectReport, ReleaseReadiness, Sprint, SprintClosePreview, SprintMetrics, TestImportResult, WorkItem } from '../../types/workspace'
 
 const store = useWorkspaceStore()
 const auth = useAuthStore()
@@ -330,6 +330,9 @@ const importFeature = ref('')
 const importFileName = ref('')
 const importFileContent = ref('')
 const importSummary = ref('')
+const importRunId = ref('')
+const importCommit = ref('')
+const importResult = ref<TestImportResult | null>(null)
 
 function openImport(): void {
   if (!canTest.value) return
@@ -338,6 +341,9 @@ function openImport(): void {
   importFileName.value = ''
   importFileContent.value = ''
   importSummary.value = ''
+  importRunId.value = ''
+  importCommit.value = ''
+  importResult.value = null
   importError.value = ''
   importModal.value = true
 }
@@ -364,6 +370,7 @@ async function submitImport(): Promise<void> {
   }
   importBusy.value = true
   importError.value = ''
+  importResult.value = null
   try {
     const result = await api.importTestRun(
       store.projectId,
@@ -371,9 +378,17 @@ async function submitImport(): Promise<void> {
       importFormat.value,
       importEnvironment.value,
       importFeature.value,
+      importRunId.value,
+      importCommit.value,
     )
+    importResult.value = result
     importSummary.value = `${result.total} result(s): ${result.matched} matched, ${result.created} created, ${result.unmatched} unmatched.`
-    toast.success('Test results imported into a linked run.', 'Test lab')
+    toast.success(
+      result.duplicate
+        ? 'Duplicate import detected; the existing run was returned.'
+        : 'Test results imported into a linked run.',
+      'Test lab',
+    )
     await store.refresh()
     await loadReport()
   } catch (error) {
@@ -1014,6 +1029,16 @@ const burnPoints = computed(() => {
             </select>
           </div>
         </div>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label class="field-label" for="import-run-id">CI run ID</label>
+            <input id="import-run-id" v-model="importRunId" class="field-input" placeholder="gitea-run-4821" />
+          </div>
+          <div>
+            <label class="field-label" for="import-commit">Commit SHA</label>
+            <input id="import-commit" v-model="importCommit" class="field-input" placeholder="4f2c9ab" />
+          </div>
+        </div>
         <div>
           <label class="field-label" for="import-file">Result file</label>
           <input id="import-file" type="file" accept=".xml,.json,application/xml,application/json" class="field-input py-2" @change="chooseImportFile" />
@@ -1024,6 +1049,32 @@ const burnPoints = computed(() => {
           <label class="flex items-center gap-2"><input v-model="importFormat" type="radio" value="json" /> SPM JSON</label>
         </div>
         <p v-if="importSummary" class="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{{ importSummary }}</p>
+        <p
+          v-if="importResult?.duplicate"
+          data-testid="import-duplicate"
+          class="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-800"
+        >
+          Duplicate import: existing run and results returned; nothing added.
+        </p>
+        <div
+          v-if="importResult?.unmatched_tests?.length"
+          data-testid="import-unmatched"
+          class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5"
+        >
+          <p class="text-xs font-semibold text-amber-900">
+            Unmatched tests ({{ importResult.unmatched_tests.length }})
+          </p>
+          <ul class="mt-1.5 space-y-1">
+            <li
+              v-for="(item, index) in importResult.unmatched_tests"
+              :key="`${item.identity}-${index}`"
+              class="text-[11px] leading-relaxed text-amber-800"
+            >
+              <span class="font-semibold">{{ item.identity || item.name || 'Unidentified result' }}</span>
+              — {{ statusLabel(item.status) }} — {{ item.reason }}
+            </li>
+          </ul>
+        </div>
         <p v-if="importError" class="text-sm text-red-600">{{ importError }}</p>
       </form>
       <template #footer>

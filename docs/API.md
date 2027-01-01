@@ -13,7 +13,7 @@ inventory, not hand-maintained.
 | Generator and drift check | `api/cmd/openapi` |
 
 `TestRoutesMatchRegistration` proves the metadata table and the real Gin engine serve the same
-189 method/path pairs. `TestOpenAPIContractMatchesRouter` proves the document and the metadata
+192 method/path pairs. `TestOpenAPIContractMatchesRouter` proves the document and the metadata
 describe the same operations in both directions. `TestUIClientPathsExist` proves every API path
 used by `ui/src/api/client.ts` is documented.
 
@@ -162,6 +162,13 @@ and deployment rollback requests) are described in
 [`DELIVERY-ARGOCD.md`](DELIVERY-ARGOCD.md). They record governed control
 decisions and settle from Argo CD observations; they never write deployment or
 health state directly.
+
+Automated result ingestion (`POST /api/v1/projects/{id}/test-runs/import`),
+coverage matrix (`GET /api/v1/projects/{id}/test-coverage`) and coverage
+exceptions (`PUT`/`DELETE /api/v1/projects/{id}/features/{featureId}/test-coverage-exception`)
+are described in [`TEST-MANAGEMENT.md`](TEST-MANAGEMENT.md). Import accepts JUnit XML or SPM
+JSON, is idempotent by run ID or commit, and reports unmatched results; coverage requires
+`project.read` while exception writes require `test.write` and are audited.
 
 `GET /api/v1/projects/{id}/dora?days=30` returns the four DORA metrics
 (deployment frequency, lead time, change failure rate, MTTR) with the rolling

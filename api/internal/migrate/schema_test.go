@@ -51,8 +51,8 @@ func TestEmbeddedMigrationsAreUniqueAndOrdered(t *testing.T) {
 	if len(names) == 0 {
 		t.Fatal("no embedded migrations found")
 	}
-	if names[len(names)-1] != "034_delivery_dora_outbox.sql" {
-		t.Fatalf("latest migration = %q, want 034_delivery_dora_outbox.sql", names[len(names)-1])
+	if names[len(names)-1] != "035_test_automation_ingest.sql" {
+		t.Fatalf("latest migration = %q, want 035_test_automation_ingest.sql", names[len(names)-1])
 	}
 
 	seenVersions := map[string]string{}
@@ -421,6 +421,59 @@ func TestDeliveryDoraOutboxMigrationIsComplete(t *testing.T) {
 	for _, match := range names {
 		if !strings.Contains(rb, "DROP INDEX IF EXISTS "+match[1]+";") {
 			t.Errorf("034 rollback does not drop index %s", match[1])
+		}
+	}
+}
+
+func TestTestAutomationIngestMigrationIsComplete(t *testing.T) {
+	body := readMigration(t, "035_test_automation_ingest.sql")
+	for _, fragment := range []string{
+		"ADD COLUMN IF NOT EXISTS import_run_id VARCHAR(255) NOT NULL DEFAULT ''",
+		"ADD COLUMN IF NOT EXISTS import_commit VARCHAR(64) NOT NULL DEFAULT ''",
+		"ADD COLUMN IF NOT EXISTS import_key VARCHAR(300) NOT NULL DEFAULT ''",
+		"CREATE UNIQUE INDEX IF NOT EXISTS test_runs_import_key_unique_idx",
+		"WHERE import_key <> ''",
+		"CREATE INDEX IF NOT EXISTS test_runs_import_commit_idx",
+		"ADD COLUMN IF NOT EXISTS evidence_url VARCHAR(2048) NOT NULL DEFAULT ''",
+		"ADD COLUMN IF NOT EXISTS import_metadata JSONB NOT NULL DEFAULT '{}'::jsonb",
+		"CREATE TABLE IF NOT EXISTS test_import_unmatched",
+		"test_run_id     UUID NOT NULL REFERENCES test_runs(id) ON DELETE CASCADE",
+		"CREATE TABLE IF NOT EXISTS test_coverage_exceptions",
+		"feature_id  UUID NOT NULL REFERENCES features(id) ON DELETE CASCADE",
+		"CHECK (char_length(btrim(reason)) >= 3)",
+		"UNIQUE (feature_id)",
+		"CREATE INDEX IF NOT EXISTS test_import_unmatched_project_idx",
+		"CREATE INDEX IF NOT EXISTS test_import_unmatched_run_idx",
+		"CREATE INDEX IF NOT EXISTS test_coverage_exceptions_project_idx",
+		"CREATE INDEX IF NOT EXISTS test_coverage_exceptions_created_by_idx",
+	} {
+		if !strings.Contains(body, fragment) {
+			t.Errorf("035 is missing %q", fragment)
+		}
+	}
+	rollback, err := os.ReadFile("rollback/035_test_automation_ingest.sql")
+	if err != nil {
+		t.Fatalf("read test automation ingest rollback companion: %v", err)
+	}
+	rb := string(rollback)
+	for _, table := range []string{"test_coverage_exceptions", "test_import_unmatched"} {
+		if !strings.Contains(rb, "DROP TABLE IF EXISTS "+table+";") {
+			t.Errorf("035 rollback does not drop %s", table)
+		}
+	}
+	for _, column := range []string{"import_run_id", "import_commit", "import_key", "evidence_url", "import_metadata"} {
+		if !strings.Contains(rb, "DROP COLUMN IF EXISTS "+column+";") {
+			t.Errorf("035 rollback does not drop %s", column)
+		}
+	}
+	index := regexp.MustCompile(`(?i)CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+(\w+)`)
+	names := index.FindAllStringSubmatch(body, -1)
+	if len(names) == 0 {
+		t.Fatal("035 creates no indexes")
+	}
+	for _, match := range names {
+		if !strings.Contains(rb, "DROP INDEX IF EXISTS "+match[1]+";") {
+			t.Errorf("035 rollback does not drop index %s", match[1])
 		}
 	}
 }

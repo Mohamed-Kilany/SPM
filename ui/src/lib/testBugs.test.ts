@@ -29,6 +29,7 @@ function result(overrides: Partial<TestResult> = {}): TestResult {
   return {
     id: 'result-1', test_run_id: 'run-1', test_case_id: 'case-1', case_revision: 2,
     status: 'failed', executed_by: null, duration_ms: null, actual_result: 'Hung',
+    evidence_url: '', import_metadata: {},
     bug_work_item_id: null, started_at: null, completed_at: null,
     created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
     step_results: [step()], ...overrides,

@@ -1458,6 +1458,66 @@ paths:
           in: path
           required: true
           schema: {type: string}
+  /api/v1/projects/{id}/features/{featureId}/test-coverage-exception:
+    delete:
+      tags: ["Tests"]
+      summary: "Remove a coverage exception"
+      operationId: delete_api_v1_projects_id_features_featureId_test_coverage_exception
+      x-spm-auth: project-write
+      x-spm-capability: test.write
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Deleted
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "featureId"
+          in: path
+          required: true
+          schema: {type: string}
+    put:
+      tags: ["Tests"]
+      summary: "Mark a feature not applicable for coverage"
+      operationId: put_api_v1_projects_id_features_featureId_test_coverage_exception
+      x-spm-auth: project-write
+      x-spm-capability: test.write
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestCoverageException'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TestCoverageExceptionInput'
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
+        - name: "featureId"
+          in: path
+          required: true
+          schema: {type: string}
   /api/v1/projects/{id}/freeze-windows:
     post:
       tags: ["Projects"]
@@ -4391,6 +4451,33 @@ paths:
           in: path
           required: true
           schema: {type: string}
+  /api/v1/projects/{id}/test-coverage:
+    get:
+      tags: ["Tests"]
+      summary: "Get test coverage and flaky tests"
+      operationId: get_api_v1_projects_id_test_coverage
+      x-spm-auth: project-read
+      x-spm-capability: project.read
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestCoverageResponse'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      parameters:
+        - {name: flaky_window_runs, in: query, schema: {type: integer, minimum: 2, maximum: 100}, description: Override the project flaky detection window for this read}
+        - name: "id"
+          in: path
+          required: true
+          schema: {type: string}
   /api/v1/projects/{id}/test-plans:
     post:
       tags: ["Tests"]
@@ -4746,12 +4833,14 @@ paths:
           description: Created
           content:
             application/json:
-              schema: {type: object, additionalProperties: true}
+              schema:
+                $ref: '#/components/schemas/TestImportResult'
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/UnprocessableEntity'}
         '500': {$ref: '#/components/responses/InternalError'}
       requestBody:
         required: true
@@ -4760,6 +4849,11 @@ paths:
             schema:
               $ref: '#/components/schemas/TestImport'
       parameters:
+        - {name: format, in: query, schema: {type: string, enum: [junit, json]}, description: Payload format; inferred from the body when omitted}
+        - {name: run_id, in: query, schema: {type: string, maxLength: 255}, description: Run identifier used as the idempotency key}
+        - {name: commit, in: query, schema: {type: string, maxLength: 64}, description: Commit identifier used when run_id is absent}
+        - {name: environment_id, in: query, schema: {type: string, format: uuid}, description: Environment the run executed in; required}
+        - {name: feature_id, in: query, schema: {type: string, format: uuid}, description: Feature under which unmatched results are created}
         - name: "id"
           in: path
           required: true
@@ -6192,22 +6286,45 @@ components:
         executed_by: {type: [string, "null"], format: uuid}
     TestImport:
       type: object
-      required: [cases]
+      description: Normalized JSON ingestion payload. JUnit XML is accepted with format=junit or when the body starts with '<'. Suite, classname and name are matched against automation_ref before falling back to title; unmatched results are reported unless a feature is supplied.
+      required: [results]
       properties:
-        name: {type: string}
-        cases:
+        format: {type: string, enum: [json, junit]}
+        run_id: {type: string, maxLength: 255, description: Authoritative idempotency key; also accepted via X-SPM-Run-ID or query run_id.}
+        commit: {type: string, maxLength: 64, description: Commit fallback idempotency key; also accepted via X-SPM-Commit or query commit.}
+        name: {type: string, maxLength: 255}
+        source: {type: string, maxLength: 32}
+        ref: {type: string, maxLength: 255}
+        environment_id: {type: string, format: uuid}
+        feature_id: {type: string, format: uuid, description: 'When set, unmatched results become automated cases under this feature.'}
+        release_id: {type: [string, "null"], format: uuid}
+        sprint_id: {type: [string, "null"], format: uuid}
+        build_id: {type: [string, "null"], format: uuid}
+        results:
           type: array
+          minItems: 1
           items:
             type: object
             properties:
-              name: {type: string}
+              test_case_id: {type: [string, "null"], format: uuid}
+              suite: {type: string}
               classname: {type: string}
-              status: {type: string, enum: [passed, failed, blocked, skipped]}
-              duration_ms: {type: integer}
-              failure: {type: string}
+              name: {type: string}
+              title: {type: string}
+              automation_ref: {type: string}
+              status: {type: string, enum: [passed, failed, blocked, skipped, not_run]}
+              duration_ms: {type: [integer, "null"], minimum: 0}
+              actual_result: {type: string}
+              evidence_url: {type: string, maxLength: 2048}
               steps:
                 type: array
-                items: {type: object}
+                items:
+                  type: object
+                  properties:
+                    position: {type: integer, minimum: 1}
+                    status: {type: string, enum: [passed, failed, blocked, skipped, not_run]}
+                    actual_result: {type: string}
+                    evidence_url: {type: string, maxLength: 2048}
     BranchInput:
       type: object
       required: [repository_id, work_item_id, name]
@@ -6253,6 +6370,7 @@ components:
         auto_deploy_on_build: {type: boolean}
         auto_deploy_environment: {type: string}
         require_health_check: {type: boolean}
+        flaky_window_runs: {type: integer, minimum: 2, maximum: 100, default: 10, description: Pass/fail executions inspected when classifying a case as flaky.}
     Traceability:
       type: object
       properties:
@@ -8419,3 +8537,143 @@ components:
         status: {type: string, enum: [pending]}
         attempts: {type: integer}
         retried: {type: boolean}
+    FlakyHistoryEntry:
+      type: object
+      required: [test_run_id, test_result_id, test_run_name, status, completed_at, evidence_url, internal_url]
+      properties:
+        test_run_id: {type: string, format: uuid}
+        test_result_id: {type: string, format: uuid}
+        test_run_name: {type: string}
+        status: {type: string, enum: [passed, failed]}
+        completed_at: {type: [string, "null"], format: date-time}
+        evidence_url: {type: string}
+        internal_url: {type: string}
+    FlakyTestDetail:
+      type: object
+      description: A case is flaky when its most recent window_runs pass/fail results include both passed and failed. Blocked, skipped and not_run results are ignored.
+      required: [test_case_id, test_case_title, feature_id, window_runs, sample_size, passed, failed, history]
+      properties:
+        test_case_id: {type: string, format: uuid}
+        test_case_title: {type: string}
+        feature_id: {type: [string, "null"], format: uuid}
+        window_runs: {type: integer, minimum: 2, maximum: 100}
+        sample_size: {type: integer, minimum: 0}
+        passed: {type: integer, minimum: 0}
+        failed: {type: integer, minimum: 0}
+        history:
+          type: array
+          items: {$ref: '#/components/schemas/FlakyHistoryEntry'}
+    TestCoverageEvidence:
+      type: object
+      description: Exact latest execution evidence for one linked test case.
+      required: [test_case_id, test_case_title, automation_ref, test_run_id, test_run_name, test_result_id, status, completed_at, evidence_url, internal_url]
+      properties:
+        test_case_id: {type: string, format: uuid}
+        test_case_title: {type: string}
+        automation_ref: {type: string}
+        test_run_id: {type: [string, "null"], format: uuid}
+        test_run_name: {type: string}
+        test_result_id: {type: [string, "null"], format: uuid}
+        status: {type: string, enum: [not_run, passed, failed, blocked, skipped]}
+        completed_at: {type: [string, "null"], format: date-time}
+        evidence_url: {type: string, description: Optional provider evidence URL captured at import.}
+        internal_url: {type: string, description: Workspace deep link that opens the exact run result and case.}
+    TestCoverageException:
+      type: object
+      required: [id, project_id, feature_id, reason, created_by, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        project_id: {type: string, format: uuid}
+        feature_id: {type: string, format: uuid}
+        reason: {type: string}
+        created_by: {type: [string, "null"], format: uuid}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    TestCoverageExceptionInput:
+      type: object
+      required: [reason]
+      properties:
+        reason: {type: string, minLength: 3, maxLength: 500, description: Why automated test coverage is not applicable to this feature.}
+    TestCoverageFeature:
+      type: object
+      required: [feature_id, feature_title, epic_id, prd_id, status, reason, total_cases, passed_cases, failed_cases, not_run_cases, evidence, exception]
+      properties:
+        feature_id: {type: string, format: uuid}
+        feature_title: {type: string}
+        epic_id: {type: string, format: uuid}
+        prd_id: {type: [string, "null"], format: uuid}
+        status: {type: string, enum: [covered, partial, gap, not_applicable]}
+        reason: {type: string}
+        total_cases: {type: integer, minimum: 0}
+        passed_cases: {type: integer, minimum: 0}
+        failed_cases: {type: integer, minimum: 0}
+        not_run_cases: {type: integer, minimum: 0}
+        evidence:
+          type: array
+          items: {$ref: '#/components/schemas/TestCoverageEvidence'}
+        exception: {oneOf: [{$ref: '#/components/schemas/TestCoverageException'}, {type: "null"}]}
+    TestCoverageGap:
+      type: object
+      description: One actionable coverage gap; feature-level when test_case_id is null.
+      required: [feature_id, feature_title, test_case_id, test_case_title, status, reason, test_run_id, test_result_id, evidence_url, internal_url]
+      properties:
+        feature_id: {type: string, format: uuid}
+        feature_title: {type: string}
+        test_case_id: {type: [string, "null"], format: uuid}
+        test_case_title: {type: string}
+        status: {type: string, enum: [not_run, passed, failed, blocked, skipped]}
+        reason: {type: string}
+        test_run_id: {type: [string, "null"], format: uuid}
+        test_result_id: {type: [string, "null"], format: uuid}
+        evidence_url: {type: string}
+        internal_url: {type: string}
+    TestCoverageResponse:
+      type: object
+      required: [generated_at, flaky_window_runs, summary, features, gaps, flaky_tests]
+      properties:
+        generated_at: {type: string, format: date-time}
+        flaky_window_runs: {type: integer, minimum: 2, maximum: 100}
+        summary: {$ref: '#/components/schemas/TestCoverageSummary'}
+        features:
+          type: array
+          items: {$ref: '#/components/schemas/TestCoverageFeature'}
+        gaps:
+          type: array
+          items: {$ref: '#/components/schemas/TestCoverageGap'}
+        flaky_tests:
+          type: array
+          items: {$ref: '#/components/schemas/FlakyTestDetail'}
+    TestCoverageSummary:
+      type: object
+      required: [total, covered, partial, gap, not_applicable]
+      properties:
+        total: {type: integer, minimum: 0}
+        covered: {type: integer, minimum: 0}
+        partial: {type: integer, minimum: 0}
+        gap: {type: integer, minimum: 0}
+        not_applicable: {type: integer, minimum: 0}
+    TestImportResult:
+      type: object
+      description: Import summary. Replaying an import with the same run_id or commit returns the original run and counts with duplicate=true and no additional rows.
+      required: [id, duplicate, total, matched, created, unmatched, run_status, unmatched_tests]
+      properties:
+        id: {type: string, format: uuid}
+        duplicate: {type: boolean}
+        total: {type: integer, minimum: 0}
+        matched: {type: integer, minimum: 0}
+        created: {type: integer, minimum: 0}
+        unmatched: {type: integer, minimum: 0}
+        run_status: {type: string, enum: [in_progress, completed]}
+        unmatched_tests:
+          type: array
+          items:
+            type: object
+            required: [suite, classname, name, automation_ref, identity, status, reason]
+            properties:
+              suite: {type: string}
+              classname: {type: string}
+              name: {type: string}
+              automation_ref: {type: string}
+              identity: {type: string}
+              status: {type: string, enum: [passed, failed, blocked, skipped, not_run]}
+              reason: {type: string}
