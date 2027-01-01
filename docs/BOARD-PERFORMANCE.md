@@ -196,9 +196,9 @@ Current measured values on the reference branch:
 
 | Asset | Measured | Budget | Headroom |
 |---|---|---|---|
-| JavaScript, all chunks | 238.8 KiB (244,563 B) | 242.2 KiB (248,000 B) | 3.4 KiB |
-| CSS, all chunks | 12.6 KiB (12,856 B) | 15.6 KiB (16,000 B) | 3.1 KiB |
-| Largest chunk (`ProjectWorkspaceView`) | 118.2 KiB (120,997 B) | 122.1 KiB (125,000 B) | 3.9 KiB |
+| JavaScript, all chunks | 241.7 KiB (247,479 B) | 242.2 KiB (248,000 B) | 0.5 KiB |
+| CSS, all chunks | 12.6 KiB (12,901 B) | 15.6 KiB (16,000 B) | 3.0 KiB |
+| Largest chunk (`ProjectWorkspaceView`) | 120.9 KiB (123,807 B) | 122.1 KiB (125,000 B) | 1.2 KiB |
 
 The largest chunk is the workspace view, which contains the board, planning,
 test lab, delivery and reports tabs in one lazy route chunk. The pull request
@@ -215,10 +215,12 @@ reviewer assignment, suggestions, stale thread anchors and CODEOWNERS evidence
 to the lazy PR chunk and the delivery policy modal, raising the total budget
 from 238,000 to 244,000 bytes. `DEL-04` adds the compact DORA metrics dashboard
 (window selector, metric cards and collapsible evidence table) to the delivery
-room and raises the total budget from 244,000 to 248,000 bytes (3.4 KiB
-headroom); the dashboard is plain Vue/Tailwind with no charting dependency.
-Splitting the remaining workspace tabs is a future option if the budget
-tightens; the board itself is not a separate route.
+room and raises the total budget from 244,000 to 248,000 bytes; the dashboard
+is plain Vue/Tailwind with no charting dependency. `TST-05` adds the coverage
+matrix column, coverage gap register, flaky history and import idempotency
+controls in the workspace chunk without raising the budget (0.5 KiB total
+headroom). Splitting the remaining workspace tabs is a future option if the
+budget tightens; the board itself is not a separate route.
 
 Run the analysis locally with:
 

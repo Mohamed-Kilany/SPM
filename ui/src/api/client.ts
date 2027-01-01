@@ -72,6 +72,9 @@ import type {
   ProjectLabel,
   SavedFilter,
   TestCaseVersionList,
+  TestCoverageException,
+  TestCoverageResponse,
+  TestImportResult,
   TestRunFinishResult,
   TestStepEvidence,
   TraceabilityResponse,
@@ -672,6 +675,31 @@ export const api = {
     )
   },
 
+  async getTestCoverage(projectId: string, flakyWindowRuns?: number): Promise<TestCoverageResponse> {
+    const query = flakyWindowRuns ? `?flaky_window_runs=${flakyWindowRuns}` : ''
+    return request<TestCoverageResponse>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/test-coverage${query}`,
+    )
+  },
+
+  async putTestCoverageException(
+    projectId: string,
+    featureId: string,
+    reason: string,
+  ): Promise<TestCoverageException> {
+    return request<TestCoverageException>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/features/${encodeURIComponent(featureId)}/test-coverage-exception`,
+      { method: 'PUT', body: { reason } },
+    )
+  },
+
+  async deleteTestCoverageException(projectId: string, featureId: string): Promise<void> {
+    await request<void>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/features/${encodeURIComponent(featureId)}/test-coverage-exception`,
+      { method: 'DELETE' },
+    )
+  },
+
   async getReports(projectId: string): Promise<ProjectReport> {
     return request<ProjectReport>(`/api/v1/projects/${encodeURIComponent(projectId)}/reports`)
   },
@@ -805,11 +833,15 @@ export const api = {
     format: 'junit' | 'json' = 'junit',
     environmentId = '',
     featureId = '',
-  ): Promise<{ id: string; total: number; matched: number; created: number; unmatched: number }> {
+    runId = '',
+    commit = '',
+  ): Promise<TestImportResult> {
     const token = getStoredToken()
     const query = new URLSearchParams({ format })
     if (environmentId) query.set('environment_id', environmentId)
     if (featureId) query.set('feature_id', featureId)
+    if (runId.trim()) query.set('run_id', runId.trim())
+    if (commit.trim()) query.set('commit', commit.trim())
     const response = await fetch(
       `${API_BASE}/api/v1/projects/${encodeURIComponent(projectId)}/test-runs/import?${query.toString()}`,
       {

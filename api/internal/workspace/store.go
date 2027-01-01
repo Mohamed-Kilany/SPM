@@ -460,7 +460,8 @@ func (s *Store) loadTests(ctx context.Context, projectID uuid.UUID, w *Workspace
 		       COALESCE(plan_id::text, ''), COALESCE(suite_id::text, ''),
 		       plan_name, suite_name, name, status,
 		       COALESCE(executed_by::text, ''), started_at, completed_at, COALESCE(import_source, ''),
-		       COALESCE(import_ref, ''), COALESCE(metadata, '{}'::jsonb), created_at, updated_at, revision
+		       COALESCE(import_ref, ''), COALESCE(import_run_id, ''), COALESCE(import_commit, ''),
+		       COALESCE(metadata, '{}'::jsonb), created_at, updated_at, revision
 		FROM test_runs WHERE project_id = $1 ORDER BY created_at DESC`, projectID)
 	if err != nil {
 		return err
@@ -475,7 +476,7 @@ func (s *Store) loadTests(ctx context.Context, projectID uuid.UUID, w *Workspace
 		if err := runRows.Scan(&tr.ID, &tr.ProjectID, &release, &sprint, &env, &build,
 			&plan, &suite, &tr.PlanName, &tr.SuiteName, &tr.Name,
 			&tr.Status, &executed, &tr.StartedAt, &tr.CompletedAt, &tr.ImportSource, &tr.ImportRef,
-			&metadata, &tr.CreatedAt, &tr.UpdatedAt, &tr.Revision); err != nil {
+			&tr.ImportRunID, &tr.ImportCommit, &metadata, &tr.CreatedAt, &tr.UpdatedAt, &tr.Revision); err != nil {
 			return err
 		}
 		tr.ReleaseID = parseUUIDPtr(release)
@@ -500,7 +501,8 @@ func (s *Store) loadTests(ctx context.Context, projectID uuid.UUID, w *Workspace
 	// Test results
 	resultRows, err := s.db.Query(ctx, `
 		SELECT r.id, r.test_run_id, r.test_case_id, r.case_revision, r.status, COALESCE(r.executed_by::text, ''),
-		       r.duration_ms, COALESCE(r.actual_result, ''), COALESCE(r.bug_work_item_id::text, ''),
+		       r.duration_ms, COALESCE(r.actual_result, ''), COALESCE(r.evidence_url, ''),
+		       COALESCE(r.import_metadata, '{}'::jsonb), COALESCE(r.bug_work_item_id::text, ''),
 		       r.started_at, r.completed_at, r.created_at, r.updated_at
 		FROM test_results r
 		JOIN test_runs tr ON tr.id = r.test_run_id
@@ -516,13 +518,18 @@ func (s *Store) loadTests(ctx context.Context, projectID uuid.UUID, w *Workspace
 	for resultRows.Next() {
 		var tr TestResult
 		var executed, bug string
+		var importMetadata []byte
 		if err := resultRows.Scan(&tr.ID, &tr.TestRunID, &tr.TestCaseID, &tr.CaseRevision, &tr.Status,
-			&executed, &tr.DurationMS, &tr.ActualResult, &bug, &tr.StartedAt, &tr.CompletedAt,
-			&tr.CreatedAt, &tr.UpdatedAt); err != nil {
+			&executed, &tr.DurationMS, &tr.ActualResult, &tr.EvidenceURL, &importMetadata, &bug,
+			&tr.StartedAt, &tr.CompletedAt, &tr.CreatedAt, &tr.UpdatedAt); err != nil {
 			return err
 		}
 		tr.ExecutedBy = parseUUIDPtr(executed)
 		tr.BugWorkItemID = parseUUIDPtr(bug)
+		tr.ImportMetadata = map[string]interface{}{}
+		if len(importMetadata) > 0 {
+			_ = json.Unmarshal(importMetadata, &tr.ImportMetadata)
+		}
 		tr.StepResults = []TestStepResult{}
 		w.TestResults = append(w.TestResults, tr)
 		byResult[tr.ID] = len(w.TestResults) - 1
@@ -580,6 +587,31 @@ func (s *Store) loadTests(ctx context.Context, projectID uuid.UUID, w *Workspace
 		for _, index := range indexes {
 			w.TestRuns[runIndex].Results = append(w.TestRuns[runIndex].Results, w.TestResults[index])
 		}
+	}
+
+	// Feature coverage exceptions.
+	exceptionRows, err := s.db.Query(ctx, `
+		SELECT id, project_id, feature_id, reason, COALESCE(created_by::text, ''), created_at, updated_at
+		FROM test_coverage_exceptions
+		WHERE project_id = $1
+		ORDER BY created_at`, projectID)
+	if err != nil {
+		return err
+	}
+	defer exceptionRows.Close()
+	w.TestCoverageExceptions = []TestCoverageException{}
+	for exceptionRows.Next() {
+		var exception TestCoverageException
+		var creator string
+		if err := exceptionRows.Scan(&exception.ID, &exception.ProjectID, &exception.FeatureID,
+			&exception.Reason, &creator, &exception.CreatedAt, &exception.UpdatedAt); err != nil {
+			return err
+		}
+		exception.CreatedBy = parseUUIDPtr(creator)
+		w.TestCoverageExceptions = append(w.TestCoverageExceptions, exception)
+	}
+	if err := exceptionRows.Err(); err != nil {
+		return err
 	}
 	return nil
 }
@@ -1376,34 +1408,17 @@ func computeMetrics(w Workspace) Metrics {
 			m.DriftedDeployments++
 		}
 	}
-	m.FlakyTestCount = flakyTestCount(w)
+	m.FlakyTestCount = len(flakyTests(w, w.Project.Settings.FlakyWindowRunsFor()))
 	m.TestTrend = testTrend(w)
 	m.CycleTimeHours = cycleTimeHours(w)
 	m.DeliveryConfidence = deliveryConfidence(w, m)
 	return m
 }
 
-// flakyTestCount counts test cases that have both passed and failed across the
-// most recent executions. It is intentionally based on case identity rather
-// than a single run so a retried case is visible.
+// flakyTestCount retains the helper signature used by older tests while using
+// the shared windowed detector with the default window.
 func flakyTestCount(w Workspace) int {
-	seen := map[uuid.UUID]map[string]bool{}
-	for _, r := range w.TestResults {
-		if r.Status != TestPassed && r.Status != TestFailed {
-			continue
-		}
-		if seen[r.TestCaseID] == nil {
-			seen[r.TestCaseID] = map[string]bool{}
-		}
-		seen[r.TestCaseID][r.Status] = true
-	}
-	count := 0
-	for _, statuses := range seen {
-		if statuses[TestPassed] && statuses[TestFailed] {
-			count++
-		}
-	}
-	return count
+	return len(flakyTests(w, DefaultProjectSettings().FlakyWindowRunsFor()))
 }
 
 func testTrend(w Workspace) []TestTrendPoint {

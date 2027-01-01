@@ -1237,6 +1237,7 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   const importDialog = page.getByRole('dialog', { name: 'Import automated test results' })
   await importDialog.locator('#import-environment').selectOption({ label: 'Staging' })
   await selectByText(importDialog.locator('#import-feature'), FEATURE_TITLE)
+  await importDialog.locator('#import-run-id').fill(`e2e-run-${RUN}`)
   const junit = `<?xml version="1.0" encoding="UTF-8"?>
 <testsuites>
   <testsuite name="e2e" tests="2">
@@ -1250,6 +1251,11 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
     buffer: Buffer.from(junit),
   })
   await importDialog.getByRole('button', { name: 'Import results' }).click()
+  await expect(importDialog.getByText('2 result(s): 1 matched, 1 created, 0 unmatched.')).toBeVisible()
+  // Replaying the same CI run ID is idempotent and reports the duplicate
+  // without creating a second run or additional results.
+  await importDialog.getByRole('button', { name: 'Import results' }).click()
+  await expect(importDialog.getByTestId('import-duplicate')).toBeVisible()
   await expect(importDialog.getByText('2 result(s): 1 matched, 1 created, 0 unmatched.')).toBeVisible()
   await importDialog.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(importDialog).toBeHidden()
@@ -1600,7 +1606,39 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   await expect(featureRow).toContainText('Chain complete')
   await expect(page.getByText('Every feature has a complete requirement-to-health chain.')).toBeVisible()
   await expect(page.getByText('0 gaps', { exact: true })).toBeVisible()
+  // TST-05: both linked cases have passing latest results, so the feature is
+  // covered and each case links to its exact run/result evidence.
+  await expect(featureRow.getByTestId('coverage-status')).toHaveText('Covered')
+  await expect(featureRow).toContainText('2/2 passed')
+  await expect(featureRow.getByTestId('coverage-evidence-link')).toHaveCount(2)
+  await expect(page.getByTestId('coverage-gap-count')).toContainText('0 coverage gaps')
+  await expect(page.getByText('No flaky tests in the last 10 pass/fail executions.')).toBeVisible()
   await expectAccessible(page, 'traceability')
+
+  // Marking the feature not applicable removes it from coverage gaps; removing
+  // the exception restores the computed covered status.
+  await featureRow.getByRole('button', { name: 'Mark N/A' }).click()
+  const coverageExceptionDialog = page.getByRole('dialog', { name: 'Not applicable for test coverage' })
+  await coverageExceptionDialog.locator('#coverage-exception-reason').fill('E2E documentation-only feature exception')
+  await coverageExceptionDialog.getByRole('button', { name: 'Save exception' }).click()
+  await expect(coverageExceptionDialog).toBeHidden()
+  await expect(featureRow.getByTestId('coverage-status')).toHaveText('Not applicable')
+  await featureRow.getByRole('button', { name: 'Edit N/A reason' }).click()
+  await expect(coverageExceptionDialog).toBeVisible()
+  await coverageExceptionDialog.getByRole('button', { name: 'Remove exception' }).click()
+  await expect(coverageExceptionDialog).toBeHidden()
+  await expect(featureRow.getByTestId('coverage-status')).toHaveText('Covered')
+
+  // Opening a matrix evidence cell lands on the exact run result and case.
+  await featureRow.getByTestId('coverage-evidence-link').first().click()
+  await expect(page).toHaveURL(/tab=tests/)
+  await expect(page).toHaveURL(/run=/)
+  await expect(page).toHaveURL(/result=/)
+  await expect(page).toHaveURL(/case=/)
+  const activeResult = page.locator('[data-testid="test-result"][data-active-result="true"]')
+  await expect(activeResult).toHaveCount(1)
+  await expect(activeResult).toBeVisible()
+  await expect(activeResult).toContainText('Imported from junit')
 
   expect(expectedConsoleErrors, 'simulated 500 console logs').toHaveLength(1)
   expect(expectedConflictErrors, 'duplicate-defect 409 console logs').toHaveLength(1)

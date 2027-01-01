@@ -199,7 +199,9 @@ case edits never change what the tester sees.
   continues at the last step; finishing a run clears the key. Corrupt storage
   is ignored rather than blocking execution.
 - **Deep link:** `?tab=tests&run=<runId>&focus=1` opens the focused runner;
-  without `focus=1` the read-only run detail opens.
+  without `focus=1` the read-only run detail opens. Adding
+  `&result=<resultId>&case=<caseId>` highlights and scrolls to the exact result
+  evidence in the run detail.
 - **Bug shortcut:** a failed step shows "Raise linked bug" (or `G`). The modal
   previews the captured run, case, step, environment, build, deployment and
   release/sprint context before the defect is written.
@@ -327,6 +329,207 @@ Blocked, skipped and `not_run` cases are excluded from the denominator and
 reported separately; a forced incomplete run is visible through its
 `incomplete` counter rather than being hidden in the pass rate.
 
+## Automated result ingestion
+
+`POST /api/v1/projects/{id}/test-runs/import` accepts either **JUnit XML** or
+**SPM JSON**. The format comes from `?format=junit|json`, the
+`X-SPM-Import-Format` header, or is inferred: a body whose first non-space
+character is `<` is parsed as XML; otherwise it is parsed as JSON. The body is
+limited to 8 MiB. CI identifiers may be sent in the payload, query string
+(`run_id`, `commit`, `environment_id`, `feature_id`), or headers
+(`X-SPM-Run-ID`, `X-SPM-Commit`); query/header values win over the payload.
+Every import must link to an environment in the project.
+
+### JUnit XML
+
+The parser accepts `<testsuites>` or a single `<testsuite>` root, including
+nested suites. The suite path is the slash-joined ancestor suite names (for
+example `api/auth`). Each `<testcase>` becomes one result:
+
+| JUnit element / attribute | Result field |
+|---|---|
+| ancestor `testsuite/@name` | `suite` (slash-joined) |
+| `@classname`, `@name`, `@time` | `classname`, `name`, `duration_ms` (`seconds * 1000`) |
+| optional `@automation_ref`, `@evidence_url` | explicit automation identity and evidence link |
+| absent child | `passed` |
+| `<failure>` or `<error>` | `failed` with `message` and body in `actual_result` |
+| `<skipped>` | `skipped` with its message in `actual_result` |
+
+Root or suite attributes `run_id` and `commit` seed the idempotency key when no
+query/header identifier is supplied.
+
+### SPM JSON
+
+```json
+{
+  "run_id": "gitea-run-4821",
+  "commit": "4f2c9ab",
+  "environment_id": "0192f3a4-0000-7000-8000-000000000001",
+  "feature_id": "0192f3a4-0000-7000-8000-000000000002",
+  "source": "ci",
+  "results": [
+    {
+      "test_case_id": "0192f3a4-0000-7000-8000-000000000003",
+      "suite": "api",
+      "classname": "TestLogin",
+      "name": "TestLogin",
+      "status": "passed",
+      "duration_ms": 250,
+      "actual_result": "",
+      "evidence_url": "https://ci.internal/runs/4821/login.png",
+      "steps": []
+    }
+  ]
+}
+```
+
+`status` accepts `passed`, `failed`, `blocked`, `skipped` or `not_run` (plus
+`pass`, `success`, `failure`, `error`, `pending` aliases). `evidence_url` must
+be an `http(s)` URL or an absolute application path, at most 2048 characters.
+
+### Matching and unmatched tests
+
+For every result, identity is derived from `suite`, `classname` and `name`
+(trimmed; canonical `suite/classname/name`, legacy `classname.name`). Matching
+runs in this order within the project:
+
+1. explicit `test_case_id` when it belongs to the project;
+2. existing `test_cases.automation_ref` equal to explicit `automation_ref`,
+   then the canonical `suite/classname/name`, then legacy `classname.name`;
+3. existing `test_cases.title` equal to `title` (or `name`).
+
+When a result matches, its result row records `import_metadata` (`source`,
+`run_id`, `commit`, `suite`, `classname`, `name`, `identity`, `matched_by`,
+`matched_ref`) and the result `evidence_url`. If no case matches and
+`feature_id` is supplied, the API creates an automated, ready test case under
+that feature with the explicit ref or canonical identity as `automation_ref` and
+snapshots its first version. If no feature is supplied, the result is stored in
+`test_import_unmatched` and returned in `unmatched_tests[]`; it is counted in
+`total` and `unmatched` and never silently dropped. The response is:
+
+```json
+{
+  "id": "0192f3a4-0000-7000-8000-000000000010",
+  "duplicate": false,
+  "total": 4,
+  "matched": 3,
+  "created": 0,
+  "unmatched": 1,
+  "run_status": "completed",
+  "unmatched_tests": [
+    {
+      "suite": "api/auth",
+      "classname": "TestMissing",
+      "name": "TestUnknown",
+      "automation_ref": "",
+      "identity": "api/auth/TestMissing/TestUnknown",
+      "status": "failed",
+      "reason": "No matching test case and no feature selected for auto-creation"
+    }
+  ]
+}
+```
+
+`run_status` is `completed` unless at least one imported result is `not_run`
+(then `in_progress`). Imported `passed`/`failed`/`blocked`/`skipped` results
+record `completed_at`; runs without a single linked result still complete.
+
+### Idempotency
+
+The idempotency key is `run:<run_id>` when a run ID is present, otherwise
+`commit:<commit>`. A partial unique index on
+`test_runs (project_id, import_key) WHERE import_key <> ''` enforces uniqueness,
+and each import transaction serializes on per-project advisory locks for the
+run ID and commit before looking up an existing run. Replaying the same run ID
+or commit returns the original run and stored counts with `duplicate: true` and
+does not insert results, unmatched rows, cases or activities. A commit-only
+replay also finds a run originally imported with a run ID plus that commit, and
+a later run-ID request with the same commit resolves a commit-only run. A
+successful or duplicate import records the `test.import.completed` audit action
+(a duplicate replay carries `reason: "duplicate import replay"`).
+
+The import dialog exposes optional run ID and commit fields, displays the exact
+summary line, a duplicate notice and the unmatched-test list. Validation errors
+use `400 INVALID_PAYLOAD`/`VALIDATION_ERROR` or `422 TRACEABILITY_ERROR` when no
+environment is linked.
+
+## Coverage matrix and gap register
+
+`GET /api/v1/projects/{id}/test-coverage` (requires `project.read`) returns a
+feature-by-feature coverage matrix, a gap register, flaky details and a status
+summary for every feature in the project. `flaky_window_runs` (2-100) may
+override the project's window for that read.
+
+Coverage uses each linked test case's **latest result**, selected by
+`completed_at` (falling back to `updated_at`, then `created_at`, with the result
+UUID as a deterministic tie-break). Status is assigned in this precedence:
+
+| Status | Formula |
+|---|---|
+| `not_applicable` | the feature has an explicit coverage exception |
+| `covered` | at least one linked case and **every** linked case's latest result is `passed` |
+| `partial` | at least one linked case's latest result is `passed`, but not all |
+| `gap` | no linked cases, or no linked case's latest result is `passed` |
+
+Feature counts (`total_cases`, `passed_cases`, `failed_cases`, `not_run_cases`)
+summarize the latest result of each linked case; `blocked`/`skipped`/missing
+results count as not passed. `reason` explains the status. `evidence[]` lists
+one entry per linked case with `test_case_id`, `test_case_title`,
+`automation_ref`, `test_run_id`, `test_run_name`, `test_result_id`, latest
+`status`, `completed_at`, imported `evidence_url` and an `internal_url` of the
+form:
+
+```text
+/projects/<projectId>?tab=tests&run=<runId>&result=<resultId>&case=<caseId>
+```
+
+The matrix links each evidence entry to that URL; opening it shows the exact
+run and highlights the result in the Test lab. A case with no result has
+`status: not_run`, null run/result IDs and a case-only link.
+
+The gap register (`gaps[]`) excludes `not_applicable` features. A feature with
+no linked cases contributes one feature-level gap (`test_case_id: null`); each
+linked case whose latest result is not `passed` contributes a case-level gap
+with its latest run/result IDs, evidence URL and internal deep link. Skipped,
+blocked and not-run results remain visible gaps rather than being hidden.
+
+Coverage exceptions are stored in `test_coverage_exceptions` (one per feature,
+reason 3-500 characters) and managed with:
+
+- `PUT /api/v1/projects/{id}/features/{featureId}/test-coverage-exception`
+  with `{"reason": "..."}` (requires `test.write`) — upserts the exception,
+  records activity and audit action `test.coverage_exception.set`, and returns
+  the exception.
+- `DELETE .../test-coverage-exception` (requires `test.write`) — removes the
+  exception, restores the computed status, records activity and audit action
+  `test.coverage_exception.remove`, and returns `204`.
+
+Exceptions never delete test cases or historical results.
+
+## Flaky detection metric
+
+A test case is **flaky** when, among its most recent `window_runs`
+pass/fail executions, at least one result is `passed` and at least one is
+`failed`. `blocked`, `skipped` and `not_run` results are ignored: they neither
+consume the window nor make a case flaky. The default window is **10**
+(`settings.flaky_window_runs`, validated 2-100 in project settings and on
+`PUT /settings`); `GET /test-coverage?flaky_window_runs=N` can override it for a
+single read. Invalid stored or supplied values fall back/are rejected
+respectively.
+
+`GET /test-coverage` reports `flaky_window_runs`, and `flaky_tests[]` with each
+flaky case's `window_runs`, `sample_size`, `passed` and `failed` counts plus a
+newest-first `history[]` of the exact run/result evidence links used for the
+decision. The workspace metrics field `flaky_test_count` and the report
+`flaky_tests` column use the same windowed detector with the project's
+configured window. The formula is therefore:
+
+```text
+flaky(case, window) =
+  count(passed in latest window pass/fail results) > 0
+  AND count(failed in latest window pass/fail results) > 0
+```
+
 ## Assignment and validation
 
 - Plan owners and suite assignees must be project members (`422
@@ -373,5 +576,22 @@ first, falling back to live steps only when `test_step_id` is still linked.
 - `ui/e2e/linked-sdlc.spec.ts` raises a defect from a failed step, asserts the
   captured context, re-raises the same result to check the duplicate warning,
   and confirms the bulk dialog disables an already-linked result.
+- `api/internal/migrate/sql/035_test_automation_ingest.sql` and its rollback
+  companion add `test_runs` import keys, result evidence/metadata, unmatched
+  import rows and coverage exceptions, with their leading indexes.
+- `api/internal/workspace/testdata/junit-ci.xml` and
+  `api/internal/workspace/test_automation_test.go` cover JUnit fixture parsing,
+  identity/status/evidence normalization, idempotency keys, coverage formulas,
+  gap evidence and windowed flaky history.
+- `api/tests/integration/test_automation_ingest_test.go` (integration tag)
+  proves JUnit matching/unmatched persistence, run-ID/commit idempotency,
+  auto-created cases, coverage evidence links, exception audit/gap suppression
+  and windowed flaky detection against real PostgreSQL.
+- `ui/src/api/client.test.ts` covers coverage/exception calls and import
+  idempotency query parameters.
+- `ui/e2e/linked-sdlc.spec.ts` imports a JUnit run twice with the same run ID to
+  verify duplicate handling, then asserts the coverage matrix status and exact
+  evidence links, marks and unmarks a feature not applicable, and opens the
+  linked result evidence in the Test lab.
 - `ui/e2e/linked-sdlc.spec.ts` creates a plan, creates a suite, adds a case by
   CSV, runs the suite and asserts the snapshot context in the run detail.

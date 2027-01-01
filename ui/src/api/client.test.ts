@@ -533,3 +533,107 @@ describe('API client code browser requests', () => {
     })
   })
 })
+
+describe('API client test automation ingestion and coverage', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    localStorage.setItem(TOKEN_KEY, 'test-token')
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('calls coverage and exception endpoints with encoded identifiers', async () => {
+    const requests: Array<{ method: string; url: string; body?: unknown }> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const method = init?.method ?? 'GET'
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined
+        requests.push({ method, url, body })
+        if (method === 'DELETE') return new Response(null, { status: 204 })
+        if (method === 'GET' && url.includes('/test-coverage?')) {
+          return jsonResponse(200, {
+            generated_at: '2027-01-01T00:00:00Z',
+            flaky_window_runs: 10,
+            summary: { total: 0, covered: 0, partial: 0, gap: 0, not_applicable: 0 },
+            features: [],
+            gaps: [],
+            flaky_tests: [],
+          })
+        }
+        return jsonResponse(200, {
+          id: 'exception-1',
+          project_id: 'project/1',
+          feature_id: 'feature 1',
+          reason: 'Docs only',
+          created_by: null,
+          created_at: '2027-01-01T00:00:00Z',
+          updated_at: '2027-01-01T00:00:00Z',
+        })
+      }),
+    )
+
+    const coverage = await api.getTestCoverage('project/1', 25)
+    expect(coverage.flaky_window_runs).toBe(10)
+    const exception = await api.putTestCoverageException('project/1', 'feature 1', 'Docs only')
+    expect(exception.reason).toBe('Docs only')
+    await api.deleteTestCoverageException('project/1', 'feature 1')
+
+    expect(requests[0]).toMatchObject({
+      method: 'GET',
+      url: '/api/v1/projects/project%2F1/test-coverage?flaky_window_runs=25',
+    })
+    expect(requests[1]).toMatchObject({
+      method: 'PUT',
+      url: '/api/v1/projects/project%2F1/features/feature%201/test-coverage-exception',
+      body: { reason: 'Docs only' },
+    })
+    expect(requests[2]).toMatchObject({
+      method: 'DELETE',
+      url: '/api/v1/projects/project%2F1/features/feature%201/test-coverage-exception',
+    })
+  })
+
+  it('sends run ID and commit idempotency keys when importing results', async () => {
+    const requests: Array<{ url: string; body?: string }> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        requests.push({ url: String(input), body: init?.body ? String(init.body) : undefined })
+        return jsonResponse(201, {
+          id: 'run-1',
+          duplicate: true,
+          total: 2,
+          matched: 1,
+          created: 1,
+          unmatched: 0,
+          run_status: 'completed',
+          unmatched_tests: [],
+        })
+      }),
+    )
+
+    const result = await api.importTestRun(
+      'project-1',
+      '<testsuites />',
+      'junit',
+      'environment-1',
+      'feature-1',
+      ' ci-run-7 ',
+      ' abc123 ',
+    )
+
+    expect(result.duplicate).toBe(true)
+    expect(result.unmatched_tests).toEqual([])
+    expect(requests[0].url).toContain('/api/v1/projects/project-1/test-runs/import?')
+    expect(requests[0].url).toContain('format=junit')
+    expect(requests[0].url).toContain('environment_id=environment-1')
+    expect(requests[0].url).toContain('feature_id=feature-1')
+    expect(requests[0].url).toContain('run_id=ci-run-7')
+    expect(requests[0].url).toContain('commit=abc123')
+    expect(requests[0].body).toBe('<testsuites />')
+  })
+})

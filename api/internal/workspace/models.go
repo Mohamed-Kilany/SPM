@@ -90,6 +90,7 @@ type ProjectSettings struct {
 	AutoDeployOnBuild  bool          `json:"auto_deploy_on_build"`
 	AutoDeployEnv      string        `json:"auto_deploy_environment"`
 	RequireHealthCheck bool          `json:"require_health_check"`
+	FlakyWindowRuns    int           `json:"flaky_window_runs"`
 }
 
 // DefaultProjectSettings returns the policy used when a project has no explicit
@@ -112,7 +113,17 @@ func DefaultProjectSettings() ProjectSettings {
 		AutoDeployOnBuild:  false,
 		AutoDeployEnv:      "staging",
 		RequireHealthCheck: false,
+		FlakyWindowRuns:    10,
 	}
+}
+
+// FlakyWindowRunsFor returns a valid flaky detection window for the project.
+// Older stored settings predate the field and decode as zero.
+func (s ProjectSettings) FlakyWindowRunsFor() int {
+	if s.FlakyWindowRuns < 2 || s.FlakyWindowRuns > 100 {
+		return 10
+	}
+	return s.FlakyWindowRuns
 }
 
 // Project is the workspace-level project view.
@@ -567,6 +578,8 @@ type TestRun struct {
 	CompletedAt   *time.Time             `json:"completed_at"`
 	ImportSource  string                 `json:"import_source"`
 	ImportRef     string                 `json:"import_ref"`
+	ImportRunID   string                 `json:"import_run_id"`
+	ImportCommit  string                 `json:"import_commit"`
 	Metadata      map[string]interface{} `json:"metadata"`
 	CreatedAt     time.Time              `json:"created_at"`
 	UpdatedAt     time.Time              `json:"updated_at"`
@@ -576,20 +589,22 @@ type TestRun struct {
 
 // TestResult is the outcome of one test case in a run.
 type TestResult struct {
-	ID            uuid.UUID        `json:"id"`
-	TestRunID     uuid.UUID        `json:"test_run_id"`
-	TestCaseID    uuid.UUID        `json:"test_case_id"`
-	CaseRevision  int64            `json:"case_revision"`
-	Status        string           `json:"status"`
-	ExecutedBy    *uuid.UUID       `json:"executed_by"`
-	DurationMS    *int             `json:"duration_ms"`
-	ActualResult  string           `json:"actual_result"`
-	BugWorkItemID *uuid.UUID       `json:"bug_work_item_id"`
-	StartedAt     *time.Time       `json:"started_at"`
-	CompletedAt   *time.Time       `json:"completed_at"`
-	CreatedAt     time.Time        `json:"created_at"`
-	UpdatedAt     time.Time        `json:"updated_at"`
-	StepResults   []TestStepResult `json:"step_results"`
+	ID             uuid.UUID              `json:"id"`
+	TestRunID      uuid.UUID              `json:"test_run_id"`
+	TestCaseID     uuid.UUID              `json:"test_case_id"`
+	CaseRevision   int64                  `json:"case_revision"`
+	Status         string                 `json:"status"`
+	ExecutedBy     *uuid.UUID             `json:"executed_by"`
+	DurationMS     *int                   `json:"duration_ms"`
+	ActualResult   string                 `json:"actual_result"`
+	EvidenceURL    string                 `json:"evidence_url"`
+	ImportMetadata map[string]interface{} `json:"import_metadata"`
+	BugWorkItemID  *uuid.UUID             `json:"bug_work_item_id"`
+	StartedAt      *time.Time             `json:"started_at"`
+	CompletedAt    *time.Time             `json:"completed_at"`
+	CreatedAt      time.Time              `json:"created_at"`
+	UpdatedAt      time.Time              `json:"updated_at"`
+	StepResults    []TestStepResult       `json:"step_results"`
 }
 
 // TestStepResult is the outcome of one step in a result. The action, expected
@@ -1194,40 +1209,41 @@ type SavedFilter struct {
 
 // Workspace is the aggregated read model for the new UI.
 type Workspace struct {
-	Project             Project              `json:"project"`
-	Members             []Member             `json:"members"`
-	PRDs                []PRD                `json:"prds"`
-	Epics               []Epic               `json:"epics"`
-	Features            []Feature            `json:"features"`
-	WorkItems           []WorkItem           `json:"work_items"`
-	Labels              []ProjectLabel       `json:"labels"`
-	CustomFields        []CustomField        `json:"custom_fields"`
-	FieldValues         []CustomFieldValue   `json:"custom_field_values"`
-	SavedFilters        []SavedFilter        `json:"saved_filters"`
-	Sprints             []Sprint             `json:"sprints"`
-	Releases            []Release            `json:"releases"`
-	Environments        []Environment        `json:"environments"`
-	FreezeWindows       []FreezeWindow       `json:"freeze_windows"`
-	Promotions          []Promotion          `json:"promotions"`
-	DeploymentRollbacks []DeploymentRollback `json:"deployment_rollbacks"`
-	TestCases           []TestCase           `json:"test_cases"`
-	TestPlans           []TestPlan           `json:"test_plans"`
-	TestSuites          []TestSuite          `json:"test_suites"`
-	SuiteCases          []TestSuiteCase      `json:"test_suite_cases"`
-	SharedSteps         []TestSharedStep     `json:"test_shared_steps"`
-	TestRuns            []TestRun            `json:"test_runs"`
-	TestResults         []TestResult         `json:"test_results"`
-	StepResults         []TestStepResult     `json:"test_step_results"`
-	Repositories        []GitRepository      `json:"repositories"`
-	Branches            []GitBranch          `json:"branches"`
-	Commits             []GitCommit          `json:"commits"`
-	Tags                []GitTag             `json:"tags"`
-	PullRequests        []PullRequest        `json:"pull_requests"`
-	Builds              []Build              `json:"builds"`
-	Deployments         []Deployment         `json:"deployments"`
-	HealthChecks        []HealthCheck        `json:"health_checks"`
-	Links               []ArtifactLink       `json:"links"`
-	Activity            []ActivityEvent      `json:"activity"`
-	Metrics             Metrics              `json:"metrics"`
-	Revision            int64                `json:"revision"`
+	Project                Project                 `json:"project"`
+	Members                []Member                `json:"members"`
+	PRDs                   []PRD                   `json:"prds"`
+	Epics                  []Epic                  `json:"epics"`
+	Features               []Feature               `json:"features"`
+	WorkItems              []WorkItem              `json:"work_items"`
+	Labels                 []ProjectLabel          `json:"labels"`
+	CustomFields           []CustomField           `json:"custom_fields"`
+	FieldValues            []CustomFieldValue      `json:"custom_field_values"`
+	SavedFilters           []SavedFilter           `json:"saved_filters"`
+	Sprints                []Sprint                `json:"sprints"`
+	Releases               []Release               `json:"releases"`
+	Environments           []Environment           `json:"environments"`
+	FreezeWindows          []FreezeWindow          `json:"freeze_windows"`
+	Promotions             []Promotion             `json:"promotions"`
+	DeploymentRollbacks    []DeploymentRollback    `json:"deployment_rollbacks"`
+	TestCases              []TestCase              `json:"test_cases"`
+	TestPlans              []TestPlan              `json:"test_plans"`
+	TestSuites             []TestSuite             `json:"test_suites"`
+	SuiteCases             []TestSuiteCase         `json:"test_suite_cases"`
+	SharedSteps            []TestSharedStep        `json:"test_shared_steps"`
+	TestRuns               []TestRun               `json:"test_runs"`
+	TestResults            []TestResult            `json:"test_results"`
+	StepResults            []TestStepResult        `json:"test_step_results"`
+	TestCoverageExceptions []TestCoverageException `json:"test_coverage_exceptions"`
+	Repositories           []GitRepository         `json:"repositories"`
+	Branches               []GitBranch             `json:"branches"`
+	Commits                []GitCommit             `json:"commits"`
+	Tags                   []GitTag                `json:"tags"`
+	PullRequests           []PullRequest           `json:"pull_requests"`
+	Builds                 []Build                 `json:"builds"`
+	Deployments            []Deployment            `json:"deployments"`
+	HealthChecks           []HealthCheck           `json:"health_checks"`
+	Links                  []ArtifactLink          `json:"links"`
+	Activity               []ActivityEvent         `json:"activity"`
+	Metrics                Metrics                 `json:"metrics"`
+	Revision               int64                   `json:"revision"`
 }
