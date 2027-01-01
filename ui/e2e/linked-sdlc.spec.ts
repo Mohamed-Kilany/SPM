@@ -1612,7 +1612,17 @@ test('linked SDLC/STLC flow from story to Argo CD health', async ({ page, reques
   await expect(featureRow).toContainText('2/2 passed')
   await expect(featureRow.getByTestId('coverage-evidence-link')).toHaveCount(2)
   await expect(page.getByTestId('coverage-gap-count')).toContainText('0 coverage gaps')
-  await expect(page.getByText('No flaky tests in the last 10 pass/fail executions.')).toBeVisible()
+  // TST-05: the manual run failed CASE_TITLE and the imported JUnit run
+  // passed it, so the windowed history surfaces it as flaky with both exact
+  // pass/fail evidence entries.
+  const flakyPanel = page
+    .locator('section')
+    .filter({ has: page.getByRole('heading', { name: /Flaky tests/ }) })
+  await expect(flakyPanel).toContainText('1 flaky')
+  await expect(flakyPanel).toContainText(CASE_TITLE)
+  await expect(flakyPanel).toContainText('1 passed · 1 failed / 2')
+  await expect(flakyPanel.getByRole('button', { name: /Failed/ })).toBeVisible()
+  await expect(flakyPanel.getByRole('button', { name: /Passed/ })).toBeVisible()
   await expectAccessible(page, 'traceability')
 
   // Marking the feature not applicable removes it from coverage gaps; removing
