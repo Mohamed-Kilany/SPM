@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { MergeStrategy } from '../types/workspace'
 import {
   canonicalMergeMethods,
   effectiveMergePolicyMethods,
@@ -15,7 +16,7 @@ describe('merge policy helpers', () => {
     })
     expect(
       effectiveMergePolicyMethods({
-        allowed_merge_methods: ['rebase', 'squash', 'octopus'],
+        allowed_merge_methods: ['rebase', 'squash', 'octopus'] as unknown as MergeStrategy[],
         default_merge_method: 'squash',
       }),
     ).toEqual({
