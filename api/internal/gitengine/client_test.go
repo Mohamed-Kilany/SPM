@@ -287,6 +287,86 @@ func TestMergePullRequest_ReportsConflict(t *testing.T) {
 	err := c.MergePullRequest(context.Background(), "my-repo", 42)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unexpected status 409")
+	assert.ErrorIs(t, err, ErrMergeConflict)
+}
+
+func TestMergePullRequestWithOptions_SendsPolicyPayload(t *testing.T) {
+	srv, captured := newFakeGitea(http.StatusOK, `{}`)
+	defer srv.Close()
+
+	c := NewWithConfig(srv.URL, "tok", "myorg")
+	deleteBranch := true
+	err := c.MergePullRequestWithOptions(context.Background(), "my-repo", 42, MergeRequestOptions{
+		Method: "SQUASH", Title: "Squash PR", Message: "Squash message",
+		HeadSHA: "head123", DeleteBranch: &deleteBranch,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodPost, captured.method)
+	assert.Equal(t, "/api/v1/repos/myorg/my-repo/pulls/42/merge", captured.path)
+	assert.Equal(t, "squash", captured.body["do"])
+	assert.Equal(t, "Squash PR", captured.body["merge_title_field"])
+	assert.Equal(t, "Squash message", captured.body["merge_message_field"])
+	assert.Equal(t, "head123", captured.body["head_commit_id"])
+	assert.Equal(t, true, captured.body["delete_branch_after_merge"])
+	for key := range captured.body {
+		assert.Equal(t, strings.ToLower(key), key, "provider fields must use lowercase JSON keys")
+	}
+}
+
+func TestMergePullRequestWithOptions_ClassifiesProviderErrors(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   error
+	}{
+		{"conflict 409", http.StatusConflict, `{"message":"merge conflict"}`, ErrMergeConflict},
+		{"unrelated histories 422", http.StatusUnprocessableEntity, `{"message":"Unrelated histories"}`, ErrMergeConflict},
+		{"already merged 405", http.StatusMethodNotAllowed, `{"message":"This pull request is already merged"}`, ErrMergeAlreadyMerged},
+		{"conflict 405", http.StatusMethodNotAllowed, `{"message":"Merge conflict between branches"}`, ErrMergeConflict},
+		{"not ready 405", http.StatusMethodNotAllowed, `{"message":"Not ready to merge"}`, ErrMergeNotAllowed},
+		{"head mismatch 409", http.StatusConflict, `{"message":"head commit mismatch"}`, ErrMergeNotAllowed},
+		{"unprocessable 422", http.StatusUnprocessableEntity, `{"message":"WIP pull request"}`, ErrMergeNotAllowed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := newFakeGitea(tc.status, tc.body)
+			defer srv.Close()
+			c := NewWithConfig(srv.URL, "tok", "myorg")
+			err := c.MergePullRequestWithOptions(context.Background(), "my-repo", 42, MergeRequestOptions{Method: "rebase"})
+			require.Error(t, err)
+			assert.ErrorIs(t, err, tc.want)
+			assert.Contains(t, err.Error(), "unexpected status")
+		})
+	}
+
+	srv, _ := newFakeGitea(http.StatusInternalServerError, `{"message":"server error"}`)
+	defer srv.Close()
+	err := NewWithConfig(srv.URL, "tok", "myorg").MergePullRequestWithOptions(context.Background(), "my-repo", 42, MergeRequestOptions{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unexpected status 500")
+	assert.NotErrorIs(t, err, ErrMergeConflict)
+	assert.NotErrorIs(t, err, ErrMergeNotAllowed)
+}
+
+func TestCompareRefsReturnsTargetCommitCountAndEscapesRefs(t *testing.T) {
+	var capturedPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedPath = r.URL.EscapedPath()
+		require.Equal(t, "token tok", r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"total_commits":2,"commits":[{"sha":"a"},{"sha":"b"}]}`))
+	}))
+	defer srv.Close()
+
+	c := NewWithConfig(srv.URL, "tok", "myorg")
+	result, err := c.CompareRefs(context.Background(), "my-repo", "sourcehead", "feature/code")
+	require.NoError(t, err)
+	assert.Equal(t, 2, result.TotalCommits)
+	assert.Equal(t, "/api/v1/repos/myorg/my-repo/compare/sourcehead...feature/code", capturedPath)
+
+	_, err = c.CompareRefs(context.Background(), "my-repo", "", "feature/code")
+	assert.Error(t, err)
 }
 
 func TestGetRepositoryBranch_ReturnsHeadSHA(t *testing.T) {

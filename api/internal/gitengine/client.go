@@ -308,10 +308,44 @@ func (c *Client) CreatePullRequest(ctx context.Context, repoName, title, head, b
 	return result, nil
 }
 
-// MergePullRequest merges an open pull request in Gitea.
+// MergeRequestOptions controls how Gitea merges a pull request.
+type MergeRequestOptions struct {
+	Method       string
+	Title        string
+	Message      string
+	HeadSHA      string
+	DeleteBranch *bool
+}
+
+// MergePullRequest merges an open pull request in Gitea using the default
+// merge commit strategy.
 func (c *Client) MergePullRequest(ctx context.Context, repoName string, number int) error {
+	return c.MergePullRequestWithOptions(ctx, repoName, number, MergeRequestOptions{Method: "merge"})
+}
+
+// MergePullRequestWithOptions merges an open pull request in Gitea with an
+// explicit strategy, optional commit message/head guard and delete-branch
+// option. The Gitea model binding accepts lowercase JSON field names.
+func (c *Client) MergePullRequestWithOptions(ctx context.Context, repoName string, number int, options MergeRequestOptions) error {
+	method := strings.ToLower(strings.TrimSpace(options.Method))
+	if method == "" {
+		method = "merge"
+	}
+	payload := map[string]interface{}{"do": method}
+	if title := strings.TrimSpace(options.Title); title != "" {
+		payload["merge_title_field"] = title
+	}
+	if message := strings.TrimSpace(options.Message); message != "" {
+		payload["merge_message_field"] = message
+	}
+	if headSHA := strings.TrimSpace(options.HeadSHA); headSHA != "" {
+		payload["head_commit_id"] = headSHA
+	}
+	if options.DeleteBranch != nil {
+		payload["delete_branch_after_merge"] = *options.DeleteBranch
+	}
+	body, _ := json.Marshal(payload)
 	url := c.repoAPIPath(repoName, fmt.Sprintf("/pulls/%d/merge", number))
-	body, _ := json.Marshal(map[string]string{"Do": "merge", "MergeTitleField": ""})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("gitengine: build merge request: %w", err)
@@ -328,9 +362,55 @@ func (c *Client) MergePullRequest(ctx context.Context, repoName string, number i
 		return nil
 	default:
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("gitengine: merge pull request #%d in %q: unexpected status %d: %s",
-			number, repoName, resp.StatusCode, strings.TrimSpace(string(respBody)))
+		bodyText := strings.TrimSpace(string(respBody))
+		baseErr := fmt.Errorf("gitengine: merge pull request #%d in %q: unexpected status %d: %s",
+			number, repoName, resp.StatusCode, bodyText)
+		lowerBody := strings.ToLower(bodyText)
+		retryableMergeError := resp.StatusCode == http.StatusMethodNotAllowed ||
+			resp.StatusCode == http.StatusConflict ||
+			resp.StatusCode == http.StatusUnprocessableEntity
+		switch {
+		case retryableMergeError && strings.Contains(lowerBody, "already merged"):
+			return fmt.Errorf("%w: %w", ErrMergeAlreadyMerged, baseErr)
+		case retryableMergeError &&
+			(strings.Contains(lowerBody, "conflict") || strings.Contains(lowerBody, "unrelated histories")):
+			return fmt.Errorf("%w: %w", ErrMergeConflict, baseErr)
+		case retryableMergeError:
+			return fmt.Errorf("%w: %w", ErrMergeNotAllowed, baseErr)
+		default:
+			return baseErr
+		}
 	}
+}
+
+// CompareResult is the bounded projection of Gitea's compare endpoint. Gitea
+// v1.27 exposes total_commits and commits; callers use TotalCommits to tell how
+// many commits the head ref has that the base ref lacks.
+type CompareResult struct {
+	TotalCommits int               `json:"total_commits"`
+	Commits      []json.RawMessage `json:"commits"`
+}
+
+// CompareRefs compares base...head in the provider. Branch names may contain
+// slashes; both refs stay inside the configured host and repository boundary.
+func (c *Client) CompareRefs(ctx context.Context, repoName, base, head string) (CompareResult, error) {
+	base = strings.TrimSpace(base)
+	head = strings.TrimSpace(head)
+	if base == "" || head == "" {
+		return CompareResult{}, fmt.Errorf("gitengine: compare refs requires base and head")
+	}
+	basehead := escapeContentPath(base) + "..." + escapeContentPath(head)
+	var raw struct {
+		TotalCommits int               `json:"total_commits"`
+		Commits      []json.RawMessage `json:"commits"`
+	}
+	if _, _, err := c.fetchJSON(ctx, c.repoAPIPath(repoName, "/compare/"+basehead), &raw); err != nil {
+		return CompareResult{}, fmt.Errorf("gitengine: compare %s...%s in %q: %w", base, head, repoName, err)
+	}
+	if raw.TotalCommits == 0 && len(raw.Commits) > 0 {
+		raw.TotalCommits = len(raw.Commits)
+	}
+	return CompareResult{TotalCommits: raw.TotalCommits, Commits: raw.Commits}, nil
 }
 
 // GetRepositoryBranch returns a branch's latest commit SHA from Gitea.

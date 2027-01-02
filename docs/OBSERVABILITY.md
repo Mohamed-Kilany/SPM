@@ -214,6 +214,8 @@ are defined in
 |---|---|---|---|
 | `spm_pr_reviews_total` | counter | `state` (`approved`, `changes_requested`, `commented`, `other`), `result` (`submitted`, `dismissed`, `rejected`, `other`) | Review actions and server-side rejections |
 | `spm_pr_review_latency_seconds` | histogram | `state` (`approved`, `changes_requested`, `commented`, `other`) | Time from pull request creation to a submitted review |
+| `spm_pr_merges_total` | counter | `method` (`merge`, `squash`, `rebase`, `other`), `result` (`merged`, `blocked`, `conflict`, `failed`, `already_merged`, `other`) | Merge requests by resolved method and outcome |
+| `spm_pr_merge_duration_seconds` | histogram | `method` (`merge`, `squash`, `rebase`, `other`) | Merge request latency by resolved method |
 
 `result="rejected"` covers self-approval denials, duplicate approvals and
 unauthorized dismissals; the API still records the audit event. Latency buckets
@@ -221,7 +223,12 @@ span one minute to seven days. Review labels are bounded enumerations; reviewer,
 project and PR identifiers are never used as labels. Reviewer assignment,
 review-team CRUD, the review queue and CODEOWNERS gate reasons are observable
 through audit/activity events and merge-box responses and add no new metric
-labels. See [`CODE-REVIEW.md`](CODE-REVIEW.md).
+labels. `result="blocked"` covers merge-policy, conflict and freshness blocks
+before a provider call, `conflict` covers provider-side merge conflicts,
+`failed` covers provider/transport failures, and `already_merged` records the
+idempotent retry path without counting a second merge. Merge labels use only the
+bounded method and result enumerations; commits, branches, reviewers and project
+identifiers are never labels. See [`CODE-REVIEW.md`](CODE-REVIEW.md).
 
 ```promql
 # Review rejection rate
@@ -231,6 +238,12 @@ sum(rate(spm_pr_reviews_total{result="rejected"}[1h]))
 # p90 time from PR creation to approval
 histogram_quantile(0.90,
   sum by (le) (rate(spm_pr_review_latency_seconds{state="approved"}[7d])))
+
+# Merge block rate and p95 merge latency
+sum(rate(spm_pr_merges_total{result="blocked"}[1h]))
+/ clamp_min(sum(rate(spm_pr_merges_total[1h])), 1)
+histogram_quantile(0.95,
+  sum by (le) (rate(spm_pr_merge_duration_seconds[5m])))
 ```
 
 ### Code search

@@ -84,19 +84,32 @@ type pullRequestTarget struct {
 	Provider       string
 	DefaultBranch  string
 	PullRequest    PullRequest
+	ProviderInfo   *gitengine.PullRequestInfo
+}
+
+type pullRequestQueryer interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 func (h *Handler) loadPullRequestTarget(ctx context.Context, projectID, prID uuid.UUID) (pullRequestTarget, error) {
-	pr, err := scanPullRequestRow(h.store.DB().QueryRow(ctx, `
-		SELECT `+pullRequestSelectColumns+`
+	return h.loadPullRequestTargetWith(ctx, h.store.DB(), projectID, prID, false)
+}
+
+func (h *Handler) loadPullRequestTargetWith(ctx context.Context, q pullRequestQueryer, projectID, prID uuid.UUID, forUpdate bool) (pullRequestTarget, error) {
+	query := `
+		SELECT ` + pullRequestSelectColumns + `
 		FROM pull_requests p
 		JOIN git_repositories r ON r.id = p.repository_id
-		WHERE p.id = $1 AND r.project_id = $2`, prID, projectID))
+		WHERE p.id = $1 AND r.project_id = $2`
+	if forUpdate {
+		query += ` FOR UPDATE OF p`
+	}
+	pr, err := scanPullRequestRow(q.QueryRow(ctx, query, prID, projectID))
 	if err != nil {
 		return pullRequestTarget{}, err
 	}
 	var name, provider, defaultBranch string
-	if err := h.store.DB().QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		SELECT name, provider, COALESCE(NULLIF(default_branch, ''), 'main')
 		FROM git_repositories WHERE id = $1 AND project_id = $2`, pr.RepositoryID, projectID).
 		Scan(&name, &provider, &defaultBranch); err != nil {
@@ -1105,9 +1118,11 @@ func (h *Handler) GetPullRequest(c *gin.Context) {
 				apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load review threads")
 				return
 			}
+			providerInfo := info
 			detailTarget := pullRequestTarget{
 				ProjectID: projectID, RepositoryID: target.RepositoryID, RepositoryName: target.RepositoryName,
 				Provider: target.Provider, DefaultBranch: target.DefaultBranch, PullRequest: pr,
+				ProviderInfo: &providerInfo,
 			}
 			mergeBox, boxErr := h.buildPullRequestMergeBox(ctx, projectID, detailTarget, pr.HeadSHA)
 			if boxErr != nil {

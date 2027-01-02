@@ -238,10 +238,24 @@ type mergePolicyInput struct {
 	CodeOwnersError       string
 	CodeOwnerRequirements []CodeOwnerRequirement
 	CodeOwnerTeams        map[string][]string
+	TargetBranch          string
+	MergeableKnown        bool
+	Mergeable             bool
+	ConflictCheckError    string
+	BranchUpToDateKnown   bool
+	BranchUpToDate        bool
+	BranchBehindBy        int
+	FreshnessError        string
 }
 
 func evaluatePullRequestMergeBox(input mergePolicyInput) PullRequestMergeBox {
 	policy := input.Policy
+	normalizedPolicy := policy.Normalized()
+	behindBy := input.BranchBehindBy
+	if behindBy < 0 {
+		behindBy = 0
+	}
+	hasConflicts := strings.TrimSpace(input.ConflictCheckError) == "" && input.MergeableKnown && !input.Mergeable
 	box := PullRequestMergeBox{
 		Reasons:                []string{},
 		RequiredApprovals:      effectiveRequiredApprovals(policy),
@@ -257,6 +271,17 @@ func evaluatePullRequestMergeBox(input mergePolicyInput) PullRequestMergeBox {
 		CodeOwnersLoaded:       input.CodeOwnersLoaded,
 		CodeOwnersSource:       input.CodeOwnersSource,
 		CodeOwnersRequirements: []CodeOwnerRequirement{},
+		AllowedMergeMethods:    normalizedPolicy.AllowedMergeMethods,
+		DefaultMergeMethod:     normalizedPolicy.DefaultMergeMethod,
+		RequireBranchUpToDate:  policy.RequireBranchUpToDate,
+		DeleteBranchOnMerge:    policy.DeleteBranchOnMerge,
+		TargetBranch:           input.TargetBranch,
+		MergeableKnown:         input.MergeableKnown,
+		Mergeable:              input.Mergeable,
+		HasConflicts:           hasConflicts,
+		BranchUpToDateKnown:    input.BranchUpToDateKnown,
+		BranchUpToDate:         input.BranchUpToDate,
+		BranchBehindBy:         behindBy,
 	}
 	reasons := []string{}
 	if policy.RequireLinkedWorkItem && !input.LinkedWorkItem {
@@ -379,6 +404,32 @@ func evaluatePullRequestMergeBox(input mergePolicyInput) PullRequestMergeBox {
 			reasons = append(reasons, "A successful CI build for the source branch or merge commit is required")
 		}
 	}
+	if trimmed := strings.TrimSpace(input.ConflictCheckError); trimmed != "" {
+		reasons = append(reasons, "Merge conflicts could not be verified: "+trimmed)
+	} else if hasConflicts {
+		targetBranch := strings.TrimSpace(input.TargetBranch)
+		if targetBranch != "" {
+			reasons = append(reasons, fmt.Sprintf("Merge conflict: the pull request cannot be merged cleanly into %s; resolve conflicts before merging", targetBranch))
+		} else {
+			reasons = append(reasons, "Merge conflict: the pull request cannot be merged cleanly; resolve conflicts before merging")
+		}
+	}
+	if policy.RequireBranchUpToDate {
+		switch {
+		case !input.BranchUpToDateKnown:
+			reason := "The source branch is not confirmed up to date with the target branch"
+			if trimmed := strings.TrimSpace(input.FreshnessError); trimmed != "" {
+				reason += ": " + trimmed
+			}
+			reasons = append(reasons, reason)
+		case !input.BranchUpToDate:
+			behind := behindBy
+			if behind < 1 {
+				behind = 1
+			}
+			reasons = append(reasons, fmt.Sprintf("The source branch is %d commit(s) behind the target branch; update the branch before merging", behind))
+		}
+	}
 	box.Reasons = append(box.Reasons, reasons...)
 	box.Blocked = len(box.Reasons) > 0
 	return box
@@ -404,7 +455,22 @@ func (h *Handler) buildPullRequestMergeBox(ctx context.Context, projectID uuid.U
 		return PullRequestMergeBox{}, err
 	}
 	pr := target.PullRequest
+	providerInfo := target.ProviderInfo
+	var providerErr error
+	mergeableState := pr.Status == "open" || pr.Status == "draft"
+	if providerInfo == nil && mergeableState && target.Provider == "gitea" && h.git != nil {
+		info, infoErr := h.git.GetPullRequest(ctx, target.RepositoryName, pr.Number)
+		if infoErr != nil {
+			providerErr = infoErr
+		} else {
+			providerInfo = &info
+		}
+	}
 	headSHA := firstNonEmptyText(pr.HeadSHA, candidateSHA)
+	if providerInfo != nil {
+		headSHA = firstNonEmptyText(pr.HeadSHA, candidateSHA, providerInfo.HeadSHA)
+	}
+	targetBranch := firstNonEmptyText(pr.TargetBranch, providerBaseRef(providerInfo), target.DefaultBranch)
 	input := mergePolicyInput{
 		Policy:         policy,
 		AuthorID:       pr.AuthorID,
@@ -412,6 +478,38 @@ func (h *Handler) buildPullRequestMergeBox(ctx context.Context, projectID uuid.U
 		HeadSHA:        headSHA,
 		LinkedWorkItem: pr.WorkItemID != nil,
 		Reviews:        reviews,
+		TargetBranch:   targetBranch,
+	}
+	if mergeableState {
+		switch {
+		case providerErr != nil:
+			input.ConflictCheckError = providerErr.Error()
+		case providerInfo != nil:
+			input.MergeableKnown = true
+			// Gitea reports mergeable=false for merged/closed pull requests;
+			// those are not conflicts and must not block historical detail.
+			input.Mergeable = providerInfo.Mergeable || providerInfo.Merged || providerInfo.State == "closed"
+		}
+	}
+	if policy.RequireBranchUpToDate && mergeableState {
+		comparisonHead := firstNonEmptyText(headSHA, providerHeadSHA(providerInfo))
+		switch {
+		case target.Provider != "gitea" || h.git == nil:
+			input.BranchUpToDateKnown = false
+		case target.RepositoryName == "" || targetBranch == "" || comparisonHead == "":
+			input.BranchUpToDateKnown = false
+			input.FreshnessError = "source or target branch revision is unavailable"
+		default:
+			comparison, compareErr := h.git.CompareRefs(ctx, target.RepositoryName, comparisonHead, targetBranch)
+			if compareErr != nil {
+				input.BranchUpToDateKnown = false
+				input.FreshnessError = compareErr.Error()
+			} else {
+				input.BranchUpToDateKnown = true
+				input.BranchBehindBy = comparison.TotalCommits
+				input.BranchUpToDate = comparison.TotalCommits == 0
+			}
+		}
 	}
 	if policy.RequireCodeOwners {
 		evaluation := h.loadCodeOwnersEvaluation(ctx, projectID, target, headSHA)
@@ -457,6 +555,20 @@ func (h *Handler) buildPullRequestMergeBox(ctx context.Context, projectID uuid.U
 		input.FallbackChecksPassed = lookupErr == nil && status == "success"
 	}
 	return evaluatePullRequestMergeBox(input), nil
+}
+
+func providerHeadSHA(info *gitengine.PullRequestInfo) string {
+	if info == nil {
+		return ""
+	}
+	return strings.TrimSpace(info.HeadSHA)
+}
+
+func providerBaseRef(info *gitengine.PullRequestInfo) string {
+	if info == nil {
+		return ""
+	}
+	return strings.TrimSpace(info.BaseRef)
 }
 
 const pullRequestReviewSelectColumns = `

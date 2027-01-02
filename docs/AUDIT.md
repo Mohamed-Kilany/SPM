@@ -135,7 +135,7 @@ stream tickets. Password changes record `password_changed: true` instead.
 | `repository.create` | `internal/workspace` | Webhook token is never recorded |
 | `branch.create` | `internal/workspace` | - |
 | `pull_request.create` | `internal/workspace` | Number, author, source branch, head SHA and requested reviewers |
-| `pull_request.merge` | `internal/workspace` | Merge commit SHA and server-evaluated approval evidence |
+| `pull_request.merge` | `internal/workspace` | Only emitted once for an actual merge: merge commit SHA, resolved strategy, delete-branch choice and server-evaluated approval evidence; repeated already-merged requests append no row |
 | `review_team.created` | `internal/workspace` | Team slug, description and member list |
 | `review_team.updated` | `internal/workspace` | Before/after name, slug, description and members |
 | `review_team.deleted` | `internal/workspace` | Removed team name and slug |

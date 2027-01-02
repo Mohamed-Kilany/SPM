@@ -13,7 +13,14 @@ import { useToastStore } from '../../stores/toastStore'
 import { api, isRevisionConflict, revisionConflictMessage } from '../../api/client'
 import { dateInputValue, statusLabel } from '../../lib/workspace'
 import { formatDateTime, shortId, timeAgo } from '../../lib/format'
-import type { Build, Deployment, Environment, GitRepository, ProjectSettings, PullRequest, Release, ReleaseReadiness, ReleaseScopeException } from '../../types/workspace'
+import {
+  effectiveMergePolicyMethods,
+  MERGE_METHODS,
+  mergeBoxBlockReason,
+  mergeBoxMethods,
+  mergeMethodLabel,
+} from '../../lib/merge'
+import type { Build, Deployment, Environment, GitRepository, MergeStrategy, ProjectSettings, PullRequest, PullRequestMergeBox, Release, ReleaseReadiness, ReleaseScopeException } from '../../types/workspace'
 
 const store = useWorkspaceStore()
 const auth = useAuthStore()
@@ -360,6 +367,10 @@ const settingsForm = reactive<ProjectSettings>({
     required_approvals: 1,
     allow_self_approval: false,
     require_codeowners: false,
+    allowed_merge_methods: ['merge', 'squash', 'rebase'],
+    default_merge_method: 'merge',
+    require_branch_up_to_date: false,
+    delete_branch_on_merge: false,
   },
   board: {
     wip_limits: {},
@@ -376,12 +387,17 @@ function openSettings(): void {
   if (!canManageSettings.value) return
   const settings = store.project?.settings
   if (settings) {
+    const methods = effectiveMergePolicyMethods(settings.merge_policy)
     Object.assign(settingsForm, {
       merge_policy: {
         ...settings.merge_policy,
         required_approvals: settings.merge_policy?.required_approvals ?? 1,
         allow_self_approval: settings.merge_policy?.allow_self_approval ?? false,
         require_codeowners: settings.merge_policy?.require_codeowners ?? false,
+        allowed_merge_methods: methods.allowed,
+        default_merge_method: methods.defaultMethod,
+        require_branch_up_to_date: settings.merge_policy?.require_branch_up_to_date ?? false,
+        delete_branch_on_merge: settings.merge_policy?.delete_branch_on_merge ?? false,
       },
       board: {
         wip_limits: { ...(settings.board?.wip_limits ?? {}) },
@@ -398,8 +414,41 @@ function openSettings(): void {
   settingsModal.value = true
 }
 
+function isMergeMethodAllowed(method: MergeStrategy): boolean {
+  return (settingsForm.merge_policy.allowed_merge_methods ?? []).includes(method)
+}
+
+function isOnlyAllowedMethod(method: MergeStrategy): boolean {
+  const allowed = settingsForm.merge_policy.allowed_merge_methods ?? []
+  return allowed.length <= 1 && allowed.includes(method)
+}
+
+function toggleAllowedMergeMethod(method: MergeStrategy): void {
+  const current = new Set(settingsForm.merge_policy.allowed_merge_methods ?? [])
+  if (current.has(method)) {
+    if (current.size <= 1) return
+    current.delete(method)
+  } else {
+    current.add(method)
+  }
+  const next = MERGE_METHODS.filter((entry) => current.has(entry))
+  settingsForm.merge_policy.allowed_merge_methods = next
+  const defaultMethod = settingsForm.merge_policy.default_merge_method
+  if (!defaultMethod || !next.includes(defaultMethod)) {
+    settingsForm.merge_policy.default_merge_method = next.includes('merge') ? 'merge' : next[0]
+  }
+}
+
 async function saveSettings(): Promise<void> {
   if (!canManageSettings.value) return
+  const allowed = settingsForm.merge_policy.allowed_merge_methods ?? []
+  if (!allowed.length) {
+    settingsError.value = 'Select at least one merge method.'
+    return
+  }
+  if (!settingsForm.merge_policy.default_merge_method || !allowed.includes(settingsForm.merge_policy.default_merge_method)) {
+    settingsForm.merge_policy.default_merge_method = allowed.includes('merge') ? 'merge' : allowed[0]
+  }
   settingsBusy.value = true
   settingsError.value = ''
   try {
@@ -614,20 +663,83 @@ async function savePr(): Promise<void> {
 const mergeOpen = ref(false)
 const mergeBusy = ref(false)
 const mergePrTarget = ref<PullRequest | null>(null)
+const mergeBox = ref<PullRequestMergeBox | null>(null)
+const mergeBoxLoading = ref(false)
+const mergeBoxError = ref('')
+const mergeMethod = ref<MergeStrategy>('merge')
+const mergeCommitMessage = ref('')
+const mergeDeleteBranch = ref(false)
+const mergeError = ref('')
+let mergeLoadGeneration = 0
+
+const mergeAllowedMethods = computed(() => mergeBoxMethods(mergeBox.value).allowed)
+const mergeBlockedReason = computed(() => mergeBoxBlockReason(mergeBox.value))
+const mergeConfirmDisabled = computed(
+  () =>
+    mergeBusy.value ||
+    mergeBoxLoading.value ||
+    Boolean(mergeBoxError.value) ||
+    !mergeBox.value ||
+    Boolean(mergeBlockedReason.value),
+)
+const mergeDisabledTitle = computed(() => {
+  if (mergeBoxLoading.value) return 'Checking merge policy'
+  if (mergeBoxError.value) return `Merge policy could not be loaded: ${mergeBoxError.value}`
+  if (mergeBlockedReason.value) return mergeBlockedReason.value
+  if (!mergeBox.value) return 'Merge policy is not available'
+  return ''
+})
+
+async function loadMergeBox(pr: PullRequest): Promise<void> {
+  const generation = ++mergeLoadGeneration
+  mergeBoxLoading.value = true
+  mergeBoxError.value = ''
+  try {
+    const detail = await api.getPullRequest(store.projectId, pr.id)
+    if (generation !== mergeLoadGeneration) return
+    const box = detail.merge_box ?? null
+    mergeBox.value = box
+    const methods = mergeBoxMethods(box)
+    mergeMethod.value = methods.defaultMethod
+    mergeDeleteBranch.value = box?.delete_branch_on_merge ?? false
+  } catch (error) {
+    if (generation !== mergeLoadGeneration) return
+    mergeBox.value = null
+    mergeBoxError.value = error instanceof Error ? error.message : 'Failed to evaluate merge policy'
+  } finally {
+    if (generation === mergeLoadGeneration) mergeBoxLoading.value = false
+  }
+}
 
 function openMerge(pr: PullRequest): void {
   if (!canMerge.value) return
   mergePrTarget.value = pr
+  mergeBox.value = null
+  mergeBoxError.value = ''
+  mergeError.value = ''
+  mergeMethod.value = 'merge'
+  mergeCommitMessage.value = ''
+  mergeDeleteBranch.value = false
   mergeOpen.value = true
+  void loadMergeBox(pr)
 }
+
+watch(mergeOpen, (open) => {
+  if (!open) mergeLoadGeneration += 1
+})
 
 async function confirmMerge(): Promise<void> {
   if (!canMerge.value) return
   const pr = mergePrTarget.value
-  if (!pr || mergeBusy.value) return
+  if (!pr || mergeConfirmDisabled.value) return
   mergeBusy.value = true
+  mergeError.value = ''
   try {
-    await api.mergePullRequest(store.projectId, pr.id, '')
+    await api.mergePullRequest(store.projectId, pr.id, {
+      strategy: mergeMethod.value,
+      commit_message: mergeCommitMessage.value.trim() || undefined,
+      delete_branch: mergeDeleteBranch.value,
+    })
     mergeOpen.value = false
     await store.refresh()
     toast.success(
@@ -635,7 +747,8 @@ async function confirmMerge(): Promise<void> {
       'Merge complete',
     )
   } catch (error) {
-    toast.error(error instanceof Error ? error.message : 'Merge failed', 'Source control')
+    mergeError.value = error instanceof Error ? error.message : 'Merge failed'
+    toast.error(mergeError.value, 'Source control')
   } finally {
     mergeBusy.value = false
   }
@@ -1752,10 +1865,69 @@ async function addException(): Promise<void> {
 
     <!-- Merge modal -->
     <BaseModal v-model="mergeOpen" title="Merge pull request" :description="mergePrTarget ? `#${mergePrTarget.number} ${mergePrTarget.title}` : ''" max-width="md" :persistent="mergeBusy">
-      <div class="space-y-4"></div>
+      <div class="space-y-4">
+        <div v-if="mergeBoxLoading" class="text-xs text-slate-500" role="status" data-testid="merge-box-loading">
+          Checking merge policy…
+        </div>
+        <div v-else-if="mergeBoxError" class="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700" role="alert" data-testid="merge-box-error">
+          Merge policy could not be loaded: {{ mergeBoxError }}
+        </div>
+        <template v-else-if="mergeBox">
+          <div
+            class="rounded-xl border p-3"
+            :class="mergeBox.blocked ? 'border-amber-200 bg-amber-50' : 'border-emerald-200 bg-emerald-50'"
+            data-testid="merge-box-summary"
+          >
+            <p class="text-xs font-semibold uppercase tracking-wide" :class="mergeBox.blocked ? 'text-amber-900' : 'text-emerald-900'">
+              {{ mergeBox.blocked ? 'Merge blocked' : 'Ready to merge' }}
+            </p>
+            <ul v-if="mergeBox.blocked && mergeBox.reasons.length" class="mt-1 list-disc space-y-0.5 pl-4 text-xs text-amber-950" data-testid="merge-box-reasons">
+              <li v-for="(reason, index) in mergeBox.reasons" :key="index">{{ reason }}</li>
+            </ul>
+            <p class="mt-1 text-[11px] text-slate-600">
+              <span v-if="mergeBox.target_branch">Target {{ mergeBox.target_branch }}</span>
+              <span v-if="mergeBox.mergeable_known"> · {{ mergeBox.has_conflicts ? 'Conflicts detected' : 'No merge conflicts' }}</span>
+              <span v-if="mergeBox.branch_up_to_date_known">
+                · {{ mergeBox.branch_up_to_date ? 'Branch up to date' : `Branch ${mergeBox.branch_behind_by ?? 1} commit(s) behind` }}
+              </span>
+              <span v-else-if="mergeBox.require_branch_up_to_date"> · Branch freshness not verified</span>
+            </p>
+          </div>
+          <div class="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label class="field-label" for="delivery-merge-method">Merge method</label>
+              <select id="delivery-merge-method" v-model="mergeMethod" class="field-input" data-testid="merge-method-select">
+                <option v-for="method in mergeAllowedMethods" :key="method" :value="method">{{ mergeMethodLabel(method) }}</option>
+              </select>
+            </div>
+            <div>
+              <span class="field-label">Source branch</span>
+              <label class="flex items-center gap-2 text-xs text-slate-600">
+                <input v-model="mergeDeleteBranch" type="checkbox" class="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" data-testid="merge-delete-branch" />
+                Delete branch after merge
+              </label>
+            </div>
+          </div>
+          <div>
+            <label class="field-label" for="delivery-merge-message">Commit message (optional)</label>
+            <input id="delivery-merge-message" v-model="mergeCommitMessage" class="field-input" placeholder="Merge commit message" />
+          </div>
+          <p v-if="mergeBlockedReason" class="text-xs font-medium text-amber-800" data-testid="merge-blocked-reason">
+            Merge disabled: {{ mergeBlockedReason }}
+          </p>
+        </template>
+        <p v-if="mergeError" class="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700" role="alert" data-testid="merge-error">{{ mergeError }}</p>
+      </div>
       <template #footer>
         <button type="button" class="btn-secondary" :disabled="mergeBusy" @click="mergeOpen = false">Cancel</button>
-        <button type="button" class="btn-primary" :disabled="mergeBusy" @click="confirmMerge">
+        <button
+          type="button"
+          class="btn-primary"
+          :disabled="mergeConfirmDisabled"
+          :title="mergeDisabledTitle"
+          data-testid="merge-confirm"
+          @click="confirmMerge"
+        >
           <AppIcon v-if="mergeBusy" name="loader" :size="14" class="animate-spin" /> Merge in Gitea
         </button>
       </template>
@@ -2022,6 +2194,49 @@ async function addException(): Promise<void> {
               <span class="font-semibold text-slate-800">Required approvals</span>
               <input v-model.number="settingsForm.merge_policy.required_approvals" type="number" min="0" max="20" class="field-input w-20 py-1 text-xs" aria-label="Required approvals" />
               <span class="text-slate-500">Distinct non-author approvals on the current head.</span>
+            </label>
+          </div>
+        </div>
+        <div class="rounded-xl border border-slate-200 p-4">
+          <p class="text-sm font-semibold text-slate-800">Merge methods</p>
+          <div class="mt-3 flex flex-wrap gap-4">
+            <label v-for="method in MERGE_METHODS" :key="method" class="flex items-center gap-2 text-xs text-slate-600">
+              <input
+                type="checkbox"
+                class="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                :checked="isMergeMethodAllowed(method)"
+                :disabled="isOnlyAllowedMethod(method)"
+                :data-testid="`merge-policy-method-${method}`"
+                @change="toggleAllowedMergeMethod(method)"
+              />
+              <span class="font-semibold text-slate-800">{{ mergeMethodLabel(method) }}</span>
+            </label>
+          </div>
+          <div class="mt-3 max-w-xs">
+            <label class="field-label" for="merge-policy-default-method">Default merge method</label>
+            <select
+              id="merge-policy-default-method"
+              v-model="settingsForm.merge_policy.default_merge_method"
+              class="field-input py-1.5 text-xs"
+              data-testid="merge-policy-default-method"
+            >
+              <option
+                v-for="method in settingsForm.merge_policy.allowed_merge_methods ?? []"
+                :key="method"
+                :value="method"
+              >
+                {{ mergeMethodLabel(method) }}
+              </option>
+            </select>
+          </div>
+          <div class="mt-3 space-y-2.5">
+            <label class="flex items-start gap-3 text-xs text-slate-600">
+              <input v-model="settingsForm.merge_policy.require_branch_up_to_date" type="checkbox" class="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" data-testid="merge-policy-up-to-date" />
+              <span><span class="font-semibold text-slate-800">Require branch up to date.</span> Block merge until the source branch contains the target branch head; unknown comparisons fail closed.</span>
+            </label>
+            <label class="flex items-start gap-3 text-xs text-slate-600">
+              <input v-model="settingsForm.merge_policy.delete_branch_on_merge" type="checkbox" class="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" data-testid="merge-policy-delete-branch" />
+              <span><span class="font-semibold text-slate-800">Delete branch on merge.</span> Remove the source branch after a successful merge unless the merge request overrides it.</span>
             </label>
           </div>
         </div>

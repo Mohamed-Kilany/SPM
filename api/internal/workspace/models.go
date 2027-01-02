@@ -5,6 +5,8 @@
 package workspace
 
 import (
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -55,6 +57,30 @@ const (
 	TestSkipped = "skipped"
 )
 
+// Canonical merge strategies supported by the merge box and provider client.
+// The order is stable so stored policy and API responses are deterministic.
+const (
+	MergeMethodMerge  = "merge"
+	MergeMethodSquash = "squash"
+	MergeMethodRebase = "rebase"
+)
+
+// CanonicalMergeMethods lists every supported merge method in canonical order.
+var CanonicalMergeMethods = []string{MergeMethodMerge, MergeMethodSquash, MergeMethodRebase}
+
+func canonicalMergeMethod(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case MergeMethodMerge:
+		return MergeMethodMerge, true
+	case MergeMethodSquash:
+		return MergeMethodSquash, true
+	case MergeMethodRebase:
+		return MergeMethodRebase, true
+	default:
+		return "", false
+	}
+}
+
 // MergePolicy controls the evidence required before a pull request can be
 // merged from the delivery console. Defaults are deliberately conservative but
 // can be relaxed per project for early-stage repositories.
@@ -71,6 +97,110 @@ type MergePolicy struct {
 	// RequireCodeOwners requires a current-head approval from an owner matched
 	// by the repository's CODEOWNERS file for each changed path.
 	RequireCodeOwners bool `json:"require_codeowners"`
+	// AllowedMergeMethods is the canonical subset of merge, squash and rebase
+	// the project permits. Empty/nil stored or zero-value policies preserve the
+	// historical single "merge" method.
+	AllowedMergeMethods []string `json:"allowed_merge_methods"`
+	// DefaultMergeMethod is selected when a merge request omits a strategy. It
+	// must be one of AllowedMergeMethods.
+	DefaultMergeMethod string `json:"default_merge_method"`
+	// RequireBranchUpToDate blocks merge until the source head contains every
+	// commit on the target branch. Unknown comparison results fail closed.
+	RequireBranchUpToDate bool `json:"require_branch_up_to_date"`
+	// DeleteBranchOnMerge deletes the source branch after a successful merge
+	// unless the request overrides it explicitly.
+	DeleteBranchOnMerge bool `json:"delete_branch_on_merge"`
+}
+
+func normalizeMergePolicy(policy MergePolicy, strict bool) (MergePolicy, error) {
+	allowedSet := map[string]bool{}
+	switch {
+	case policy.AllowedMergeMethods == nil && !strict:
+		allowedSet[MergeMethodMerge] = true
+	case policy.AllowedMergeMethods == nil:
+		for _, method := range CanonicalMergeMethods {
+			allowedSet[method] = true
+		}
+	default:
+		if strict && len(policy.AllowedMergeMethods) == 0 {
+			return MergePolicy{}, fmt.Errorf("At least one merge method must be allowed")
+		}
+		for _, raw := range policy.AllowedMergeMethods {
+			if strings.TrimSpace(raw) == "" {
+				continue
+			}
+			method, ok := canonicalMergeMethod(raw)
+			if !ok {
+				if strict {
+					return MergePolicy{}, fmt.Errorf("Unsupported merge method %q; allowed methods are merge, squash and rebase", raw)
+				}
+				continue
+			}
+			allowedSet[method] = true
+		}
+		if len(allowedSet) == 0 {
+			if strict {
+				return MergePolicy{}, fmt.Errorf("At least one merge method must be allowed")
+			}
+			allowedSet[MergeMethodMerge] = true
+		}
+	}
+	allowed := make([]string, 0, len(allowedSet))
+	for _, method := range CanonicalMergeMethods {
+		if allowedSet[method] {
+			allowed = append(allowed, method)
+		}
+	}
+	if len(allowed) == 0 {
+		allowed = []string{MergeMethodMerge}
+		allowedSet[MergeMethodMerge] = true
+	}
+	defaultMethod := strings.TrimSpace(policy.DefaultMergeMethod)
+	if defaultMethod != "" {
+		method, ok := canonicalMergeMethod(defaultMethod)
+		if !ok {
+			if strict {
+				return MergePolicy{}, fmt.Errorf("Unsupported default merge method %q; expected merge, squash or rebase", policy.DefaultMergeMethod)
+			}
+			defaultMethod = ""
+		} else if !allowedSet[method] {
+			if strict {
+				return MergePolicy{}, fmt.Errorf("Default merge method %q must be one of the allowed methods (%s)", policy.DefaultMergeMethod, strings.Join(allowed, ", "))
+			}
+			defaultMethod = ""
+		} else {
+			defaultMethod = method
+		}
+	}
+	if defaultMethod == "" {
+		if allowedSet[MergeMethodMerge] {
+			defaultMethod = MergeMethodMerge
+		} else {
+			defaultMethod = allowed[0]
+		}
+	}
+	policy.AllowedMergeMethods = allowed
+	policy.DefaultMergeMethod = defaultMethod
+	return policy, nil
+}
+
+// Normalized returns a tolerant, canonical form suitable for stored settings
+// and zero-value policies passed directly to the merge evaluator.
+func (p MergePolicy) Normalized() MergePolicy {
+	normalized, _ := normalizeMergePolicy(p, false)
+	return normalized
+}
+
+// EffectiveAllowedMergeMethods returns the canonical allowed methods for this
+// policy, defaulting a zero-value policy to the historical single merge mode.
+func (p MergePolicy) EffectiveAllowedMergeMethods() []string {
+	return p.Normalized().AllowedMergeMethods
+}
+
+// EffectiveDefaultMergeMethod returns the strategy used when a merge request
+// omits one.
+func (p MergePolicy) EffectiveDefaultMergeMethod() string {
+	return p.Normalized().DefaultMergeMethod
 }
 
 // BoardSettings carries the project board policy. WIP limits are keyed by the
@@ -104,6 +234,8 @@ func DefaultProjectSettings() ProjectSettings {
 			RequirePassingChecks:  true,
 			RequiredApprovals:     1,
 			AllowSelfApproval:     false,
+			AllowedMergeMethods:   []string{MergeMethodMerge, MergeMethodSquash, MergeMethodRebase},
+			DefaultMergeMethod:    MergeMethodMerge,
 		},
 		Board: BoardSettings{
 			WIPLimits:    map[string]int{},
@@ -859,6 +991,17 @@ type PullRequestMergeBox struct {
 	CodeOwnersLoaded       bool                   `json:"codeowners_loaded"`
 	CodeOwnersSource       string                 `json:"codeowners_source"`
 	CodeOwnersRequirements []CodeOwnerRequirement `json:"codeowners_requirements"`
+	AllowedMergeMethods    []string               `json:"allowed_merge_methods"`
+	DefaultMergeMethod     string                 `json:"default_merge_method"`
+	RequireBranchUpToDate  bool                   `json:"require_branch_up_to_date"`
+	DeleteBranchOnMerge    bool                   `json:"delete_branch_on_merge"`
+	TargetBranch           string                 `json:"target_branch"`
+	MergeableKnown         bool                   `json:"mergeable_known"`
+	Mergeable              bool                   `json:"mergeable"`
+	HasConflicts           bool                   `json:"has_conflicts"`
+	BranchUpToDateKnown    bool                   `json:"branch_up_to_date_known"`
+	BranchUpToDate         bool                   `json:"branch_up_to_date"`
+	BranchBehindBy         int                    `json:"branch_behind_by"`
 }
 
 // Build is a CI execution. Every field is projected from provider evidence;

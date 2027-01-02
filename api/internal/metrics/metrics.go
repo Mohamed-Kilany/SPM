@@ -60,6 +60,8 @@ type Registry struct {
 
 	prReviews       *prometheus.CounterVec
 	prReviewLatency *prometheus.HistogramVec
+	prMerges        *prometheus.CounterVec
+	prMergeDuration *prometheus.HistogramVec
 
 	codeSearchQueries       *prometheus.CounterVec
 	codeSearchQueryDuration *prometheus.HistogramVec
@@ -189,6 +191,15 @@ func New(info BuildInfo) *Registry {
 			Help:    "Time from pull request creation to a submitted review by bounded state.",
 			Buckets: []float64{60, 300, 900, 3600, 14400, 43200, 86400, 259200, 604800},
 		}, []string{"state"}),
+		prMerges: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "spm_pr_merges_total",
+			Help: "Pull request merge attempts by bounded method and result.",
+		}, []string{"method", "result"}),
+		prMergeDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "spm_pr_merge_duration_seconds",
+			Help:    "Pull request merge request latency by bounded method.",
+			Buckets: []float64{0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30},
+		}, []string{"method"}),
 		codeSearchQueries: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "spm_code_search_queries_total",
 			Help: "Code search queries by bounded outcome.",
@@ -299,6 +310,8 @@ func New(info BuildInfo) *Registry {
 		metrics.testRunCompletions,
 		metrics.prReviews,
 		metrics.prReviewLatency,
+		metrics.prMerges,
+		metrics.prMergeDuration,
 		metrics.codeSearchQueries,
 		metrics.codeSearchQueryDuration,
 		metrics.codeSearchIndexRuns,
@@ -499,6 +512,30 @@ func (r *Registry) ObservePullRequestReview(state, result string, elapsed time.D
 	if result == "submitted" && elapsed >= 0 {
 		r.prReviewLatency.WithLabelValues(state).Observe(elapsed.Seconds())
 	}
+}
+
+// ObservePullRequestMerge records one pull request merge attempt. Method and
+// result are bounded enumerations; unknown values collapse to "other" so user
+// input can never create an unbounded series.
+func (r *Registry) ObservePullRequestMerge(method, result string, elapsed time.Duration) {
+	if r == nil {
+		return
+	}
+	switch method {
+	case "merge", "squash", "rebase":
+	default:
+		method = "other"
+	}
+	switch result {
+	case "merged", "blocked", "conflict", "failed", "already_merged":
+	default:
+		result = "other"
+	}
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	r.prMerges.WithLabelValues(method, result).Inc()
+	r.prMergeDuration.WithLabelValues(method).Observe(elapsed.Seconds())
 }
 
 // ObserveCodeSearchQuery records one code search request outcome and latency.
