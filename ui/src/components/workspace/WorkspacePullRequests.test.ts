@@ -651,6 +651,17 @@ describe('WorkspacePullRequests', () => {
         required_checks: ['docs'],
         failing_checks: ['docs'],
         pending_checks: [],
+        allowed_merge_methods: ['merge', 'squash'],
+        default_merge_method: 'squash',
+        require_branch_up_to_date: true,
+        delete_branch_on_merge: true,
+        target_branch: 'main',
+        mergeable_known: true,
+        mergeable: false,
+        has_conflicts: true,
+        branch_up_to_date_known: true,
+        branch_up_to_date: false,
+        branch_behind_by: 2,
       },
     })
     submitPullRequestReview.mockResolvedValue({ ...review, state: 'changes_requested' })
@@ -671,6 +682,14 @@ describe('WorkspacePullRequests', () => {
     expect(mergeBox.text()).toContain('1 stale')
     expect(mergeBox.text()).toContain('Changes requested by Grace Hopper must be resolved or dismissed before merge')
     expect(mergeBox.text()).toContain('Required check "docs" has not reported for this commit')
+    expect(wrapper.get('[data-testid="pr-merge-methods"]').text()).toContain('merge, squash')
+    expect(wrapper.get('[data-testid="pr-merge-methods"]').text()).toContain('default squash')
+    expect(wrapper.get('[data-testid="pr-merge-conflicts"]').text()).toContain('Merge conflicts detected')
+    expect(wrapper.get('[data-testid="pr-merge-freshness"]').text()).toContain('2 commit(s) behind target')
+    expect(wrapper.get('[data-testid="pr-merge-delete-branch"]').text()).toContain('deleted after merge')
+    const mergeButton = wrapper.get('[data-testid="pr-merge-button"]')
+    expect(mergeButton.attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="pr-merge-blocked-hint"]').text()).toContain('Changes requested by Grace Hopper')
 
     const reviewRow = wrapper.get('[data-testid="pr-review-row"]')
     expect(reviewRow.text()).toContain('Grace Hopper')

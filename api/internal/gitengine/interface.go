@@ -19,6 +19,20 @@ var ErrSourceBranchNotFound = errors.New("gitengine: source branch not found")
 // repository rather than silently keeping stale metadata.
 var ErrRepositoryNotFound = errors.New("gitengine: repository not found")
 
+// ErrMergeConflict is returned when the provider rejects a merge because the
+// source cannot be merged cleanly into the target (conflicts or unrelated
+// histories).
+var ErrMergeConflict = errors.New("gitengine: merge conflict")
+
+// ErrMergeNotAllowed is returned when the provider rejects a merge for a
+// reason other than conflicts, such as head mismatch, WIP/draft state or
+// branch protection rules.
+var ErrMergeNotAllowed = errors.New("gitengine: merge not allowed")
+
+// ErrMergeAlreadyMerged is returned when the provider reports the pull request
+// is already merged. Callers treat this as an idempotent completion.
+var ErrMergeAlreadyMerged = errors.New("gitengine: pull request already merged")
+
 // Provisioner defines the Git repository provisioning contract.
 // Implementations are responsible for creating a remote repository
 // (e.g. on Gitea) for a newly created project.

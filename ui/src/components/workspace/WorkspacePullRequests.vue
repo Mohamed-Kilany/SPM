@@ -270,6 +270,15 @@ const detailWarnings = computed(() => detail.value?.warnings ?? [])
 const reviews = computed(() => detail.value?.reviews ?? [])
 const reviewThreads = computed(() => detail.value?.review_threads ?? [])
 const mergeBox = computed(() => detail.value?.merge_box ?? null)
+const mergeBoxAllowedMethods = computed(() => mergeBox.value?.allowed_merge_methods ?? [])
+const mergeBoxDefaultMethod = computed(
+  () => mergeBox.value?.default_merge_method ?? mergeBoxAllowedMethods.value[0] ?? 'merge',
+)
+const mergeBlockReason = computed(() => {
+  const box = mergeBox.value
+  if (!box?.blocked) return ''
+  return box.reasons?.length ? box.reasons.join('; ') : 'Merge policy is not satisfied'
+})
 
 const checks = computed(() => checksResponse.value?.checks ?? [])
 const requiredCheckCount = computed(() => checks.value.filter((check) => check.required).length)
@@ -1251,6 +1260,9 @@ watch(
               v-if="activePr?.status === 'open' && canMerge"
               type="button"
               class="pr-merge-btn"
+              :disabled="Boolean(mergeBlockReason)"
+              :title="mergeBlockReason || 'Merge this pull request'"
+              data-testid="pr-merge-button"
               @click="emit('merge', activePr)"
             >
               Merge PR
@@ -1400,6 +1412,41 @@ watch(
             <p v-else-if="!mergeBox.blocked" class="mt-1 text-xs text-emerald-900">
               All required reviews, checks and linked work are satisfied.
             </p>
+            <p v-if="activePr?.status === 'open' && mergeBlockReason" class="mt-1 text-[11px] font-medium text-amber-900" data-testid="pr-merge-blocked-hint">
+              Merge disabled: {{ mergeBlockReason }}
+            </p>
+            <div class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-600">
+              <span v-if="mergeBoxAllowedMethods.length" data-testid="pr-merge-methods">
+                Methods: {{ mergeBoxAllowedMethods.join(', ') }} · default {{ mergeBoxDefaultMethod }}
+              </span>
+              <span v-if="mergeBox.target_branch" data-testid="pr-merge-target">
+                Target {{ mergeBox.target_branch }}
+              </span>
+              <span
+                v-if="mergeBox.mergeable_known"
+                data-testid="pr-merge-conflicts"
+                :class="mergeBox.has_conflicts ? 'font-semibold text-amber-900' : ''"
+              >
+                {{ mergeBox.has_conflicts ? 'Merge conflicts detected with target branch' : 'No merge conflicts detected' }}
+              </span>
+              <span
+                v-if="mergeBox.branch_up_to_date_known"
+                data-testid="pr-merge-freshness"
+                :class="mergeBox.branch_up_to_date === false ? 'font-semibold text-amber-900' : ''"
+              >
+                {{ mergeBox.branch_up_to_date ? 'Branch is up to date' : `Branch is ${mergeBox.branch_behind_by ?? 1} commit(s) behind target` }}
+              </span>
+              <span
+                v-else-if="mergeBox.require_branch_up_to_date"
+                data-testid="pr-merge-freshness"
+                class="font-semibold text-amber-900"
+              >
+                Branch freshness not verified
+              </span>
+              <span v-if="mergeBox.delete_branch_on_merge" data-testid="pr-merge-delete-branch">
+                Source branch is deleted after merge
+              </span>
+            </div>
             <p v-if="mergeBox.approvals.length" class="mt-1 text-[11px] text-slate-600">
               Approved by {{ mergeBox.approvals.join(', ') }}
             </p>

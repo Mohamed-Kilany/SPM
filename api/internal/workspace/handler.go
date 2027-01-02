@@ -1566,7 +1566,13 @@ func buildTraceability(w Workspace) traceabilityResponse {
 		}
 	}
 	branchesByItem := map[uuid.UUID][]uuid.UUID{}
+	branchByID := map[uuid.UUID]GitBranch{}
+	branchByKey := map[string]uuid.UUID{}
 	for _, b := range w.Branches {
+		branchByID[b.ID] = b
+		if b.Name != "" {
+			branchByKey[b.RepositoryID.String()+":"+b.Name] = b.ID
+		}
 		if b.WorkItemID != nil {
 			branchesByItem[*b.WorkItemID] = append(branchesByItem[*b.WorkItemID], b.ID)
 		}
@@ -1575,6 +1581,27 @@ func buildTraceability(w Workspace) traceabilityResponse {
 	for _, pr := range w.PullRequests {
 		if pr.WorkItemID != nil {
 			prsByItem[*pr.WorkItemID] = append(prsByItem[*pr.WorkItemID], pr)
+		}
+		branchID := pr.SourceBranchID
+		if branchID == nil && pr.SourceBranch != "" {
+			if id, ok := branchByKey[pr.RepositoryID.String()+":"+pr.SourceBranch]; ok {
+				branchID = &id
+			}
+		}
+		if branchID == nil {
+			continue
+		}
+		branch, ok := branchByID[*branchID]
+		if !ok {
+			continue
+		}
+		if branch.WorkItemID != nil {
+			if pr.WorkItemID == nil || *pr.WorkItemID != *branch.WorkItemID {
+				prsByItem[*branch.WorkItemID] = append(prsByItem[*branch.WorkItemID], pr)
+			}
+		}
+		if pr.WorkItemID != nil && branch.WorkItemID == nil {
+			branchesByItem[*pr.WorkItemID] = append(branchesByItem[*pr.WorkItemID], branch.ID)
 		}
 	}
 
@@ -1594,6 +1621,8 @@ func buildTraceability(w Workspace) traceabilityResponse {
 		branchIDs := map[uuid.UUID]bool{}
 		mergeSHAs := map[string]bool{}
 		buildIDs := map[uuid.UUID]bool{}
+		prIDs := map[uuid.UUID]bool{}
+		seenPRs := map[uuid.UUID]bool{}
 		if f.TargetReleaseID != nil {
 			releaseIDs[*f.TargetReleaseID] = true
 		}
@@ -1615,9 +1644,21 @@ func buildTraceability(w Workspace) traceabilityResponse {
 		}
 		for itemID := range itemIDs {
 			for _, branchID := range branchesByItem[itemID] {
-				branchIDs[branchID] = true
+				if _, ok := branchByID[branchID]; ok {
+					branchIDs[branchID] = true
+				}
 			}
 			for _, pr := range prsByItem[itemID] {
+				if pr.SourceBranchID != nil {
+					if _, ok := branchByID[*pr.SourceBranchID]; ok {
+						branchIDs[*pr.SourceBranchID] = true
+					}
+				}
+				if seenPRs[pr.ID] {
+					continue
+				}
+				seenPRs[pr.ID] = true
+				prIDs[pr.ID] = true
 				row.PullRequestIDs = append(row.PullRequestIDs, pr.ID)
 				row.PRCount++
 				if pr.MergeCommitSHA != "" {
@@ -1632,9 +1673,18 @@ func buildTraceability(w Workspace) traceabilityResponse {
 		}
 		row.BranchCount = len(branchIDs)
 		for _, build := range w.Builds {
-			if mergeSHAs[build.CommitSHA] {
+			linked := mergeSHAs[build.CommitSHA]
+			if !linked && build.PullRequestID != nil && prIDs[*build.PullRequestID] {
+				linked = true
+			}
+			if !linked && build.WorkItemID != nil && itemIDs[*build.WorkItemID] {
+				linked = true
+			}
+			if linked {
+				if !buildIDs[build.ID] {
+					row.BuildIDs = append(row.BuildIDs, build.ID)
+				}
 				buildIDs[build.ID] = true
-				row.BuildIDs = append(row.BuildIDs, build.ID)
 			}
 		}
 

@@ -532,6 +532,48 @@ describe('API client code browser requests', () => {
       body: { resolved: true },
     })
   })
+
+  it('sends merge method, commit message and delete-branch options', async () => {
+    const requests: Array<{ url: string; method: string; body: unknown }> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const method = init?.method ?? 'GET'
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined
+        requests.push({ url, method, body })
+        return jsonResponse(200, {
+          id: 'pr-1', status: 'merged', number: 7,
+          merge_commit_sha: 'mergedsha', strategy: 'squash', delete_branch: true,
+          already_merged: false,
+        })
+      }),
+    )
+
+    await api.mergePullRequest('project-1', 'pr-1', 'legacysha')
+    const result = await api.mergePullRequest('project-1', 'pr-1', '', {
+      strategy: 'squash',
+      commit_message: 'Squash and merge',
+      delete_branch: true,
+    })
+
+    expect(requests[0]).toEqual({
+      method: 'POST',
+      url: '/api/v1/projects/project-1/pull-requests/pr-1/merge',
+      body: { merge_commit_sha: 'legacysha' },
+    })
+    expect(requests[1]).toEqual({
+      method: 'POST',
+      url: '/api/v1/projects/project-1/pull-requests/pr-1/merge',
+      body: {
+        strategy: 'squash',
+        commit_message: 'Squash and merge',
+        delete_branch: true,
+      },
+    })
+    expect(result.strategy).toBe('squash')
+    expect(result.delete_branch).toBe(true)
+  })
 })
 
 describe('API client test automation ingestion and coverage', () => {

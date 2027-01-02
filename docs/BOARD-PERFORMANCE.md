@@ -196,9 +196,9 @@ Current measured values on the reference branch:
 
 | Asset | Measured | Budget | Headroom |
 |---|---|---|---|
-| JavaScript, all chunks | 241.7 KiB (247,479 B) | 302.7 KiB (310,000 B) | 61.1 KiB |
-| CSS, all chunks | 12.6 KiB (12,901 B) | 19.5 KiB (20,000 B) | 6.9 KiB |
-| Largest chunk (`ProjectWorkspaceView`) | 120.9 KiB (123,807 B) | 152.6 KiB (156,250 B) | 31.7 KiB |
+| JavaScript, all chunks | 245.3 KiB (251,219 B) | 302.7 KiB (310,000 B) | 57.4 KiB |
+| CSS, all chunks | 12.6 KiB (12,907 B) | 19.5 KiB (20,000 B) | 6.9 KiB |
+| Largest chunk (`ProjectWorkspaceView`) | 124.0 KiB (127,014 B) | 152.6 KiB (156,250 B) | 28.6 KiB |
 
 The largest chunk is the workspace view, which contains the board, planning,
 test lab, delivery and reports tabs in one lazy route chunk. The pull request
@@ -221,7 +221,10 @@ matrix column, coverage gap register, flaky history and import idempotency
 controls in the workspace chunk, which consumed nearly all prior headroom; the
 same change raises all three budgets by 25% — JavaScript 248,000 to 310,000
 bytes, CSS 16,000 to 20,000 bytes and largest chunk 125,000 to 156,250 bytes —
-restoring headroom for upcoming workspace UI work. Splitting the remaining
+restoring headroom for upcoming workspace UI work. `COD-05` adds merge method,
+freshness, delete-branch and live merge-box controls to the delivery/Code merge
+modals and the delivery merge-policy settings inside the workspace chunk,
+leaving 57.4 KiB of total JavaScript headroom. Splitting the remaining
 workspace tabs is a future option if the budget tightens; the board itself is
 not a separate route.
 

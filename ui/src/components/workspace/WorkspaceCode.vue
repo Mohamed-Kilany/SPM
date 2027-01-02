@@ -25,12 +25,15 @@ import {
   MAX_HIGHLIGHT_LINES,
   type SyntaxTokenKind,
 } from '../../lib/highlight'
+import { mergeBoxBlockReason, mergeBoxMethods, mergeMethodLabel } from '../../lib/merge'
 import type {
   CodeSearchResult,
   GitBranch,
   GitCommit,
   GitTag,
+  MergeStrategy,
   PullRequest,
+  PullRequestMergeBox,
   RepositoryBlameResponse,
   RepositoryBranch,
   RepositoryCommit,
@@ -133,6 +136,32 @@ const mergeOpen = ref(false)
 const mergeBusy = ref(false)
 const mergeTarget = ref<PullRequest | null>(null)
 const mergeSha = ref('')
+const mergeBox = ref<PullRequestMergeBox | null>(null)
+const mergeBoxLoading = ref(false)
+const mergeBoxError = ref('')
+const mergeMethod = ref<MergeStrategy>('merge')
+const mergeCommitMessage = ref('')
+const mergeDeleteBranch = ref(false)
+const mergeError = ref('')
+let mergeLoadGeneration = 0
+
+const mergeAllowedMethods = computed(() => mergeBoxMethods(mergeBox.value).allowed)
+const mergeBlockedReason = computed(() => mergeBoxBlockReason(mergeBox.value))
+const mergeConfirmDisabled = computed(
+  () =>
+    mergeBusy.value ||
+    mergeBoxLoading.value ||
+    Boolean(mergeBoxError.value) ||
+    !mergeBox.value ||
+    Boolean(mergeBlockedReason.value),
+)
+const mergeDisabledTitle = computed(() => {
+  if (mergeBoxLoading.value) return 'Checking merge policy'
+  if (mergeBoxError.value) return `Merge policy could not be loaded: ${mergeBoxError.value}`
+  if (mergeBlockedReason.value) return mergeBlockedReason.value
+  if (!mergeBox.value) return 'Merge policy is not available'
+  return ''
+})
 
 const repositories = computed(() => store.repositories)
 const selectedRepository = computed(
@@ -1043,27 +1072,66 @@ async function savePr(): Promise<void> {
   }
 }
 
+async function loadMergeBox(pr: PullRequest): Promise<void> {
+  const generation = ++mergeLoadGeneration
+  mergeBoxLoading.value = true
+  mergeBoxError.value = ''
+  try {
+    const detail = await api.getPullRequest(store.projectId, pr.id)
+    if (generation !== mergeLoadGeneration) return
+    const box = detail.merge_box ?? null
+    mergeBox.value = box
+    const methods = mergeBoxMethods(box)
+    mergeMethod.value = methods.defaultMethod
+    mergeDeleteBranch.value = box?.delete_branch_on_merge ?? false
+  } catch (error) {
+    if (generation !== mergeLoadGeneration) return
+    mergeBox.value = null
+    mergeBoxError.value = error instanceof Error ? error.message : 'Failed to evaluate merge policy'
+  } finally {
+    if (generation === mergeLoadGeneration) mergeBoxLoading.value = false
+  }
+}
+
 function openMerge(pr: PullRequest): void {
   if (!canMerge.value) return
   mergeTarget.value = pr
   mergeSha.value = ''
+  mergeBox.value = null
+  mergeBoxError.value = ''
+  mergeError.value = ''
+  mergeMethod.value = 'merge'
+  mergeCommitMessage.value = ''
+  mergeDeleteBranch.value = false
   mergeOpen.value = true
+  void loadMergeBox(pr)
 }
+
+watch(mergeOpen, (open) => {
+  if (!open) mergeLoadGeneration += 1
+})
 
 async function confirmMerge(): Promise<void> {
   if (!canMerge.value) return
   const pr = mergeTarget.value
-  if (!pr || mergeBusy.value) return
+  if (!pr || mergeConfirmDisabled.value) return
   mergeBusy.value = true
+  mergeError.value = ''
   try {
-    await api.mergePullRequest(store.projectId, pr.id, mergeSha.value.trim())
+    await api.mergePullRequest(store.projectId, pr.id, {
+      merge_commit_sha: mergeSha.value.trim() || undefined,
+      strategy: mergeMethod.value,
+      commit_message: mergeCommitMessage.value.trim() || undefined,
+      delete_branch: mergeDeleteBranch.value,
+    })
     mergeOpen.value = false
     prRefreshKey.value += 1
     await store.refresh()
     await loadLive()
     toast.success(`PR #${pr.number} merged and recorded.`, 'Merge complete')
   } catch (error) {
-    toast.error(error instanceof Error ? error.message : 'Merge failed', 'Source control')
+    mergeError.value = error instanceof Error ? error.message : 'Merge failed'
+    toast.error(mergeError.value, 'Source control')
   } finally {
     mergeBusy.value = false
   }
@@ -1863,14 +1931,72 @@ watch(
       :persistent="mergeBusy"
     >
       <div class="space-y-4">
+        <div v-if="mergeBoxLoading" class="text-xs text-slate-500" role="status" data-testid="code-merge-box-loading">
+          Checking merge policy…
+        </div>
+        <div v-else-if="mergeBoxError" class="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700" role="alert" data-testid="code-merge-box-error">
+          Merge policy could not be loaded: {{ mergeBoxError }}
+        </div>
+        <template v-else-if="mergeBox">
+          <div
+            class="rounded-xl border p-3"
+            :class="mergeBox.blocked ? 'border-amber-200 bg-amber-50' : 'border-emerald-200 bg-emerald-50'"
+            data-testid="code-merge-box-summary"
+          >
+            <p class="text-xs font-semibold uppercase tracking-wide" :class="mergeBox.blocked ? 'text-amber-900' : 'text-emerald-900'">
+              {{ mergeBox.blocked ? 'Merge blocked' : 'Ready to merge' }}
+            </p>
+            <ul v-if="mergeBox.blocked && mergeBox.reasons.length" class="mt-1 list-disc space-y-0.5 pl-4 text-xs text-amber-950" data-testid="code-merge-box-reasons">
+              <li v-for="(reason, index) in mergeBox.reasons" :key="index">{{ reason }}</li>
+            </ul>
+            <p class="mt-1 text-[11px] text-slate-600">
+              <span v-if="mergeBox.target_branch">Target {{ mergeBox.target_branch }}</span>
+              <span v-if="mergeBox.mergeable_known"> · {{ mergeBox.has_conflicts ? 'Conflicts detected' : 'No merge conflicts' }}</span>
+              <span v-if="mergeBox.branch_up_to_date_known">
+                · {{ mergeBox.branch_up_to_date ? 'Branch up to date' : `Branch ${mergeBox.branch_behind_by ?? 1} commit(s) behind` }}
+              </span>
+              <span v-else-if="mergeBox.require_branch_up_to_date"> · Branch freshness not verified</span>
+            </p>
+          </div>
+          <div class="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label class="field-label" for="code-merge-method">Merge method</label>
+              <select id="code-merge-method" v-model="mergeMethod" class="field-input" data-testid="code-merge-method-select">
+                <option v-for="method in mergeAllowedMethods" :key="method" :value="method">{{ mergeMethodLabel(method) }}</option>
+              </select>
+            </div>
+            <div>
+              <span class="field-label">Source branch</span>
+              <label class="flex items-center gap-2 text-xs text-slate-600">
+                <input v-model="mergeDeleteBranch" type="checkbox" class="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" data-testid="code-merge-delete-branch" />
+                Delete branch after merge
+              </label>
+            </div>
+          </div>
+          <div>
+            <label class="field-label" for="code-merge-message">Commit message (optional)</label>
+            <input id="code-merge-message" v-model="mergeCommitMessage" class="field-input" placeholder="Merge commit message" />
+          </div>
+          <p v-if="mergeBlockedReason" class="text-xs font-medium text-amber-800" data-testid="code-merge-blocked-reason">
+            Merge disabled: {{ mergeBlockedReason }}
+          </p>
+        </template>
         <div>
           <label class="field-label" for="code-merge-sha">Merge commit SHA (optional)</label>
           <input id="code-merge-sha" v-model="mergeSha" data-autofocus class="field-input font-mono text-xs" placeholder="Leave blank to use the branch head" />
         </div>
+        <p v-if="mergeError" class="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700" role="alert" data-testid="code-merge-error">{{ mergeError }}</p>
       </div>
       <template #footer>
         <button type="button" class="btn-secondary" :disabled="mergeBusy" @click="mergeOpen = false">Cancel</button>
-        <button type="button" class="btn-primary" :disabled="mergeBusy" @click="confirmMerge">
+        <button
+          type="button"
+          class="btn-primary"
+          :disabled="mergeConfirmDisabled"
+          :title="mergeDisabledTitle"
+          data-testid="code-merge-confirm"
+          @click="confirmMerge"
+        >
           <AppIcon v-if="mergeBusy" name="loader" :size="14" class="animate-spin" />
           {{ mergeBusy ? 'Merging…' : 'Merge pull request' }}
         </button>

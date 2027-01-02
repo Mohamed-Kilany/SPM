@@ -17,6 +17,7 @@ export type WorkItemStatus =
 
 export type Priority = 'low' | 'medium' | 'high' | 'critical'
 export type TestStatus = 'not_run' | 'passed' | 'failed' | 'blocked' | 'skipped'
+export type MergeStrategy = 'merge' | 'squash' | 'rebase'
 
 export interface MergePolicy {
   require_linked_work_item: boolean
@@ -25,6 +26,10 @@ export interface MergePolicy {
   required_approvals: number
   allow_self_approval: boolean
   require_codeowners: boolean
+  allowed_merge_methods?: MergeStrategy[]
+  default_merge_method?: MergeStrategy
+  require_branch_up_to_date?: boolean
+  delete_branch_on_merge?: boolean
 }
 
 // WIP limits are keyed by board column: backlog, ready, in_progress, review,
@@ -1195,6 +1200,17 @@ export interface PullRequestMergeBox {
   codeowners_loaded?: boolean
   codeowners_source?: string
   codeowners_requirements?: CodeOwnerRequirement[]
+  allowed_merge_methods?: MergeStrategy[]
+  default_merge_method?: MergeStrategy
+  require_branch_up_to_date?: boolean
+  delete_branch_on_merge?: boolean
+  target_branch?: string
+  mergeable_known?: boolean
+  mergeable?: boolean
+  has_conflicts?: boolean
+  branch_up_to_date_known?: boolean
+  branch_up_to_date?: boolean
+  branch_behind_by?: number
 }
 
 export interface PullRequestDetailResponse {

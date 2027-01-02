@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"regexp"
@@ -19,6 +20,7 @@ import (
 	"spm-platform/api/internal/audit"
 	"spm-platform/api/internal/auth"
 	"spm-platform/api/internal/gitengine"
+	"spm-platform/api/internal/metrics"
 )
 
 func uuidOrEmpty(id *uuid.UUID) string {
@@ -438,17 +440,296 @@ func (h *Handler) sourceBranchInfo(ctx context.Context, projectID, repositoryID 
 	return name, headSHA, err
 }
 
+type pullRequestMergeRequest struct {
+	MergeCommitSHA string `json:"merge_commit_sha"`
+	Strategy       string `json:"strategy"`
+	CommitMessage  string `json:"commit_message"`
+	DeleteBranch   *bool  `json:"delete_branch"`
+	TargetBranch   string `json:"-"`
+}
+
 type pullRequestUpdate struct {
 	Title                  string    `json:"title"`
 	Description            string    `json:"description"`
 	Status                 string    `json:"status"`
 	MergeCommitSHA         string    `json:"merge_commit_sha"`
+	Strategy               string    `json:"strategy"`
+	CommitMessage          string    `json:"commit_message"`
+	DeleteBranch           *bool     `json:"delete_branch"`
 	TargetBranch           string    `json:"target_branch"`
 	RequestedReviewers     *[]string `json:"requested_reviewers"`
 	RequestedReviewerTeams *[]string `json:"requested_reviewer_teams"`
 }
 
+type pullRequestMergeResult struct {
+	ID             uuid.UUID
+	Status         string
+	Number         int
+	MergeCommitSHA string
+	Strategy       string
+	DeleteBranch   bool
+	AlreadyMerged  bool
+	MergeBox       *PullRequestMergeBox
+}
+
+type pullRequestMergeFailure struct {
+	Status   int
+	Code     string
+	Message  string
+	Details  []string
+	MergeBox *PullRequestMergeBox
+}
+
+func (f *pullRequestMergeFailure) write(c *gin.Context) {
+	if f == nil {
+		return
+	}
+	payload := gin.H{"error": errorBody{Code: f.Code, Message: f.Message}}
+	if len(f.Details) > 0 {
+		payload["details"] = f.Details
+	}
+	if f.MergeBox != nil {
+		payload["merge_box"] = *f.MergeBox
+	}
+	c.JSON(f.Status, payload)
+}
+
+func mergeMetricMethod(raw string) string {
+	if trimmed := strings.TrimSpace(raw); trimmed != "" {
+		return trimmed
+	}
+	return MergeMethodMerge
+}
+
+func resolveMergeStrategy(requested string, box PullRequestMergeBox) (string, string) {
+	trimmed := strings.TrimSpace(requested)
+	if trimmed == "" {
+		if box.DefaultMergeMethod != "" {
+			return box.DefaultMergeMethod, ""
+		}
+		if len(box.AllowedMergeMethods) > 0 {
+			return box.AllowedMergeMethods[0], ""
+		}
+		return MergeMethodMerge, ""
+	}
+	method, ok := canonicalMergeMethod(trimmed)
+	if !ok {
+		return "", fmt.Sprintf("Merge method %q is not supported; allowed methods are %s",
+			requested, strings.Join(box.AllowedMergeMethods, ", "))
+	}
+	for _, allowed := range box.AllowedMergeMethods {
+		if allowed == method {
+			return method, ""
+		}
+	}
+	return "", fmt.Sprintf("Merge method %q is not allowed by project policy; allowed methods are %s",
+		method, strings.Join(box.AllowedMergeMethods, ", "))
+}
+
+func mergeBoxWithAddedReason(box PullRequestMergeBox, reason string) PullRequestMergeBox {
+	box.Blocked = true
+	reasons := append([]string{}, box.Reasons...)
+	reasons = append(reasons, reason)
+	box.Reasons = reasons
+	return box
+}
+
+func mergeBoxWithProviderConflict(box PullRequestMergeBox, err error) PullRequestMergeBox {
+	box.MergeableKnown = true
+	box.Mergeable = false
+	box.HasConflicts = true
+	return mergeBoxWithAddedReason(box, fmt.Sprintf(
+		"Merge conflict: the pull request cannot be merged cleanly; provider reported: %s", err.Error()))
+}
+
+func mergeResultPayload(result *pullRequestMergeResult) gin.H {
+	payload := gin.H{
+		"id": result.ID, "status": result.Status, "number": result.Number,
+		"merge_commit_sha": result.MergeCommitSHA, "already_merged": result.AlreadyMerged,
+	}
+	if result.Strategy != "" {
+		payload["strategy"] = result.Strategy
+		payload["delete_branch"] = result.DeleteBranch
+	}
+	if result.MergeBox != nil {
+		payload["merge_box"] = *result.MergeBox
+	}
+	return payload
+}
+
+func (h *Handler) executePullRequestMerge(c *gin.Context, projectID, prID uuid.UUID, req pullRequestMergeRequest) (*pullRequestMergeResult, *pullRequestMergeFailure) {
+	ctx := c.Request.Context()
+	started := time.Now()
+	metricMethod := mergeMetricMethod(req.Strategy)
+	observe := func(method, result string) {
+		metrics.Default().ObservePullRequestMerge(method, result, time.Since(started))
+	}
+
+	tx, err := h.store.DB().Begin(ctx)
+	if err != nil {
+		observe(metricMethod, "failed")
+		return nil, &pullRequestMergeFailure{Status: http.StatusInternalServerError, Code: "INTERNAL_ERROR", Message: "Failed to lock pull request for merge"}
+	}
+	defer tx.Rollback(ctx)
+
+	target, err := h.loadPullRequestTargetWith(ctx, tx, projectID, prID, true)
+	if errors.Is(err, pgx.ErrNoRows) {
+		observe(metricMethod, "failed")
+		return nil, &pullRequestMergeFailure{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "Pull request not found"}
+	}
+	if err != nil {
+		observe(metricMethod, "failed")
+		return nil, &pullRequestMergeFailure{Status: http.StatusInternalServerError, Code: "INTERNAL_ERROR", Message: "Failed to load pull request"}
+	}
+	pr := target.PullRequest
+	if pr.Status == "merged" {
+		result := &pullRequestMergeResult{
+			ID: prID, Status: "merged", Number: pr.Number,
+			MergeCommitSHA: pr.MergeCommitSHA, AlreadyMerged: true,
+		}
+		observe(metricMethod, "already_merged")
+		return result, nil
+	}
+
+	mergeSHA := firstNonEmptyText(req.MergeCommitSHA, pr.MergeCommitSHA)
+	if mergeSHA == "" && pr.SourceBranchID != nil {
+		_ = tx.QueryRow(ctx, `SELECT COALESCE(head_commit_sha,'') FROM git_branches WHERE id=$1`, *pr.SourceBranchID).Scan(&mergeSHA)
+	}
+	mergeSHA = firstNonEmptyText(mergeSHA, pr.HeadSHA)
+
+	mergeBox, err := h.buildPullRequestMergeBox(ctx, projectID, target, mergeSHA)
+	if err != nil {
+		observe(metricMethod, "failed")
+		return nil, &pullRequestMergeFailure{Status: http.StatusInternalServerError, Code: "INTERNAL_ERROR", Message: "Failed to evaluate merge policy"}
+	}
+	strategy, strategyError := resolveMergeStrategy(req.Strategy, mergeBox)
+	if strategyError != "" {
+		blockedBox := mergeBoxWithAddedReason(mergeBox, strategyError)
+		observe(metricMethod, "blocked")
+		return nil, &pullRequestMergeFailure{
+			Status:   http.StatusUnprocessableEntity,
+			Code:     "MERGE_POLICY_BLOCKED",
+			Message:  "Merge blocked: " + strings.Join(blockedBox.Reasons, "; "),
+			Details:  blockedBox.Reasons,
+			MergeBox: &blockedBox,
+		}
+	}
+	if mergeBox.Blocked {
+		resultLabel := "blocked"
+		if mergeBox.HasConflicts {
+			resultLabel = "conflict"
+		}
+		observe(strategy, resultLabel)
+		return nil, &pullRequestMergeFailure{
+			Status:   http.StatusUnprocessableEntity,
+			Code:     "MERGE_POLICY_BLOCKED",
+			Message:  "Merge blocked: " + strings.Join(mergeBox.Reasons, "; "),
+			Details:  mergeBox.Reasons,
+			MergeBox: &mergeBox,
+		}
+	}
+
+	deleteBranch := mergeBox.DeleteBranchOnMerge
+	if req.DeleteBranch != nil {
+		deleteBranch = *req.DeleteBranch
+	}
+	if target.Provider == "gitea" && h.git != nil {
+		headSHA := firstNonEmptyText(pr.HeadSHA, mergeSHA)
+		options := gitengine.MergeRequestOptions{
+			Method:       strategy,
+			Message:      req.CommitMessage,
+			HeadSHA:      headSHA,
+			DeleteBranch: &deleteBranch,
+		}
+		mergeErr := h.git.MergePullRequestWithOptions(ctx, target.RepositoryName, pr.Number, options)
+		if mergeErr != nil {
+			switch {
+			case errors.Is(mergeErr, gitengine.ErrMergeConflict):
+				conflictBox := mergeBoxWithProviderConflict(mergeBox, mergeErr)
+				observe(strategy, "conflict")
+				return nil, &pullRequestMergeFailure{
+					Status:   http.StatusUnprocessableEntity,
+					Code:     "MERGE_CONFLICT",
+					Message:  "Merge conflict: " + mergeErr.Error(),
+					Details:  conflictBox.Reasons,
+					MergeBox: &conflictBox,
+				}
+			case errors.Is(mergeErr, gitengine.ErrMergeAlreadyMerged):
+				// The provider already merged this PR (for example after a
+				// timeout); finish the local transition without merging again.
+			default:
+				observe(strategy, "failed")
+				return nil, &pullRequestMergeFailure{Status: http.StatusUnprocessableEntity, Code: "GIT_MERGE_FAILED", Message: mergeErr.Error()}
+			}
+		}
+		// The merge commit is created by Gitea; use the target branch head as
+		// the authoritative SHA so the queued build and traceability evidence
+		// point at the commit that is actually on the protected branch.
+		targetBranch := firstNonEmptyText(req.TargetBranch, pr.TargetBranch, target.DefaultBranch)
+		if sha, lookupErr := h.git.GetRepositoryBranch(ctx, target.RepositoryName, targetBranch); lookupErr == nil && sha != "" {
+			mergeSHA = sha
+		}
+	}
+
+	tag, err := tx.Exec(ctx, `
+		UPDATE pull_requests SET status='merged',
+			merge_commit_sha=CASE WHEN $3 <> '' THEN $3 ELSE merge_commit_sha END,
+			merged_at=COALESCE(merged_at,NOW()), updated_at=NOW()
+		WHERE id=$1 AND repository_id IN (SELECT id FROM git_repositories WHERE project_id=$2)`,
+		prID, projectID, mergeSHA)
+	if err != nil || tag.RowsAffected() == 0 {
+		observe(strategy, "failed")
+		return nil, &pullRequestMergeFailure{Status: http.StatusInternalServerError, Code: "INTERNAL_ERROR", Message: "Failed to record merge"}
+	}
+	branchStatus := "merged"
+	if deleteBranch {
+		branchStatus = "deleted"
+	}
+	if pr.SourceBranchID != nil {
+		_, _ = tx.Exec(ctx, `
+			UPDATE git_branches SET status=$2, merged_at=COALESCE(merged_at,NOW()), updated_at=NOW()
+			WHERE id=$1`, *pr.SourceBranchID, branchStatus)
+	} else if sourceBranch := strings.TrimSpace(pr.SourceBranch); sourceBranch != "" {
+		_, _ = tx.Exec(ctx, `
+			UPDATE git_branches SET status=$3, merged_at=COALESCE(merged_at,NOW()), updated_at=NOW()
+			WHERE repository_id=$1 AND name=$2 AND name <> $4`,
+			target.RepositoryID, sourceBranch, branchStatus, firstNonEmptyText(pr.TargetBranch, target.DefaultBranch))
+	}
+	if pr.WorkItemID != nil {
+		_, _ = tx.Exec(ctx, `
+			UPDATE work_items
+			SET status = CASE WHEN type='bug' THEN 'fixed' ELSE 'in_review' END, updated_at = NOW()
+			WHERE id=$1 AND status NOT IN ('done','closed','cancelled','verified','fixed')`, *pr.WorkItemID)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		observe(strategy, "failed")
+		return nil, &pullRequestMergeFailure{Status: http.StatusInternalServerError, Code: "INTERNAL_ERROR", Message: "Failed to record merge"}
+	}
+
+	// Builds are created only by the Gitea Actions reconciliation path.
+	h.recordActivity(ctx, projectID, actorID(c), "pull_request", &prID, "merged",
+		"Merged PR #"+itoa(pr.Number), map[string]interface{}{
+			"merge_commit_sha": mergeSHA, "strategy": strategy, "delete_branch": deleteBranch,
+		})
+	h.recordAudit(c, projectID, audit.Entry{
+		Action: "pull_request.merge", TargetType: "pull_request", TargetID: prID.String(),
+		Result: "success", After: map[string]any{
+			"number": pr.Number, "merge_commit_sha": mergeSHA,
+			"strategy": strategy, "delete_branch": deleteBranch,
+			"approval_count": mergeBox.ApprovalCount, "approvals": mergeBox.Approvals,
+		},
+	})
+	observe(strategy, "merged")
+	box := mergeBox
+	return &pullRequestMergeResult{
+		ID: prID, Status: "merged", Number: pr.Number, MergeCommitSHA: mergeSHA,
+		Strategy: strategy, DeleteBranch: deleteBranch, MergeBox: &box,
+	}, nil
+}
+
 // MergePullRequest merges the remote Gitea pull request and records the outcome.
+// Repeated requests for an already-merged PR return the stable merged result
+// without calling the provider again, auditing a second merge or double-merging.
 func (h *Handler) MergePullRequest(c *gin.Context) {
 	projectID, ok := parseProjectID(c)
 	if !ok {
@@ -458,89 +739,14 @@ func (h *Handler) MergePullRequest(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var req struct {
-		MergeCommitSHA string `json:"merge_commit_sha"`
-	}
+	var req pullRequestMergeRequest
 	_ = c.ShouldBindJSON(&req)
-	ctx := c.Request.Context()
-	target, err := h.loadPullRequestTarget(ctx, projectID, prID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		apiError(c, http.StatusNotFound, "NOT_FOUND", "Pull request not found")
+	result, failure := h.executePullRequestMerge(c, projectID, prID, req)
+	if failure != nil {
+		failure.write(c)
 		return
 	}
-	if err != nil {
-		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load pull request")
-		return
-	}
-	pr := target.PullRequest
-	if pr.Status == "merged" {
-		c.JSON(http.StatusOK, gin.H{"id": prID, "status": "merged", "number": pr.Number})
-		return
-	}
-	if req.MergeCommitSHA == "" {
-		req.MergeCommitSHA = pr.MergeCommitSHA
-	}
-	if req.MergeCommitSHA == "" && pr.SourceBranchID != nil {
-		_ = h.store.DB().QueryRow(ctx, `SELECT COALESCE(head_commit_sha,'') FROM git_branches WHERE id=$1`, *pr.SourceBranchID).Scan(&req.MergeCommitSHA)
-	}
-	if req.MergeCommitSHA == "" {
-		req.MergeCommitSHA = pr.HeadSHA
-	}
-	mergeBox, err := h.buildPullRequestMergeBox(ctx, projectID, target, req.MergeCommitSHA)
-	if err != nil {
-		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to evaluate merge policy")
-		return
-	}
-	if mergeBox.Blocked {
-		c.JSON(http.StatusUnprocessableEntity, gin.H{
-			"error":     errorBody{Code: "MERGE_POLICY_BLOCKED", Message: "Merge blocked: " + strings.Join(mergeBox.Reasons, "; ")},
-			"details":   mergeBox.Reasons,
-			"merge_box": mergeBox,
-		})
-		return
-	}
-	if target.Provider == "gitea" && h.git != nil {
-		if err := h.git.MergePullRequest(ctx, target.RepositoryName, pr.Number); err != nil {
-			apiError(c, http.StatusUnprocessableEntity, "GIT_MERGE_FAILED", err.Error())
-			return
-		}
-		// The merge commit is created by Gitea; use the target branch head as
-		// the authoritative SHA so the queued build and traceability evidence
-		// point at the commit that is actually on the protected branch.
-		targetBranch := firstNonEmptyText(pr.TargetBranch, target.DefaultBranch)
-		if sha, lookupErr := h.git.GetRepositoryBranch(ctx, target.RepositoryName, targetBranch); lookupErr == nil && sha != "" {
-			req.MergeCommitSHA = sha
-		}
-	}
-	if _, err := h.store.DB().Exec(ctx, `
-		UPDATE pull_requests SET status='merged',
-			merge_commit_sha=CASE WHEN $3 <> '' THEN $3 ELSE merge_commit_sha END,
-			merged_at=COALESCE(merged_at,NOW()), updated_at=NOW()
-		WHERE id=$1 AND repository_id IN (SELECT id FROM git_repositories WHERE project_id=$2)`,
-		prID, projectID, req.MergeCommitSHA); err != nil {
-		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to record merge")
-		return
-	}
-	if pr.SourceBranchID != nil {
-		_, _ = h.store.DB().Exec(ctx, `UPDATE git_branches SET status='merged', merged_at=NOW(), updated_at=NOW() WHERE id=$1`, *pr.SourceBranchID)
-	}
-	if pr.WorkItemID != nil {
-		_, _ = h.store.DB().Exec(ctx, `
-			UPDATE work_items
-			SET status = CASE WHEN type='bug' THEN 'fixed' ELSE 'in_review' END, updated_at = NOW()
-			WHERE id=$1 AND status NOT IN ('done','closed','cancelled','verified','fixed')`, *pr.WorkItemID)
-	}
-	// Builds are created only by the Gitea Actions reconciliation path.
-	h.recordActivity(ctx, projectID, actorID(c), "pull_request", &prID, "merged",
-		"Merged PR #"+itoa(pr.Number), nil)
-	h.recordAudit(c, projectID, audit.Entry{
-		Action: "pull_request.merge", TargetType: "pull_request", TargetID: prID.String(),
-		Result: "success", After: map[string]any{
-			"number": pr.Number, "merge_commit_sha": req.MergeCommitSHA,
-			"approval_count": mergeBox.ApprovalCount, "approvals": mergeBox.Approvals,
-		},
-	})
-	c.JSON(http.StatusOK, gin.H{"id": prID, "status": "merged", "number": pr.Number})
+	c.JSON(http.StatusOK, mergeResultPayload(result))
 }
 
 func (h *Handler) UpdatePullRequest(c *gin.Context) {
@@ -623,33 +829,20 @@ func (h *Handler) UpdatePullRequest(c *gin.Context) {
 		teamsChanged = !sameStringSlices(pr.RequestedReviewerTeams, normalized)
 		reviewerTeams = normalized
 	}
-	if req.Status == "merged" && pr.Status != "merged" {
-		mergeBox, err := h.buildPullRequestMergeBox(ctx, projectID, target, req.MergeCommitSHA)
-		if err != nil {
-			apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to evaluate merge policy")
+	mergeFlow := req.Status == "merged"
+	if mergeFlow {
+		mergeResult, failure := h.executePullRequestMerge(c, projectID, prID, pullRequestMergeRequest{
+			MergeCommitSHA: req.MergeCommitSHA,
+			Strategy:       req.Strategy,
+			CommitMessage:  req.CommitMessage,
+			DeleteBranch:   req.DeleteBranch,
+			TargetBranch:   req.TargetBranch,
+		})
+		if failure != nil {
+			failure.write(c)
 			return
 		}
-		if mergeBox.Blocked {
-			c.JSON(http.StatusUnprocessableEntity, gin.H{
-				"error":     errorBody{Code: "MERGE_POLICY_BLOCKED", Message: "Merge blocked: " + strings.Join(mergeBox.Reasons, "; ")},
-				"details":   mergeBox.Reasons,
-				"merge_box": mergeBox,
-			})
-			return
-		}
-		if target.Provider == "gitea" && h.git != nil {
-			if err := h.git.MergePullRequest(ctx, target.RepositoryName, pr.Number); err != nil {
-				apiError(c, http.StatusUnprocessableEntity, "GIT_MERGE_FAILED", err.Error())
-				return
-			}
-			if sha, lookupErr := h.git.GetRepositoryBranch(ctx, target.RepositoryName, req.TargetBranch); lookupErr == nil && sha != "" {
-				req.MergeCommitSHA = sha
-			}
-		}
-	}
-	var mergedAt interface{}
-	if req.Status == "merged" {
-		mergedAt = time.Now().UTC()
+		req.MergeCommitSHA = mergeResult.MergeCommitSHA
 	}
 	reviewersJSON, _ := json.Marshal(reviewers)
 	reviewerTeamsJSON, _ := json.Marshal(reviewerTeams)
@@ -661,11 +854,11 @@ func (h *Handler) UpdatePullRequest(c *gin.Context) {
 	defer tx.Rollback(ctx)
 	tag, err := tx.Exec(ctx, `
 		UPDATE pull_requests SET title=$3, description=$4, status=$5,
-		merge_commit_sha=$6, target_branch=$7, merged_at=COALESCE($8, merged_at),
-		requested_reviewers=$9::jsonb, requested_reviewer_teams=$10::jsonb, updated_at=NOW()
+		merge_commit_sha=$6, target_branch=$7,
+		requested_reviewers=$8::jsonb, requested_reviewer_teams=$9::jsonb, updated_at=NOW()
 		WHERE id=$1 AND repository_id=$2`,
 		prID, pr.RepositoryID, req.Title, req.Description, req.Status, req.MergeCommitSHA,
-		req.TargetBranch, mergedAt, reviewersJSON, reviewerTeamsJSON)
+		req.TargetBranch, reviewersJSON, reviewerTeamsJSON)
 	if err != nil || tag.RowsAffected() == 0 {
 		apiError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to update pull request")
 		return
@@ -679,20 +872,6 @@ func (h *Handler) UpdatePullRequest(c *gin.Context) {
 		return
 	}
 
-	if req.Status == "merged" && pr.Status != "merged" {
-		if pr.SourceBranchID != nil {
-			_, _ = h.store.DB().Exec(ctx, `UPDATE git_branches SET status='merged', merged_at=NOW(), updated_at=NOW() WHERE id=$1`, *pr.SourceBranchID)
-		}
-		if pr.WorkItemID != nil {
-			// A merge moves a story/task into review, while a bug fix is ready
-			// for verification. Terminal states are left untouched.
-			_, _ = h.store.DB().Exec(ctx, `
-				UPDATE work_items
-				SET status = CASE WHEN type='bug' THEN 'fixed' ELSE 'in_review' END,
-				    updated_at = NOW()
-				WHERE id=$1 AND status NOT IN ('done','closed','cancelled','verified','fixed')`, *pr.WorkItemID)
-		}
-	}
 	if reviewersChanged || teamsChanged {
 		h.recordAudit(c, projectID, audit.Entry{
 			Action: "pull_request.reviewers.assigned", TargetType: "pull_request", TargetID: prID.String(),
@@ -708,9 +887,13 @@ func (h *Handler) UpdatePullRequest(c *gin.Context) {
 	if recomputed, statusErr := recomputePullRequestReviewStatus(ctx, h.store.DB(), prID); statusErr == nil {
 		reviewStatus = recomputed
 	}
-	// Builds are created only by the Gitea Actions reconciliation path.
-	h.recordActivity(ctx, projectID, actorID(c), "pull_request", &prID, "updated",
-		"PR #"+itoa(pr.Number)+" is now "+req.Status, map[string]interface{}{"status": req.Status})
+	// Builds are created only by the Gitea Actions reconciliation path. A merge
+	// already records its own activity/audit entry; idempotent PUT repeats do not
+	// emit a generic "updated" event for the same merge.
+	if !mergeFlow {
+		h.recordActivity(ctx, projectID, actorID(c), "pull_request", &prID, "updated",
+			"PR #"+itoa(pr.Number)+" is now "+req.Status, map[string]interface{}{"status": req.Status})
+	}
 	c.JSON(http.StatusOK, gin.H{"id": prID, "status": req.Status, "review_status": reviewStatus})
 }
 

@@ -146,6 +146,7 @@ func TestNilRegistryIsSafe(t *testing.T) {
 	registry.ObserveAI("/ask", time.Millisecond, nil)
 	registry.ObserveReconcile("argocd", time.Millisecond, errors.New("boom"))
 	registry.ObserveArgoApplications(3, 1, 1)
+	registry.ObservePullRequestMerge("merge", "merged", time.Millisecond)
 	registry.ObserveAuditWrite(time.Millisecond, nil)
 	registry.ObserveAuditVerification(true)
 	registry.ObserveAuditChecked(10)
@@ -368,6 +369,30 @@ func TestEventOutboxMetrics(t *testing.T) {
 	var nilRegistry *Registry
 	nilRegistry.ObserveOutboxEvent("event", "published")
 	nilRegistry.RegisterEventOutbox(nil, nil)
+}
+
+func TestPullRequestMergeMetrics(t *testing.T) {
+	registry := newTestRegistry()
+	registry.ObservePullRequestMerge("merge", "merged", 2*time.Second)
+	registry.ObservePullRequestMerge("squash", "blocked", 10*time.Millisecond)
+	registry.ObservePullRequestMerge("rebase", "conflict", 25*time.Millisecond)
+	registry.ObservePullRequestMerge("merge", "failed", 10*time.Millisecond)
+	registry.ObservePullRequestMerge("squash", "already_merged", 0)
+	registry.ObservePullRequestMerge("octopus", "unknown", -time.Second)
+
+	merges := family(t, registry, "spm_pr_merges_total")
+	values := map[string]float64{}
+	for _, metric := range merges.GetMetric() {
+		values[labelValue(metric, "method")+":"+labelValue(metric, "result")] = metric.GetCounter().GetValue()
+	}
+	if values["merge:merged"] != 1 || values["squash:blocked"] != 1 || values["rebase:conflict"] != 1 ||
+		values["merge:failed"] != 1 || values["squash:already_merged"] != 1 || values["other:other"] != 1 {
+		t.Fatalf("merge counter values = %v", values)
+	}
+	histogram := family(t, registry, "spm_pr_merge_duration_seconds")
+	if len(histogram.GetMetric()) != 4 {
+		t.Fatalf("merge duration series = %d, want merge, squash, rebase and other", len(histogram.GetMetric()))
+	}
 }
 
 func TestPullRequestReviewMetrics(t *testing.T) {

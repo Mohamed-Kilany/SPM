@@ -1513,6 +1513,7 @@ func decodeSettings(raw []byte) ProjectSettings {
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &settings)
 	}
+	settings.MergePolicy = settings.MergePolicy.Normalized()
 	return settings
 }
 

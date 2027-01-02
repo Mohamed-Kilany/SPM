@@ -437,17 +437,31 @@ The merge policy is stored at `settings.merge_policy`:
     "required_approvals": 1,
     "allow_self_approval": false,
     "require_passing_checks": true,
-    "require_codeowners": false
+    "require_codeowners": false,
+    "allowed_merge_methods": ["merge", "squash", "rebase"],
+    "default_merge_method": "merge",
+    "require_branch_up_to_date": false,
+    "delete_branch_on_merge": false
   }
 }
 ```
 
 `required_approvals` is validated to 0-20 and defaults to 1;
-`allow_self_approval` and `require_codeowners` default to false. Test automation
-also stores `settings.flaky_window_runs` (default 10, validated 2-100), the
-number of recent pass/fail executions inspected by the flaky detector. The API
-evaluates this policy against first-class review rows, CODEOWNERS requirements
-and check evidence; see [`CODE-REVIEW.md`](CODE-REVIEW.md).
+`allow_self_approval` and `require_codeowners` default to false.
+`allowed_merge_methods` is a non-empty subset of `merge`, `squash` and `rebase`
+stored in canonical order and defaults to all three when omitted;
+`default_merge_method` defaults to `merge` (or the first allowed method) and
+must be allowed. `require_branch_up_to_date` and `delete_branch_on_merge` default
+to false. `decodeSettings` tolerantly fills defaults for stored documents that
+predate these keys, while `UpdateSettings` rejects an explicit empty method list,
+unknown method tokens or a default outside the allowed set. Test automation also
+stores `settings.flaky_window_runs` (default 10, validated 2-100), the number of
+recent pass/fail executions inspected by the flaky detector. The API evaluates
+this policy against first-class review rows, CODEOWNERS requirements, conflict
+and branch-freshness evidence and check evidence; see
+[`CODE-REVIEW.md`](CODE-REVIEW.md). No migration is required: policy lives in
+the existing `projects.settings` document, and merged branch state reuses
+`branches.status` (`merged` or `deleted`).
 
 ## 8. Changing the model
 

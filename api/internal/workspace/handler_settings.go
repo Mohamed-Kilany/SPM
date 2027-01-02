@@ -46,6 +46,12 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 	if req.MergePolicy.RequireApprovedReview && req.MergePolicy.RequiredApprovals < 1 {
 		req.MergePolicy.RequiredApprovals = 1
 	}
+	normalizedPolicy, err := normalizeMergePolicy(req.MergePolicy, true)
+	if err != nil {
+		apiError(c, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
+		return
+	}
+	req.MergePolicy = normalizedPolicy
 	if req.FlakyWindowRuns == 0 {
 		req.FlakyWindowRuns = DefaultProjectSettings().FlakyWindowRuns
 	}
@@ -76,15 +82,19 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 	}
 	h.recordActivity(c.Request.Context(), projectID, actorID(c), "project_settings", nil, "updated",
 		"Updated merge, board and delivery policy", map[string]interface{}{
-			"require_linked_work_item": req.MergePolicy.RequireLinkedWorkItem,
-			"require_approved_review":  req.MergePolicy.RequireApprovedReview,
-			"require_passing_checks":   req.MergePolicy.RequirePassingChecks,
-			"required_approvals":       req.MergePolicy.RequiredApprovals,
-			"allow_self_approval":      req.MergePolicy.AllowSelfApproval,
-			"require_codeowners":       req.MergePolicy.RequireCodeOwners,
-			"wip_limits":               len(req.Board.WIPLimits),
-			"wip_hard_block":           req.Board.WIPHardBlock,
-			"flaky_window_runs":        req.FlakyWindowRuns,
+			"require_linked_work_item":  req.MergePolicy.RequireLinkedWorkItem,
+			"require_approved_review":   req.MergePolicy.RequireApprovedReview,
+			"require_passing_checks":    req.MergePolicy.RequirePassingChecks,
+			"required_approvals":        req.MergePolicy.RequiredApprovals,
+			"allow_self_approval":       req.MergePolicy.AllowSelfApproval,
+			"require_codeowners":        req.MergePolicy.RequireCodeOwners,
+			"allowed_merge_methods":     req.MergePolicy.AllowedMergeMethods,
+			"default_merge_method":      req.MergePolicy.DefaultMergeMethod,
+			"require_branch_up_to_date": req.MergePolicy.RequireBranchUpToDate,
+			"delete_branch_on_merge":    req.MergePolicy.DeleteBranchOnMerge,
+			"wip_limits":                len(req.Board.WIPLimits),
+			"wip_hard_block":            req.Board.WIPHardBlock,
+			"flaky_window_runs":         req.FlakyWindowRuns,
 		})
 	h.recordAudit(c, projectID, audit.Entry{
 		Action: "project.settings.update", TargetType: "project", TargetID: projectID.String(),

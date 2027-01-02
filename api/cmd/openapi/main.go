@@ -385,6 +385,17 @@ properties:
       require_passing_checks: { type: boolean }
       required_approvals: { type: integer, minimum: 0, maximum: 20, default: 1 }
       allow_self_approval: { type: boolean, default: false }
+      require_codeowners: { type: boolean, default: false }
+      allowed_merge_methods:
+        type: array
+        minItems: 1
+        maxItems: 3
+        uniqueItems: true
+        items: { type: string, enum: [merge, squash, rebase] }
+        description: 'Merge strategies allowed by project policy. Omitted means all supported methods; an explicit empty list is rejected.'
+      default_merge_method: { type: string, enum: [merge, squash, rebase], default: merge, description: 'Strategy used when a merge request omits one; must be allowed.' }
+      require_branch_up_to_date: { type: boolean, default: false, description: 'Block merge until the source branch contains the target branch head; unknown comparisons fail closed.' }
+      delete_branch_on_merge: { type: boolean, default: false, description: 'Delete the source branch after merging unless the merge request overrides it.' }
   board: { $ref: '#/components/schemas/BoardSettings' }
   auto_rollback: { type: boolean }
   auto_deploy_on_build: { type: boolean }
@@ -994,6 +1005,9 @@ properties:
   target_branch: { type: string }
   status: { type: string, enum: [open, draft, merged, closed] }
   merge_commit_sha: { type: string }
+  strategy: { type: string, enum: [merge, squash, rebase], description: 'Merge strategy when status is merged; defaults to the project policy default and must be allowed.' }
+  commit_message: { type: string, description: Optional provider merge commit message. }
+  delete_branch: { type: [boolean, "null"], description: Override delete_branch_on_merge for this merge. }
   requested_reviewers:
     type: array
     maxItems: 20
@@ -1272,7 +1286,7 @@ properties:
       $ref: '#/components/schemas/ReviewQueueItem'
   count: { type: integer, minimum: 0 }`,
 	"PullRequestMergeBox": `type: object
-required: [blocked, reasons, required_approvals, allow_self_approval, approval_count, approvals, stale_approvals, changes_requested_by, linked_work_item, required_checks_known, required_checks, failing_checks, pending_checks, require_codeowners, codeowners_loaded, codeowners_source, codeowners_requirements]
+required: [blocked, reasons, required_approvals, allow_self_approval, approval_count, approvals, stale_approvals, changes_requested_by, linked_work_item, required_checks_known, required_checks, failing_checks, pending_checks, require_codeowners, codeowners_loaded, codeowners_source, codeowners_requirements, allowed_merge_methods, default_merge_method, require_branch_up_to_date, delete_branch_on_merge, target_branch, mergeable_known, mergeable, has_conflicts, branch_up_to_date_known, branch_up_to_date, branch_behind_by]
 properties:
   blocked: { type: boolean }
   reasons:
@@ -1307,7 +1321,20 @@ properties:
   codeowners_requirements:
     type: array
     items:
-      $ref: '#/components/schemas/CodeOwnerRequirement'`,
+      $ref: '#/components/schemas/CodeOwnerRequirement'
+  allowed_merge_methods:
+    type: array
+    items: { type: string, enum: [merge, squash, rebase] }
+  default_merge_method: { type: string, enum: [merge, squash, rebase] }
+  require_branch_up_to_date: { type: boolean }
+  delete_branch_on_merge: { type: boolean }
+  target_branch: { type: string }
+  mergeable_known: { type: boolean }
+  mergeable: { type: boolean }
+  has_conflicts: { type: boolean }
+  branch_up_to_date_known: { type: boolean }
+  branch_up_to_date: { type: boolean }
+  branch_behind_by: { type: integer, minimum: 0 }`,
 	"PullRequestReviewInput": `type: object
 required: [state]
 properties:
@@ -1810,8 +1837,22 @@ properties:
   link_type: { type: string }`,
 	"MergeInput": `type: object
 properties:
+  merge_commit_sha: { type: string, description: Optional expected head/merge commit SHA. }
   commit_message: { type: string }
-  strategy: { type: string, enum: [merge, squash, rebase] }`,
+  strategy: { type: string, enum: [merge, squash, rebase], description: 'Merge strategy; defaults to the project policy default and must be allowed.' }
+  delete_branch: { type: [boolean, "null"], description: Override delete_branch_on_merge for this merge. }`,
+	"MergeResult": `type: object
+required: [id, status, number, merge_commit_sha, already_merged]
+properties:
+  id: { type: string, format: uuid }
+  status: { type: string, enum: [merged] }
+  number: { type: integer }
+  merge_commit_sha: { type: string }
+  strategy: { type: string, enum: [merge, squash, rebase] }
+  delete_branch: { type: boolean }
+  already_merged: { type: boolean, description: True when the pull request was already merged and the request was an idempotent repeat. }
+  merge_box:
+    $ref: '#/components/schemas/PullRequestMergeBox'`,
 	"CommentInput": `type: object
 required: [body]
 properties:
@@ -3372,6 +3413,8 @@ func successSchema(method, path string) string {
 		return "PullRequestCommitList"
 	case strings.HasSuffix(path, "/pull-requests/{prId}/checks"):
 		return "PullRequestCheckList"
+	case strings.Contains(path, "/pull-requests/") && strings.HasSuffix(path, "/merge") && strings.EqualFold(method, "POST"):
+		return "MergeResult"
 	case strings.HasSuffix(path, "/pull-requests/{prId}") && strings.EqualFold(method, "GET"):
 		return "PullRequestDetail"
 	case strings.HasSuffix(path, "/pull-requests") && strings.EqualFold(method, "GET"):

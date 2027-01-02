@@ -24,6 +24,7 @@ vi.mock('../../api/client', () => ({
     createBranch: vi.fn(),
     createPullRequest: vi.fn(),
     mergePullRequest: vi.fn(),
+    getPullRequest: vi.fn(),
     getPullRequestFiles: vi.fn(),
   },
 }))

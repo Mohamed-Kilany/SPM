@@ -39,6 +39,7 @@ import type {
   PullRequestDetailResponse,
   PullRequestFileListResponse,
   PullRequestListResponse,
+  PullRequestMergeBox,
   PullRequestReview,
   PullRequestReviewComment,
   PullRequestReviewThread,
@@ -134,6 +135,25 @@ export interface RevisionedResult {
   id: string
   revision: number
   deleted?: boolean
+}
+
+export interface MergePullRequestOptions {
+  merge_commit_sha?: string
+  strategy?: string
+  commit_message?: string
+  delete_branch?: boolean
+}
+
+export interface MergePullRequestResult {
+  id: string
+  status: string
+  number: number
+  merge_commit_sha?: string
+  strategy?: string
+  delete_branch?: boolean
+  already_merged?: boolean
+  merge_box?: PullRequestMergeBox
+  build_id?: string | null
 }
 
 export function isRevisionConflict(error: unknown): boolean {
@@ -1975,10 +1995,25 @@ export const api = {
     )
   },
 
-  async mergePullRequest(projectId: string, prId: string, mergeSHA = ''): Promise<{ id: string; status: string; number: number; build_id?: string | null }> {
-    return request<{ id: string; status: string; number: number; build_id?: string | null }>(
+  async mergePullRequest(
+    projectId: string,
+    prId: string,
+    mergeSHAOrOptions: string | MergePullRequestOptions = '',
+    extra: MergePullRequestOptions = {},
+  ): Promise<MergePullRequestResult> {
+    const payload: MergePullRequestOptions = {
+      ...(typeof mergeSHAOrOptions === 'string'
+        ? mergeSHAOrOptions
+          ? { merge_commit_sha: mergeSHAOrOptions }
+          : {}
+        : mergeSHAOrOptions),
+      ...extra,
+    }
+    if (!payload.merge_commit_sha?.trim()) delete payload.merge_commit_sha
+    if (!payload.commit_message?.trim()) delete payload.commit_message
+    return request<MergePullRequestResult>(
       `${pullRequestPath(projectId, prId)}/merge`,
-      { method: 'POST', body: { merge_commit_sha: mergeSHA }, timeoutMs: 30_000 },
+      { method: 'POST', body: payload, timeoutMs: 30_000 },
     )
   },
 

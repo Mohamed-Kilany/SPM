@@ -4,7 +4,10 @@
 reviewer identity, commit-bound approvals, threaded review comments and a
 server-side merge box. `COD-04` adds project review teams, reviewer assignment
 and removal, a per-reviewer queue, suggestion blocks, stale thread anchors and
-CODEOWNERS-driven required approvals. The implementation lives in
+CODEOWNERS-driven required approvals. `COD-05` adds merge method policy,
+pre-merge conflict and branch-freshness checks, delete-branch handling,
+idempotent audited merges and post-merge traceability transitions. The
+implementation lives in
 `api/internal/workspace/handler_reviews.go`,
 `api/internal/workspace/handler_review_teams.go` and
 `api/internal/workspace/codeowners.go`, with provider synchronization in
@@ -173,9 +176,9 @@ into `pr_reviews`, preserving local SPM reviews and recomputing the status.
 
 Error codes are stable: `SELF_APPROVAL_FORBIDDEN`, `DUPLICATE_REVIEW`,
 `HEAD_SHA_REQUIRED`, `REVIEW_ALREADY_DISMISSED`, `MERGE_POLICY_BLOCKED`,
-`TEAM_EXISTS` and `GIT_MERGE_FAILED`, plus the standard `VALIDATION_ERROR`,
-`NOT_FOUND` and `UNAUTHORIZED` envelopes. Blocked merges return `422` with
-`details` (the reason list) and the full `merge_box`.
+`MERGE_CONFLICT`, `TEAM_EXISTS` and `GIT_MERGE_FAILED`, plus the standard
+`VALIDATION_ERROR`, `NOT_FOUND` and `UNAUTHORIZED` envelopes. Blocked merges
+return `422` with `details` (the reason list) and the full `merge_box`.
 
 ## Merge box and policy evaluation
 
@@ -189,7 +192,11 @@ Error codes are stable: `SELF_APPROVAL_FORBIDDEN`, `DUPLICATE_REVIEW`,
     "required_approvals": 1,
     "allow_self_approval": false,
     "require_passing_checks": true,
-    "require_codeowners": true
+    "require_codeowners": true,
+    "allowed_merge_methods": ["merge", "squash", "rebase"],
+    "default_merge_method": "merge",
+    "require_branch_up_to_date": false,
+    "delete_branch_on_merge": false
   }
 }
 ```
@@ -197,11 +204,37 @@ Error codes are stable: `SELF_APPROVAL_FORBIDDEN`, `DUPLICATE_REVIEW`,
 `required_approvals` is validated to `0..20` and effective approvals are always
 at least one when `require_approved_review` is enabled (`max(1, required)`).
 `require_codeowners` is opt-in (default false) and the delivery merge policy
-modal exposes it alongside required approvals and self-approval policy. The
-evaluator (`evaluatePullRequestMergeBox`) is a pure function over the policy,
-author identity, head SHA, reviews, linked work item, CODEOWNERS evaluation and
-check evidence; the DB wrapper (`buildPullRequestMergeBox`) loads those inputs
-server-side.
+modal exposes it alongside required approvals and self-approval policy.
+
+Merge method and freshness fields are validated in `UpdateSettings` and
+normalized when stored settings are decoded:
+
+- `allowed_merge_methods` accepts a non-empty deduplicated subset of `merge`,
+  `squash` and `rebase` (canonical order `merge`, `squash`, `rebase`). Omitted
+  or `null` means all three supported methods; an explicit empty list or an
+  unsupported token is rejected with `400 VALIDATION_ERROR`.
+- `default_merge_method` defaults to `merge` and must be one of the allowed
+  methods. When omitted, it is `merge` if allowed, otherwise the first allowed
+  method. `POST .../merge` and `PUT` with `status: "merged"` accept
+  `strategy`, `commit_message`, `merge_commit_sha` and optional `delete_branch`.
+  An omitted `strategy` uses the project default; an unsupported or disallowed
+  method returns `422 MERGE_POLICY_BLOCKED` with the full merge box before any
+  provider call.
+- `require_branch_up_to_date` defaults to false. When true the API compares the
+  source head against the target branch through Gitea's compare endpoint; a
+  behind branch is blocked with the commit count, and an unavailable comparison
+  fails closed with an explicit reason.
+- `delete_branch_on_merge` defaults to false. A merge request's optional
+  `delete_branch` overrides the project value for that merge. The local source
+  branch row records `deleted` when deletion applies, otherwise `merged`.
+- A legacy zero-value policy and stored documents without the new keys remain
+  well-formed; `decodeSettings` fills defaults and canonicalizes malformed
+  stored method lists tolerantly.
+
+The evaluator (`evaluatePullRequestMergeBox`) is a pure function over the
+policy, author identity, head SHA, reviews, linked work item, CODEOWNERS
+evaluation, check evidence, conflict state and branch freshness; the DB wrapper
+(`buildPullRequestMergeBox`) loads those inputs server-side.
 
 The merge box returns `blocked` and a complete `reasons` list so the UI can
 explain every blocker at once:
@@ -214,19 +247,62 @@ explain every blocker at once:
   CODEOWNERS file or changed-file list cannot be loaded while the policy
   requires it;
 - failing, missing or pending required check contexts from provider branch
-  protection and build evidence.
+  protection and build evidence;
+- merge conflicts with the target branch when the provider reports the pull
+  request is not mergeable, or a fail-closed reason when conflict verification
+  with the provider fails;
+- a behind source branch (with commit count) or unverified freshness when
+  `require_branch_up_to_date` is enabled.
 
 The merge box also returns `require_codeowners`, `codeowners_loaded`,
 `codeowners_source` and `codeowners_requirements` (`pattern`, `paths`, `owners`,
-`approved_by`, `satisfied`) so the UI can render the matching rules.
+`approved_by`, `satisfied`) so the UI can render the matching rules. It
+publishes the policy and provider state needed by merge clients:
+`allowed_merge_methods`, `default_merge_method`, `require_branch_up_to_date`,
+`delete_branch_on_merge`, `target_branch`, `mergeable_known`, `mergeable`,
+`has_conflicts`, `branch_up_to_date_known`, `branch_up_to_date` and
+`branch_behind_by`. Provider checks are only required for open/draft pull
+requests; historical merged/closed detail is not marked conflicted.
 
 When required contexts are known and non-empty, all matching required checks
 must pass (`success`, `skipped` or `neutral` are accepted). When branch
 protection or required contexts are unavailable or empty, the legacy fallback
-requires a successful CI build for the source branch or merge commit. Both
-`POST .../merge` and `PUT` with `status: "merged"` evaluate the merge box before
-calling Gitea; a direct API caller cannot bypass the policy. Merges record the
-approval count and approval names in the `pull_request.merge` audit event.
+requires a successful CI build for the source branch or merge commit.
+
+## Merge execution, idempotency and post-merge links
+
+Both `POST .../merge` and `PUT` with `status: "merged"` evaluate the merge box
+and resolve the strategy before calling Gitea; a direct API caller cannot
+bypass the policy. The merge path:
+
+- Locks the pull request row (`SELECT ... FOR UPDATE`) inside one transaction so
+  concurrent or repeated merge requests serialize and cannot double-merge.
+- Sends the resolved lowercase Gitea merge payload (`do`, optional
+  `merge_title_field`/`merge_message_field`, `head_commit_id` and
+  `delete_branch_after_merge`). Provider conflict responses return
+  `422 MERGE_CONFLICT` with `merge_box.has_conflicts = true`; other provider
+  rejections return `422 GIT_MERGE_FAILED`; a provider `already merged` response
+  is treated as an idempotent completion rather than a failure.
+- Resolves the target branch head from Gitea as the authoritative
+  `merge_commit_sha`, then atomically marks the pull request `merged` with
+  `merged_at`, marks the source branch `deleted`/`merged`, and moves a linked
+  bug to `fixed` or another non-terminal work item to `in_review` (terminal
+  states stay untouched).
+- Appends exactly one `pull_request.merge` audit event and one `merged`
+  activity event. Audit `after` state includes number, merge commit SHA,
+  strategy, delete-branch choice, approval count and approver names; activity
+  metadata includes SHA, strategy and delete-branch choice.
+- Returns `200` with `id`, `status`, `number`, `merge_commit_sha`, `strategy`,
+  `delete_branch`, `already_merged: false` and the evaluated `merge_box`.
+  Repeated requests for an already-merged pull request return the stable merged
+  projection with `already_merged: true`, no provider call, no second audit or
+  activity event and no double merge.
+
+Traceability links pull requests to a feature through a direct work-item link
+or through the source branch's work item; builds link through the merged commit
+SHA, an explicit `builds.pull_request_id` or a linked work item; deployments
+link through those builds or a release. This keeps work item, branch, build and
+deployment evidence connected after merge.
 
 ## CODEOWNERS evaluation
 
@@ -288,10 +364,17 @@ The pull-request view renders:
   reopen support.
 
 Controls are hidden without `pr.review`, but the server enforces every mutation
-independently. The delivery "Merge policy" modal exposes required approvals,
-self-approval and CODEOWNERS gates. The UI chunk remains the lazy
-`WorkspacePullRequests` chunk; the bundle budget is tracked in
-`docs/BOARD-PERFORMANCE.md`.
+independently. The merge box also displays allowed merge methods and default,
+target branch, conflict status, branch freshness/behind count and delete-branch
+policy. The detail merge action is disabled with the blocking reason until the
+merge box is clear. Both merge modals load the live merge box, hide unsupported
+methods, expose only allowed methods plus optional commit message and
+delete-branch controls, and keep the confirm action disabled with an explicit
+reason while the policy is blocked, loading or unavailable. The delivery
+"Merge policy" modal exposes required approvals, self-approval and CODEOWNERS
+gates plus allowed methods/default, require-up-to-date and delete-branch-on-merge
+settings. The UI chunk remains the lazy `WorkspacePullRequests` chunk; the
+bundle budget is tracked in `docs/BOARD-PERFORMANCE.md`.
 
 ## Audit, activity and telemetry
 
@@ -313,6 +396,11 @@ Prometheus metrics on the internal `/metrics` listener:
   (`submitted`, `dismissed`, `rejected`, `other`).
 - `spm_pr_review_latency_seconds{state}` — histogram from pull request creation
   to a submitted review, with bounded state labels.
+- `spm_pr_merges_total{method,result}` — counter with bounded `method`
+  (`merge`, `squash`, `rebase`, `other`) and `result` (`merged`, `blocked`,
+  `conflict`, `failed`, `already_merged`, `other`).
+- `spm_pr_merge_duration_seconds{method}` — histogram of merge request latency
+  by bounded method label.
 
 Reviewer assignment, review-team CRUD, the review queue and CODEOWNERS gate
 reasons are exposed through audit/activity events and merge-box responses
@@ -329,6 +417,18 @@ alert guidance.
   derived status, reviewer normalization, CODEOWNERS parsing/globs/team
   matching, fail-closed merge-box requirements, stale thread anchors and
   suggestion normalization.
+- Merge policy unit tests (`api/internal/workspace/merge_policy_test.go`,
+  `api/internal/gitengine/client_test.go` and `api/internal/metrics/metrics_test.go`)
+  cover the method/default matrix, settings normalization, conflict and
+  freshness reasons, strategy resolution, provider payloads/lowercase keys,
+  merge error classification, compare refs and bounded merge metrics.
+- Merge integration test (`api/tests/integration/merge_policy_test.go`) uses
+  real PostgreSQL with a deterministic Gitea HTTP double: settings validation,
+  canonical policy storage, merge box fields, pre-merge conflict blocking,
+  provider conflict race, disallowed strategy, behind branch blocking, default
+  squash strategy, delete-branch override, branch/work-item/audit/activity
+  transitions and idempotent repeated POST/PUT merges with a single provider
+  call and single audit row.
 - Integration test (`api/tests/integration/code_reviews_test.go`) uses real
   PostgreSQL with a deterministic Gitea HTTP double: provider review sync,
   self-approval rejection, duplicate rejection, client `review_status` override

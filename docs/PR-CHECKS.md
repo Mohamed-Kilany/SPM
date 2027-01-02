@@ -16,6 +16,8 @@ merges remain the existing audited mutation flows.
 | `GET /api/v1/projects/{id}/pull-requests/{prId}/checks` | Required/optional checks from local build jobs and provider commit statuses, with steps, duration, failure reason, commit SHA and proxy log URL. |
 | `GET /api/v1/projects/{id}/pull-requests/{prId}/checks/{jobId}/logs` | Streams the provider job log for the build job identified by its external provider job ID, bounded to 1 MiB. |
 | `GET /api/v1/projects/{id}/pull-requests/{prId}/files` | Paginated changed files (`page`, `limit`, maximum 100) with unified patches backfilled from the bounded provider diff, `has_more`, `patch_limited` and `warnings`. |
+| `POST /api/v1/projects/{id}/pull-requests/{prId}/merge` | Audited, idempotent merge. Accepts optional `strategy`, `commit_message`, `merge_commit_sha` and `delete_branch`; evaluates the merge box first, enforces the project merge method, returns `422 MERGE_POLICY_BLOCKED`/`MERGE_CONFLICT` with the merge box and `200` with `already_merged: true` on repeated requests. |
+| `PUT /api/v1/projects/{id}/pull-requests/{prId}` | Updates pull request metadata; `status: "merged"` is executed through the same audited, idempotent merge path as `POST .../merge`. |
 
 `docs/openapi.yaml` is generated from these routes and checked by the Go
 contract tests. Unknown providers return `422 GIT_PROVIDER_UNSUPPORTED` for
@@ -23,7 +25,10 @@ provider-only reads; the list/detail endpoints fall back to the synchronized
 projection cache with `source: "cache"` and a warning. Provider reviews are
 synchronized into first-class `pr_reviews` rows on detail reads and webhooks;
 review submission, dismissal, threads and merge-policy truth are documented in
-[`CODE-REVIEW.md`](CODE-REVIEW.md).
+[`CODE-REVIEW.md`](CODE-REVIEW.md). Merge method policy (`merge`, `squash`,
+`rebase`), pre-merge conflict and branch-freshness checks, delete-branch
+handling, idempotency and post-merge work item/branch/build/deployment link
+transitions are also documented there.
 
 ## Pull request list and cache fallback
 
