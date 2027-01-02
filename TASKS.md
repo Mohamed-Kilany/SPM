@@ -3771,18 +3771,100 @@ its loading, empty, error, partial, permission-denied and responsive states exis
   records the raised 244,000 B JS budget and measured `239,577 B` JS bundle.
 
 #### COD-05 · Merge box, policies and merge methods
-- **Status:** TODO · **Priority:** P1 · **Estimate:** L · **Branch:** `feature/code-merge-policy`
+- **Status:** DONE · **Priority:** P1 · **Estimate:** L · **Branch:** `feature/code-merge-policy`
 - **Depends on:** COD-04, TST-05
 - **Scope:** Implement the merge box with approvals, checks, conflicts, branch freshness,
   merge/squash/rebase policy, delete-branch and post-merge state transitions.
 - **Acceptance criteria:**
-  - [ ] The merge button is disabled with an explicit reason until all policies pass.
-  - [ ] Merge method is enforced by project policy; unsupported methods are hidden.
-  - [ ] Conflicts are detected before merge and explained.
-  - [ ] Post-merge work item/branch/build/deployment links update correctly.
-  - [ ] Merge is idempotent and audited; a repeated request does not double-merge.
-- **Tests/evidence:** Policy matrix tests, conflict test, idempotency test, Playwright merge.
-- **Docs/telemetry:** Merge policy reference + merge metric.
+  - [x] The merge button is disabled with an explicit reason until all policies pass. The
+    server merge box now publishes allowed/default methods, target branch, provider
+    conflict state (`mergeable_known`/`mergeable`/`has_conflicts`), branch freshness
+    (`branch_up_to_date_known`/`branch_up_to_date`/`branch_behind_by`),
+    `require_branch_up_to_date`, `delete_branch_on_merge` and `target_branch` while
+    preserving every existing gate reason and exact message. The PR detail `Merge PR`
+    button is disabled with the joined blocking reason and a visible hint; both delivery
+    and Code merge modals load the live merge box, show ready/blocked state, conflict and
+    freshness evidence, keep confirm disabled with an explicit reason while loading,
+    unavailable or blocked, and preserve existing labels/testids and axe behaviour.
+  - [x] Merge method is enforced by project policy; unsupported methods are hidden.
+    `settings.merge_policy` gains `allowed_merge_methods` (non-empty canonical subset of
+    `merge`, `squash`, `rebase`; omitted defaults to all three), `default_merge_method`
+    (must be allowed; defaults to `merge` or the first allowed method),
+    `require_branch_up_to_date` and `delete_branch_on_merge`. `UpdateSettings` strictly
+    rejects an empty list, unsupported tokens and defaults outside the allowed set;
+    `decodeSettings` tolerantly fills defaults for stored legacy documents. Both
+    `POST .../merge` and `PUT` with `status: "merged"` resolve and validate the strategy
+    before any provider call and return `422 MERGE_POLICY_BLOCKED` with the full merge
+    box when disallowed. The Gitea client sends the lowercase payload (`do`, optional
+    `merge_title_field`/`merge_message_field`, `head_commit_id`,
+    `delete_branch_after_merge`), classifies conflict/already-merged/not-allowed
+    responses and uses `CompareRefs` for freshness. UI settings and both merge modals
+    expose only allowed methods, default method, optional commit message and
+    delete-branch controls.
+  - [x] Conflicts are detected before merge and explained. For open/draft PRs the merge
+    box checks provider `mergeable` (failing closed with an explicit verification
+    reason), returns `has_conflicts` and a target-specific conflict reason, and blocks
+    merge before provider invocation. A provider conflict race returns
+    `422 MERGE_CONFLICT` with `has_conflicts: true` and no local merge; a provider
+    already-merged response is treated as an idempotent completion.
+  - [x] Post-merge work item/branch/build/deployment links update correctly. Merge
+    execution locks the PR row, records the authoritative target-branch head SHA as
+    `merge_commit_sha`, marks the source branch `merged` or `deleted` per policy/request,
+    moves a linked bug to `fixed` and other non-terminal work items to `in_review`
+    (terminal states stay untouched), and updates traceability so PRs link directly or
+    through the source branch work item, builds link through merge SHA, PR ID or work
+    item, and deployments link through builds/releases.
+  - [x] Merge is idempotent and audited; a repeated request does not double-merge. Both
+    merge entry points use one locked transactional executor that writes exactly one
+    `pull_request.merge` audit event (with number, merge SHA, strategy, delete-branch
+    choice and server-evaluated approvals) and one `merged` activity event on an actual
+    merge. Repeated POST/PUT requests return `200` with `already_merged: true`, the
+    stable merged SHA and no provider call, second audit row, second activity or double
+    merge. Bounded `spm_pr_merges_total{method,result}` and
+    `spm_pr_merge_duration_seconds{method}` metrics record attempts; merge policy changes
+    are audited under existing `project.settings.update`.
+- **Tests/evidence:** `api/internal/workspace/merge_policy_test.go` covers the policy
+  normalization/validation matrix, legacy-tolerant decode, conflict/freshness evaluator
+  reasons, strategy resolution and post-merge traceability; `api/internal/gitengine/client_test.go`
+  covers lowercase merge payloads, conflict/already-merged/not-allowed classification and
+  compare refs; `api/internal/metrics/metrics_test.go` covers bounded merge counter and
+  histogram labels; `api/tests/integration/merge_policy_test.go` drives real PostgreSQL and
+  the workspace handlers with a deterministic Gitea double for settings validation and
+  canonical storage, merge-box fields, pre-merge conflict blocking, provider conflict race,
+  disallowed method, behind-branch blocking, default squash with commit message and
+  delete-branch override, branch/work-item/audit/activity transitions and idempotent
+  repeated POST/PUT merges with one provider call and one audit event.
+  `ui/src/lib/merge.test.ts`, `ui/src/api/client.test.ts`,
+  `WorkspacePullRequests.test.ts` and `WorkspaceCode.test.ts` cover merge helpers, options
+  payload, blocked detail rendering and disabled merge reasons; `ui/e2e/linked-sdlc.spec.ts`
+  exercises the live merge modal ready state/method options, merge-policy settings fields,
+  merge-box methods/conflict/freshness/delete-branch evidence and disabled CODEOWNERS merge
+  button with axe scans. Local gates passed: `gofmt` (touched Go files), `go build ./...`,
+  `go vet ./...`, `go test ./... -count=1`, `go test -race -timeout=180s ./... -count=1`,
+  integration-suite compilation (`go test -tags integration -run '^$' ./tests/integration`),
+  `go run ./cmd/openapi -check`, `go run ./cmd/migrate-lint`, UI `typecheck`,
+  `typecheck:e2e`, `npm test` (152 tests / 21 files), `build`, `bundle:check` and
+  `git diff --check`. The final code head `37a9f60` passed all 11 required contexts in run
+  [53311712240](https://github.com/Mohamed-Kilany/SPM/actions/runs/53311712240):
+  `Go: fmt, vet, test, build` in 2m13s, `UI: typecheck, test, build` in 42s,
+  `AI: pytest` in 21s, `Compose: config` in 7s, `Security: dependency review` in 7s,
+  `Integration: real dependencies` in 4m4s, `E2E: Playwright and axe` in 8m1s and
+  `Images: docker build` in 3m9s, with CodeQL run
+  [53311712319](https://github.com/Mohamed-Kilany/SPM/actions/runs/53311712319)
+  (`go` 1m36s, `javascript-typescript` 1m12s, `python` 42s) green. The first UI gate exposed
+  an uncast malformed-method fixture in `merge.test.ts`, fixed in `37a9f60`. Merged as
+  PR #110.
+- **Docs/telemetry:** [`docs/CODE-REVIEW.md`](docs/CODE-REVIEW.md) is the merge policy
+  reference (settings fields/validation, merge box state, conflict/freshness evaluation,
+  merge execution/idempotency, post-merge links, UI controls, metrics and verification);
+  [`docs/OBSERVABILITY.md`](docs/OBSERVABILITY.md) documents
+  `spm_pr_merges_total{method,result}` and `spm_pr_merge_duration_seconds{method}` with
+  bounded labels and PromQL; [`docs/DATA-MODEL.md`](docs/DATA-MODEL.md) records the
+  settings document shape and canonical defaults; [`docs/PR-CHECKS.md`](docs/PR-CHECKS.md)
+  documents both merge routes; [`docs/AUDIT.md`](docs/AUDIT.md) notes the single
+  `pull_request.merge` row; [`docs/BOARD-PERFORMANCE.md`](docs/BOARD-PERFORMANCE.md)
+  records the measured `251,219 B` (`245.3 KiB`) JS bundle; OpenAPI schemas were updated
+  with 192 operations unchanged and no migration was needed.
 
 #### COD-06 · Branch protection synchronization and drift
 - **Status:** TODO · **Priority:** P2 · **Estimate:** M · **Branch:** `feature/code-branch-protection`
@@ -5944,12 +6026,12 @@ labels must exist in the repository.
 | 2 — Design system and shell | `UX` | 16 | 0 | 0 | 16 |
 | 3 — Screen redesigns | `UI` | 16 | 0 | 0 | 16 |
 | 4 - Planning, board, test depth | `PLN`, `BRD`, `TST` | 13 | 12 | 0 | 1 |
-| 5 — Code and delivery | `COD`, `DEL` | 12 | 10 | 0 | 2 |
+| 5 — Code and delivery | `COD`, `DEL` | 12 | 11 | 0 | 1 |
 | 6 — Search and analytics | `SRH`, `ANL` | 11 | 0 | 0 | 11 |
 | 7 — AI | `AI` | 9 | 0 | 0 | 9 |
 | 8 - Observability and operations | `OBS`, `OPS` | 20 | 3 | 0 | 17 |
 | 9 - Quality and certification | `QAT` | 10 | 4 | 0 | 6 |
-| **Total** | - | **128** | **43** | **0** | **85** |
+| **Total** | - | **128** | **44** | **0** | **84** |
 
 ### C.2 Card index by phase
 
@@ -6030,6 +6112,7 @@ labels must exist in the repository.
 | 2026-12-26 | Closed DEL-03: added governed promotions, environment approval policies, real-identity approvals with self-approval blocked, freeze windows with audited exceptions, and governed rollback records via migration `033_delivery_promotion_rollback` plus rollback. Promotions snapshot version diff and policy checks; approvals/rejections use real identities and roles; freeze exceptions cover exact active window IDs; execution re-evaluates policy and leaves deployments to Argo CD; rollback requires `delivery.rollback`, records impact and settles from Argo CD observations alongside promotions. Added eight capability-gated routes (186 operations), `delivery_policy_test.go`, real-PostgreSQL integration coverage, workspace snapshot/UI governance actions, `DeliveryGovernance.test.ts`, linked-SDLC Playwright/axe flow using the deterministic `argo-stub`, `spm_delivery_promotions_total`/`spm_delivery_rollbacks_total` bounded counters with `TestDeliveryGovernanceMetrics`, and updated delivery/AUTHZ/audit/data-model/observability/API/architecture/release/testing docs. Local gates passed: `gofmt`, `go build`, `go vet`, `go test ./... -count=1`, integration compile, OpenAPI drift, migrate-lint, UI typecheck/typecheck:e2e, 141 unit tests, build and bundle check (238.1 KiB / 238.3 KiB JS gzip). The final code head `4fd7648` passed all 11 required contexts in run [52004487662](https://github.com/Mohamed-Kilany/SPM/actions/runs/52004487662): `Go: fmt, vet, test, build` in 2m25s, `UI: typecheck, test, build` in 28s, `Integration: real dependencies` in 3m48s, `E2E: Playwright and axe` in 8m6s and `Images: docker build` in 1m38s, with CodeQL run [52004487659](https://github.com/Mohamed-Kilany/SPM/actions/runs/52004487659), dependency review, Compose and pytest green. The gate exposed terminal settlement outcomes reporting the raw Argo status instead of the terminal status, self-approval on a frozen-blocked promotion returning the freeze conflict instead of `403`, and an integration assertion expecting `failed` instead of the observed `degraded` deployment projection; all were fixed before the green run. Merged as PR #100 | Maintainer |
 | 2026-12-31 | Closed DEL-04: added DORA metrics, durable ordered SSE replay and a transactional outbox with DLQ retry via migration `034_delivery_dora_outbox` plus rollback (`event_outbox`, `sse_updates`). `GET /api/v1/projects/{id}/dora?days=30` computes deployment frequency, lead time, change failure rate and MTTR over a rolling UTC window from terminal production deployments, returns per-deployment evidence and requires `delivery.read`; `docs/DORA.md` defines the formulas and the delivery room adds the DORA dashboard. The worker writes snapshots, SSE updates and outbox rows in one transaction; an advisory-locked ordered relay publishes JetStream events with `Nats-Msg-Id` and core NATS SSE updates with capped retry backoff, preserves attempts during NATS outages and dead-letters permanent conflicts or exhaustion for audited payload-free operator list/retry. SSE reconnect replays ordered `sse_updates` after `Last-Event-ID`, deduplicates buffered live frames and emits `resync` for ahead/out-of-range cursors; the hub and UI drop stale sequence IDs. Added migration/schema/lint guards, OpenAPI 3.1 null types (189 operations), `dora_test.go`, outbox/SSE unit tests, real-PostgreSQL DORA/outbox/DLQ/SSE integration tests, `DoraMetrics.test.ts`, bounded outbox metrics and docs. Local gates passed: `gofmt`, `go build ./...`, `go vet ./...`, `go test ./... -count=1`, `go test ./... -race`, integration-suite compilation, OpenAPI drift, migrate-lint, UI typecheck/typecheck:e2e, 146 unit tests, build, bundle check (238.8 KiB / 242.2 KiB JS gzip) and Redocly lint. The final code head `627f520` passed all 11 required contexts in run [53014618243](https://github.com/Mohamed-Kilany/SPM/actions/runs/53014618243): `Go: fmt, vet, test, build` in 2m37s, `UI: typecheck, test, build` in 40s, `Integration: real dependencies` in 3m58s, `E2E: Playwright and axe` in 8m6s and `Images: docker build` in 2m9s, with CodeQL run [53014618217](https://github.com/Mohamed-Kilany/SPM/actions/runs/53014618217), dependency review, Compose and pytest green. The integration gate exposed two SSE reconnect assertions that substring-matched cumulative `/tickets` snapshot patches instead of decoding them; both were fixed in `627f520`. Merged as PR #108 | Maintainer |
 | 2027-01-01 | Closed TST-05: added JUnit XML and SPM JSON result ingestion via `POST /api/v1/projects/{id}/test-runs/import` with identity resolution (explicit case ID, explicit/canonical/legacy `automation_ref`, canonical `suite/classname/name`, title), feature-scoped auto-creation or persisted unmatched rows and `unmatched_tests[]`, evidence URL/import metadata capture, and run-ID/commit idempotency backed by `run:<run_id>`/`commit:<commit>` keys, advisory locks, a partial unique index and duplicate replay reporting. Added migration `035_test_automation_ingest` plus rollback (`import_run_id`/`import_commit`/`import_key`, `evidence_url`/`import_metadata`, `test_import_unmatched`, `test_coverage_exceptions`), `GET /api/v1/projects/{id}/test-coverage` with covered/partial/gap/not-applicable statuses, gap register, exact run/result/case evidence links and windowed flaky history, audited coverage exception PUT/DELETE, and configurable `settings.flaky_window_runs` (2-100, default 10) shared with `metrics.flaky_test_count`. The traceability matrix, test lab and report import dialog gained coverage/evidence deep links, N/A exceptions, flaky history, result evidence/import metadata and duplicate/unmatched details; OpenAPI covers 192 operations. Added XML fixture/unit tests, real-PostgreSQL ingestion/idempotency/coverage/exception/flaky integration tests, UI client tests and linked-SDLC Playwright assertions, and updated TEST-MANAGEMENT/API/DATA-MODEL/OBSERVABILITY docs. The UI gzip budgets were raised 25% (JS 248,000 to 310,000 B, CSS 16,000 to 20,000 B, largest chunk 125,000 to 156,250 B) with BOARD-PERFORMANCE updated. Local gates passed: `gofmt`, `go build ./...`, `go vet ./...`, `go test ./... -count=1`, `go test ./... -race`, integration-suite compilation, OpenAPI drift, migrate-lint, Redocly lint, UI typecheck/typecheck:e2e, 148 unit tests / 20 files, build, bundle check (241.7 KiB / 302.7 KiB JS gzip) and `git diff --check`. The final code head `b3ba3ba` passed all 11 required contexts in run [53149349703](https://github.com/Mohamed-Kilany/SPM/actions/runs/53149349703): `Go: fmt, vet, test, build` in 2m11s, `UI: typecheck, test, build` in 36s, `Integration: real dependencies` in 4m17s, `E2E: Playwright and axe` in 7m49s and `Images: docker build` in 1m43s, with CodeQL run [53149349707](https://github.com/Mohamed-Kilany/SPM/actions/runs/53149349707), dependency review, Compose and pytest green. The first E2E run failed because the traceability assertion expected no flaky tests even though the manual failed result and imported passing result made the case flaky; `b3ba3ba` asserts the flaky panel and pass/fail history instead. Merged as PR #109 | Maintainer |
+| 2027-01-02 | Closed COD-05: extended the server merge box with allowed/default merge methods (`merge`, `squash`, `rebase`), target branch, provider conflict state, branch freshness/behind count and delete-branch policy alongside all existing reasons. Added strict settings validation and legacy-tolerant settings decoding for `allowed_merge_methods`, `default_merge_method`, `require_branch_up_to_date` and `delete_branch_on_merge`. Unified both merge paths behind one row-locked transactional executor that enforces project method policy (`422 MERGE_POLICY_BLOCKED` with full merge box), detects provider conflicts before and during merge (`MERGE_CONFLICT`), sends lowercase Gitea merge payloads with commit message/head SHA/delete-branch, records the authoritative target head SHA, marks source branches `merged`/`deleted`, transitions linked work items (`bug` -> `fixed`, otherwise `in_review`), emits exactly one `pull_request.merge` audit and merge activity, and returns idempotent `already_merged: true` on repeated POST/PUT merges without provider calls or double records. Added Gitea compare refs and conflict/already-merged classification, post-merge work-item/branch/build/deployment traceability, and bounded `spm_pr_merges_total{method,result}`/`spm_pr_merge_duration_seconds{method}` metrics. The UI detail merge button is disabled with its blocking reason, the merge box shows methods/target/conflicts/freshness/delete-branch, both merge modals load the live merge box and expose only allowed methods with commit message/delete-branch and disabled reasons, and delivery merge-policy settings edit methods/default/freshness/delete-branch. Updated OpenAPI schemas (192 operations unchanged, no migration) plus CODE-REVIEW/OBSERVABILITY/DATA-MODEL/PR-CHECKS/AUDIT/BOARD-PERFORMANCE docs. Added policy-matrix, provider, metrics, UI helper/client/component tests, real-PostgreSQL integration coverage against a Gitea double and linked-SDLC Playwright assertions. Local gates passed: `gofmt`, `go build ./...`, `go vet ./...`, `go test ./... -count=1`, `go test -race`, integration-suite compilation, OpenAPI drift, migrate-lint, UI typecheck/typecheck:e2e, 152 unit tests / 21 files, build, bundle check (245.3 KiB / 302.7 KiB JS gzip) and `git diff --check`. The final code head `37a9f60` passed all 11 required contexts in run [53311712240](https://github.com/Mohamed-Kilany/SPM/actions/runs/53311712240): `Go: fmt, vet, test, build` in 2m13s, `UI: typecheck, test, build` in 42s, `Integration: real dependencies` in 4m4s, `E2E: Playwright and axe` in 8m1s, `Images: docker build` in 3m9s, `AI: pytest` in 21s, `Compose: config` in 7s and `Security: dependency review` in 7s, with CodeQL run [53311712319](https://github.com/Mohamed-Kilany/SPM/actions/runs/53311712319) green. The first UI gate exposed an uncast malformed-method test fixture fixed in `37a9f60`. Merged as PR #110 | Maintainer |
 
 > **Maintenance rule:** when a task moves to `DONE`, update its card status, the totals in
 > C.1, and (if a P0) mark it closed in C.3 in the same PR. `TASKS.md` is reviewed at every

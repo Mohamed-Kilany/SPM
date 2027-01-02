@@ -120,28 +120,29 @@ Full local gates: `powershell -File scripts/verify.ps1` (Docker-based),
 
 ## Current maintenance state (update this section per task)
 
-**Snapshot:** 2027-01-01.
+**Snapshot:** 2027-01-02.
 
 - `master` contains dependency PRs #101-#107 (including `pgx v5.14.0` and the
-  UI toolchain bumps), DEL-04 (PR #108, final code head `627f520`) and TST-05
-  (PR #109, final code head `b3ba3ba`, all 11 required contexts green in run
-  [53149349703](https://github.com/Mohamed-Kilany/SPM/actions/runs/53149349703)).
-  DEL-04 and TST-05 are DONE in `TASKS.md`; Phase 4 is 12 done / 1 todo, Phase
-  5 is 10 done / 2 todo, Phase 1 is 6 done / 6 todo and the overall plan is 43
-  done / 85 todo. Open Dependabot alerts: **0**; re-check after dependency
-  changes. Run `git log -1` for the exact current head.
-- Next ready card: **COD-05** (merge box, policies and merge methods, branch
-  `feature/code-merge-policy`), now unblocked by COD-04 and TST-05; it is the
-  remaining dependency for `COD-06`. Other unblocked P1 cards are `UX-01`,
-  `SRH-01`, `AI-01`, `OBS-02`, `OPS-07`, `OPS-12` and `QAT-01`.
-- Blocked/deferred: `COD-06` needs `COD-05`; `QAT-04/05/06/10` have TODO
-  dependencies. `OPS-01` remains IN PROGRESS pending WAL/PITR, a real restore
-  drill and measured RPO/RTO; `OPS-02`, `OPS-03`, `OPS-11` depend on it.
-  `QAT-01` is still open at 22.2% Go coverage versus the 75%/90% target.
+  UI toolchain bumps), DEL-04 (PR #108, final code head `627f520`), TST-05
+  (PR #109, final code head `b3ba3ba`) and COD-05 (PR #110, final code head
+  `37a9f60`, all 11 required contexts green in run
+  [53311712240](https://github.com/Mohamed-Kilany/SPM/actions/runs/53311712240)).
+  DEL-04, TST-05 and COD-05 are DONE in `TASKS.md`; Phase 5 is 11 done / 1 todo,
+  Phase 4 is 12 done / 1 todo, Phase 1 is 6 done / 6 todo and the overall plan
+  is 44 done / 84 todo. Open Dependabot alerts: **0**; re-check after
+  dependency changes. Run `git log -1` for the exact current head.
+- Next ready card: **COD-06** (branch protection synchronization and drift,
+  branch `feature/code-branch-protection`), now unblocked by COD-05. Other
+  unblocked P1 cards are `UX-01`, `SRH-01`, `AI-01`, `OBS-02`, `OPS-07`,
+  `OPS-12` and `QAT-01`.
+- Blocked/deferred: `QAT-04/05/06/10` have TODO dependencies. `OPS-01` remains
+  IN PROGRESS pending WAL/PITR, a real restore drill and measured RPO/RTO;
+  `OPS-02`, `OPS-03`, `OPS-11` depend on it. `QAT-01` is still open at 22.2%
+  Go coverage versus the 75%/90% target.
 - UI gzip budget is `310,000 B` (`302.7 KiB`) JS gzip (`20,000 B` CSS, largest
-  chunk `156,250 B`) after the 25% TST-05 reset; measured `247,479 B`
-  (`241.7 KiB`, 61.1 KiB headroom) with largest chunk `123,807 B`
-  (`120.9 KiB` / `152.6 KiB`). Keep upcoming view code lazy or compact and pass
+  chunk `156,250 B`) after the 25% TST-05 reset; measured `251,219 B`
+  (`245.3 KiB`, 57.4 KiB headroom) with largest chunk `127,014 B`
+  (`124.0 KiB` / `152.6 KiB`). Keep upcoming view code lazy or compact and pass
   `npm run bundle:check`.
 - Baseline toolchain is Go `1.27.5` with `golang.org/x/net` `v0.64.0` and
   `golang.org/x/crypto` `v0.60.0` (security bump in PR #93 for reachable
